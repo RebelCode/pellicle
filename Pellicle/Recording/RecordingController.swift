@@ -94,6 +94,9 @@ final class RecordingController {
         } catch {
             guard attempt == id else { return }
             Logger.pellicle.error("Recording failed to start: \(error.localizedDescription, privacy: .public)")
+            #if DEBUG
+            debugLastStartError = "\(error)"
+            #endif
             HUD.show("Couldn't start recording", symbol: "exclamationmark.triangle")
             teardown()
             state = .idle
@@ -284,13 +287,15 @@ final class RecordingController {
     }
 
     #if DEBUG
+    @ObservationIgnored private(set) var debugLastStartError: String?
+
     func debugFakeRecording(seconds: Int) {
         state = .recording
         elapsedSeconds = seconds
     }
 
     /// Records a rect for a few seconds with no overlay or countdown, for hands-free tests.
-    func debugRecord(rect: CGRect, seconds: Double, gif: Bool, out: URL?) {
+    func debugRecord(rect: CGRect, seconds: Double, gif: Bool, out: URL?, countdown: Bool = false) {
         guard state == .idle else { return }
         attempt &+= 1
         let id = attempt
@@ -298,7 +303,7 @@ final class RecordingController {
             Task { await DebugRecording.deliver(capture, gif: gif, out: out) }
         }
         Task {
-            await record(Job(rect: rect, gif: gif, deliver: deliver), attempt: id, withCountdown: false)
+            await record(Job(rect: rect, gif: gif, deliver: deliver), attempt: id, withCountdown: countdown)
             guard attempt == id, state == .recording else { return }
             try? await Task.sleep(for: .seconds(seconds))
             guard attempt == id, state == .recording else { return }

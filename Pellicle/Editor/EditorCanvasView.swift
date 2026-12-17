@@ -682,6 +682,14 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
     }
 
     var isEditingText: Bool { textView != nil }
+
+    #if DEBUG
+    var debugTextView: NSTextView? { textView }
+
+    func debugWindowPoint(forDocument point: CGPoint) -> NSPoint {
+        convert(viewPoint(point, geometry), to: nil)
+    }
+    #endif
 }
 
 extension NSColor {

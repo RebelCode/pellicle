@@ -5,8 +5,14 @@ enum HUD {
     private static var label: NSTextField?
     private static var iconView: NSImageView?
     private static var hideTask: Task<Void, Never>?
+    #if DEBUG
+    static private(set) var debugMessages: [String] = []
+    #endif
 
     static func show(_ text: String, symbol: String? = nil, duration: TimeInterval = 1.6) {
+        #if DEBUG
+        debugMessages.append(text)
+        #endif
         let panel = panel ?? makePanel()
         label?.stringValue = text
         if let symbol {

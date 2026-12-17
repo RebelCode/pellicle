@@ -360,6 +360,12 @@ final class ScrollCaptureController {
     }
 
     #if DEBUG
+    var debugHasGrabber: Bool { grabber != nil }
+    var debugFrameCount: Int { latest?.frames ?? 0 }
+    func debugBegin() { beginCapturing() }
+    func debugCancel() { cancel() }
+    func debugFinish() { finish() }
+
     /// Shows the outline and controls for a given rect without the selection overlay, feeding
     /// frames from files instead of the screen. Windows sit at normal level, behind other apps.
     func debugPresent(area: CGRect, state: String, frames: [CGImage], appearance: NSAppearance?) {

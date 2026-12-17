@@ -1,0 +1,663 @@
+#if DEBUG
+import Annotation
+import AppKit
+import AVFoundation
+import OSLog
+
+/// In-process checks run from the -pellicleURL launch argument. Everything is driven by calling the app's own
+/// methods or handing events straight to a view, so nothing reaches the system's input; results go to a JSON file.
+enum DebugSelfTest {
+    private static var results: [[String: String]] = []
+
+    static func run(suite: String, options: [String: String], out: URL?) {
+        Task {
+            results = []
+            let started = Date()
+            switch suite {
+            case "record": await record(gif: options["gif"] == "1", seconds: Double(options["seconds"] ?? "") ?? 3)
+            case "record-race": await recordRace(cancelAfter: Double(options["cancelAt"] ?? "") ?? 0.4)
+            case "qao-save": await quickAccessSave()
+            case "colour": await colourPanel()
+            case "undo": await undoRuns()
+            case "editor": await editorTools()
+            case "pin": await pins()
+            case "scroll-cancel": await scrollCancel()
+            case "scroll-feed": await scrollFeed()
+            default: check("suite", false, "unknown suite \(suite)")
+            }
+            check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
+            if let out, let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: out, options: .atomic)
+            }
+            Logger.pellicle.info("selftest \(suite, privacy: .public) done")
+            if options["quit"] != "0" { NSApp.terminate(nil) }
+        }
+    }
+
+    private static func check(_ name: String, _ pass: Bool, _ detail: String) {
+        results.append(["name": name, "result": pass ? "PASS" : "FAIL", "detail": detail])
+    }
+
+    private static func info(_ name: String, _ detail: String) {
+        results.append(["name": name, "result": "INFO", "detail": detail])
+    }
+
+    private static func waitFor<T>(_ seconds: Double, _ body: () -> T?) async -> T? {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if let value = body() { return value }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return body()
+    }
+
+    private static func pause(_ seconds: Double) async {
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    /// A rect in global points near the bottom-right corner of the main display.
+    private static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
+        let main = NSScreen.screens[0].frame
+        return CGRect(x: main.width - width - inset, y: main.height - height - inset, width: width, height: height)
+    }
+
+    private static var quickAccessPanels: [QuickAccessPanel] {
+        NSApp.windows.compactMap { $0 as? QuickAccessPanel }.filter(\.isVisible)
+    }
+
+    /// On-screen windows this process owns, as the window server reports them.
+    private static func onScreenWindows() -> [String] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let pid = ProcessInfo.processInfo.processIdentifier
+        return list.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid }.map { window in
+            let bounds = window[kCGWindowBounds as String] as? [String: Double] ?? [:]
+            let layer = window[kCGWindowLayer as String] as? Int ?? 0
+            let owner = (window[kCGWindowNumber as String] as? Int).flatMap { NSApp.window(withWindowNumber: $0) }.map { "\(type(of: $0))" } ?? "?"
+            let alpha = window[kCGWindowAlpha as String] as? Double ?? -1
+            return "\(owner) layer \(layer) \(Int(bounds["Width"] ?? 0))x\(Int(bounds["Height"] ?? 0)) alpha \(String(format: "%.2f", alpha))"
+        }
+    }
+
+    private static func strayRecordingWindows() -> [String] {
+        NSApp.windows.filter { ($0 is CountdownWindow || $0 is RecordingBorderWindow) && $0.isVisible }.map { "\(type(of: $0))" }
+    }
+
+    private static func recordings(since date: Date) -> [URL] {
+        let folder = RecordingController.recordingsDirectory
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        return files.filter {
+            $0.pathExtension == "mp4"
+                && ((try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast) >= date
+        }
+    }
+
+    private static func videoSize(_ url: URL) async -> CGSize? {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize) else { return nil }
+        return size
+    }
+
+    // MARK: Recording
+
+    private static func record(gif: Bool, seconds: Double) async {
+        let rect = cornerRect(width: 200, height: 150)
+        let started = Date()
+        RecordingController.shared.debugRecord(rect: rect, seconds: seconds, gif: gif, out: nil)
+        let panel = await waitFor(seconds + 40) { quickAccessPanels.first { $0.capture.isVideo && (!gif || $0.capture.isGIF) } }
+        guard let panel, case .video(let video, let gifURL) = panel.capture.kind else {
+            check("quick access card", false, "no card within \(seconds + 40)s; recordings \(recordings(since: started).count)")
+            return
+        }
+        check("quick access card", panel.isVisible, "frame \(NSStringFromRect(panel.frame)) windows \(onScreenWindows())")
+        info("video", video.path)
+        if let gifURL { info("gif", gifURL.path) }
+        info("rect", NSStringFromRect(rect))
+        panel.dismiss(animated: false)
+        await pause(0.3)
+        check("card closed", !panel.isVisible && quickAccessPanels.isEmpty, "visible cards \(quickAccessPanels.count)")
+        check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
+    }
+
+    /// C2: cancel a countdown, start another straight away; only the second may record.
+    private static func recordRace(cancelAfter: Double) async {
+        let first = cornerRect(width: 200, height: 150)
+        let second = cornerRect(width: 160, height: 120, inset: 40)
+        let started = Date()
+        let controller = RecordingController.shared
+        controller.debugRecord(rect: first, seconds: 2, gif: false, out: nil, countdown: true)
+        await pause(cancelAfter)
+        info("state at cancel", "\(controller.state)")
+        controller.stop()
+        let messages = HUD.debugMessages.count
+        controller.debugRecord(rect: second, seconds: 2, gif: false, out: nil, countdown: true)
+        var timeline: [String] = []
+        let panel = await waitFor(30) { () -> QuickAccessPanel? in
+            let entry = "\(controller.state)"
+            if timeline.last != entry { timeline.append(entry) }
+            return quickAccessPanels.first { $0.capture.isVideo }
+        }
+        info("states after second start", timeline.joined(separator: " → "))
+        info("HUD", HUD.debugMessages.dropFirst(messages).joined(separator: " | "))
+        info("start error", controller.debugLastStartError ?? "none")
+        await pause(5)
+        let files = recordings(since: started)
+        let cards = quickAccessPanels.filter { $0.capture.isVideo }
+        info("recordings", files.map(\.path).joined(separator: "\n"))
+        check("exactly one recording", files.count == 1 && cards.count == 1, "files \(files.count) cards \(cards.count)")
+        if let panel, case .video(let video, _) = panel.capture.kind {
+            let size = await videoSize(video)
+            let scale = NSScreen.screens[0].backingScaleFactor
+            let expected = CGSize(width: second.width * scale, height: second.height * scale)
+            check("recorded the second area", size == expected, "size \(String(describing: size)) expected \(expected)")
+        } else {
+            check("recorded the second area", false, "no card")
+        }
+        check("no stray countdown or border windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows()) on screen \(onScreenWindows())")
+        check("controller idle", controller.state == .idle, "\(controller.state)")
+        cards.forEach { $0.dismiss(animated: false) }
+    }
+
+    // MARK: Quick Access
+
+    /// C3: Save on a recording card copies the file and remembers where it went.
+    private static func quickAccessSave() async {
+        let source = RecordingController.recordingsDirectory.appendingPathComponent("QA Synthetic \(Int(Date().timeIntervalSince1970)).mp4")
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 1, to: source)
+        } catch {
+            check("synthetic video", false, error.localizedDescription)
+            return
+        }
+        let folder = SettingsStore.shared.saveFolder
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        QuickAccessController.shared.show(Capture(kind: .video(source, gifURL: nil)))
+        guard let panel = await waitFor(5, { quickAccessPanels.first }),
+              let save = buttons(in: panel.contentView).first(where: { $0.toolTip == "Save to folder" }) else {
+            check("save button", false, "no card or Save button")
+            return
+        }
+        save.performClick(nil)
+        let firstURL = panel.capture.fileURL
+        save.performClick(nil)
+        await pause(0.6)
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        let added = after.subtracting(before).sorted()
+        info("save folder", folder.path)
+        check("one file saved for two clicks", added.count == 1, "added \(added)")
+        check("saved file remembered", firstURL != nil && panel.capture.fileURL == firstURL, "\(firstURL?.lastPathComponent ?? "nil")")
+        check("recording kept in the cache", FileManager.default.fileExists(atPath: source.path), source.lastPathComponent)
+        let copied = panel.capture.fileURL ?? panel.capture.mediaURL
+        check("file a copy would hand over exists", copied.map { FileManager.default.fileExists(atPath: $0.path) } ?? false, copied?.lastPathComponent ?? "nil")
+        info("cleanup", ([source.path] + added.map { folder.appendingPathComponent($0).path }).joined(separator: "\n"))
+        panel.dismiss(animated: false)
+    }
+
+    private static func buttons(in view: NSView?) -> [NSButton] {
+        guard let view else { return [] }
+        return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
+    }
+
+    // MARK: Editor helpers
+
+    private static func pattern(width: Int, height: Int) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        for y in stride(from: 0, to: height, by: 4) {
+            for x in stride(from: 0, to: width, by: 4) {
+                let light = (x / 4 + y / 4) % 2 == 0
+                context.setFillColor(gray: light ? 0.62 : 0.38, alpha: 1)
+                context.fill(CGRect(x: x, y: y, width: 4, height: 4))
+            }
+        }
+        return context.makeImage()!
+    }
+
+    private struct Bitmap {
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        init(_ image: CGImage) {
+            width = image.width
+            height = image.height
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            let context = CGContext(
+                data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            self.bytes = bytes
+        }
+
+        /// Share of pixels in a pixel rect (top-left origin) that differ from other by more than a small tolerance.
+        func changed(from other: Bitmap, in rect: CGRect) -> Double {
+            let area = rect.intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
+            guard area.width > 0, area.height > 0 else { return 0 }
+            var count = 0
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) {
+                    let i = (y * width + x) * 4
+                    if (0..<3).contains(where: { abs(Int(bytes[i + $0]) - Int(other.bytes[i + $0])) > 6 }) { count += 1 }
+                }
+            }
+            return Double(count) / Double(area.width * area.height)
+        }
+
+        func mean(in rect: CGRect) -> Double {
+            let area = rect.integral
+            var total = 0
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) { total += Int(bytes[(y * width + x) * 4]) }
+            }
+            return Double(total) / Double(area.width * area.height)
+        }
+    }
+
+    /// An editor on a 400x300 pt, 2x checkerboard, tucked into the bottom-right corner behind other windows.
+    private static func openEditor() async -> EditorWindowController? {
+        let capture = Capture(kind: .image(pattern(width: 800, height: 600), scale: 2))
+        guard let editor = EditorWindowController.open(capture: capture, focus: false), let window = editor.window else { return nil }
+        let visible = NSScreen.screens[0].visibleFrame
+        window.setFrame(NSRect(x: visible.maxX - 300, y: visible.minY + 300 - window.frame.height, width: window.frame.width, height: window.frame.height), display: true)
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        await pause(0.4)
+        return editor
+    }
+
+    private static func mouse(_ type: NSEvent.EventType, _ editor: EditorWindowController, _ point: CGPoint, shift: Bool = false) -> NSEvent {
+        let location = editor.canvas.debugWindowPoint(forDocument: point)
+        return NSEvent.mouseEvent(
+            with: type, location: location, modifierFlags: shift ? [.shift] : [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        )!
+    }
+
+    private static func drag(_ editor: EditorWindowController, from start: CGPoint, to end: CGPoint, shift: Bool = false) {
+        let canvas = editor.canvas
+        canvas.mouseDown(with: mouse(.leftMouseDown, editor, start, shift: shift))
+        for step in 1...8 {
+            let t = CGFloat(step) / 8
+            let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t + (step % 2 == 0 ? 0 : 3))
+            canvas.mouseDragged(with: mouse(.leftMouseDragged, editor, step == 8 ? end : point, shift: shift))
+        }
+        canvas.mouseUp(with: mouse(.leftMouseUp, editor, end, shift: shift))
+    }
+
+    private static func click(_ editor: EditorWindowController, at point: CGPoint) {
+        editor.canvas.mouseDown(with: mouse(.leftMouseDown, editor, point))
+        editor.canvas.mouseUp(with: mouse(.leftMouseUp, editor, point))
+    }
+
+    private static func key(_ editor: EditorWindowController, code: UInt16, characters: String) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: editor.window?.windowNumber ?? 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+        )!
+        editor.canvas.keyDown(with: event)
+    }
+
+    private static func reset(_ editor: EditorWindowController) {
+        let model = editor.model
+        model.tool = .select
+        model.document = AnnotationDocument(image: model.baseImage, scale: model.capture.scale)
+        model.selectedID = nil
+    }
+
+    // MARK: Editor tools
+
+    private static func editorTools() async {
+        guard let editor = await openEditor() else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        let base = Bitmap(model.baseImage)
+        info("canvas", NSStringFromRect(editor.canvas.bounds))
+        let box = CGRect(x: 60, y: 60, width: 100, height: 80)
+        let far = CGRect(x: 600, y: 440, width: 160, height: 120)
+        let boxPixels = CGRect(x: box.minX * 2, y: box.minY * 2, width: box.width * 2, height: box.height * 2)
+
+        let dragTools: [EditorTool] = [.arrow, .line, .rectangle, .ellipse, .highlighter, .pen, .pixelate, .blur]
+        for tool in dragTools {
+            reset(editor)
+            model.tool = tool
+            drag(editor, from: CGPoint(x: box.minX, y: box.minY), to: CGPoint(x: box.maxX, y: box.maxY))
+            guard let image = model.exportImage() else {
+                check(tool.rawValue, false, "export failed")
+                continue
+            }
+            let after = Bitmap(image)
+            let inside = after.changed(from: base, in: boxPixels.insetBy(dx: -8, dy: -8))
+            let outside = after.changed(from: base, in: far)
+            let kinds = model.document.items.map(\.kind.rawValue)
+            check(tool.rawValue, kinds == [tool.kind!.rawValue] && inside > 0.02 && outside == 0,
+                  "items \(kinds) changed inside \(String(format: "%.3f", inside)) far \(String(format: "%.3f", outside))")
+        }
+
+        reset(editor)
+        model.tool = .spotlight
+        drag(editor, from: CGPoint(x: box.minX, y: box.minY), to: CGPoint(x: box.maxX, y: box.maxY))
+        if let image = model.exportImage() {
+            let after = Bitmap(image)
+            let inside = after.changed(from: base, in: boxPixels.insetBy(dx: 12, dy: 12))
+            let outside = after.changed(from: base, in: far)
+            check("spotlight", inside == 0 && outside > 0.9 && after.mean(in: far) < base.mean(in: far),
+                  "inside \(String(format: "%.3f", inside)) outside \(String(format: "%.3f", outside)) far mean \(Int(base.mean(in: far)))→\(Int(after.mean(in: far)))")
+        }
+
+        reset(editor)
+        model.tool = .counter
+        click(editor, at: CGPoint(x: 100, y: 100))
+        if let image = model.exportImage() {
+            let changed = Bitmap(image).changed(from: base, in: CGRect(x: 160, y: 160, width: 80, height: 80))
+            check("counter", model.document.items.map(\.kind) == [.counter] && changed > 0.2, "changed \(String(format: "%.3f", changed))")
+        }
+
+        reset(editor)
+        model.tool = .text
+        click(editor, at: CGPoint(x: 80, y: 100))
+        let textView = editor.canvas.debugTextView
+        textView?.insertText("QA", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.canvas.endTextEditing()
+        if let image = model.exportImage() {
+            let changed = Bitmap(image).changed(from: base, in: CGRect(x: 140, y: 120, width: 200, height: 120))
+            let texts = model.document.items.filter { $0.kind == .text }.map(\.text)
+            check("text", textView != nil && texts == ["QA"] && changed > 0.02, "texts \(texts) changed \(String(format: "%.3f", changed))")
+        }
+
+        reset(editor)
+        let steps = model.history.undoStack.count
+        model.tool = .text
+        click(editor, at: CGPoint(x: 80, y: 100))
+        editor.canvas.endTextEditing()
+        check("empty text leaves nothing", model.document.items.isEmpty && model.history.undoStack.count == steps,
+              "items \(model.document.items.count) undo steps \(steps)→\(model.history.undoStack.count)")
+
+        reset(editor)
+        model.tool = .line
+        drag(editor, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 200, y: 112), shift: true)
+        if let line = model.document.items.first {
+            check("shift constrains line", abs(line.end.y - line.start.y) < 0.01 && line.end.x > 190,
+                  "start \(line.start) end \(line.end)")
+        } else {
+            check("shift constrains line", false, "no line")
+        }
+
+        reset(editor)
+        model.tool = .rectangle
+        drag(editor, from: CGPoint(x: 60, y: 60), to: CGPoint(x: 160, y: 140))
+        let selected = model.selectedID != nil
+        key(editor, code: 51, characters: "\u{7F}")
+        check("delete removes selection", selected && model.document.items.isEmpty && model.canUndo, "selected before \(selected) items \(model.document.items.count)")
+
+        reset(editor)
+        model.tool = .crop
+        drag(editor, from: CGPoint(x: 400, y: 300), to: CGPoint(x: 200, y: 150))
+        key(editor, code: 36, characters: "\r")
+        if let image = model.exportImage() {
+            check("crop", model.document.crop == CGRect(x: 0, y: 0, width: 200, height: 150) && image.width == 400 && image.height == 300 && model.tool == .select,
+                  "crop \(String(describing: model.document.crop)) export \(image.width)x\(image.height)")
+        }
+
+        reset(editor)
+        model.tool = .arrow
+        drag(editor, from: CGPoint(x: 60, y: 60), to: CGPoint(x: 160, y: 140))
+        let folder = SettingsStore.shared.saveFolder
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        editor.save()
+        let added = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).subtracting(before).sorted()
+        if added.count == 1, let saved = Capture(contentsOf: folder.appendingPathComponent(added[0])), let image = saved.image {
+            let changed = Bitmap(image).changed(from: base, in: boxPixels)
+            check("save writes the annotated image", image.width == 800 && image.height == 600 && changed > 0.02,
+                  "\(added[0]) \(image.width)x\(image.height) changed \(String(format: "%.3f", changed))")
+            info("cleanup", folder.appendingPathComponent(added[0]).path)
+        } else {
+            check("save writes the annotated image", false, "added \(added)")
+        }
+        editor.window?.close()
+    }
+
+    // MARK: Undo
+
+    /// C5 and C6 on a live editor: no-op clicks keep redo; colour runs fold into one step and end on undo, redo and selection change.
+    private static func undoRuns() async {
+        guard let editor = await openEditor() else { return }
+        let model = editor.model
+        model.tool = .rectangle
+        drag(editor, from: CGPoint(x: 40, y: 40), to: CGPoint(x: 120, y: 100))
+        drag(editor, from: CGPoint(x: 200, y: 150), to: CGPoint(x: 300, y: 230))
+        model.undo()
+        check("undo removes the last rect", model.document.items.count == 1 && model.canRedo, "items \(model.document.items.count)")
+
+        click(editor, at: CGPoint(x: 350, y: 60))
+        check("no-op click with a shape tool keeps redo", model.canRedo && model.document.items.count == 1, "canRedo \(model.canRedo) items \(model.document.items.count)")
+
+        model.tool = .select
+        click(editor, at: CGPoint(x: 80, y: 70))
+        click(editor, at: CGPoint(x: 120, y: 100))
+        check("selecting and clicking a handle keeps redo", model.selectedID != nil && model.canRedo, "selected \(model.selectedID != nil) canRedo \(model.canRedo)")
+
+        click(editor, at: CGPoint(x: 350, y: 260))
+        check("clicking empty canvas keeps redo", model.canRedo, "canRedo \(model.canRedo)")
+        model.redo()
+        check("redo brings the rect back", model.document.items.count == 2, "items \(model.document.items.count)")
+
+        let red = RGBAColor(hex: 0xFF0000), green = RGBAColor(hex: 0x00FF00), blue = RGBAColor(hex: 0x0000FF)
+        let original = model.document.items[0].color
+        model.selectedID = model.document.items[0].id
+        let depth = model.history.undoStack.count
+        model.setColor(red, coalescing: true)
+        model.setColor(green, coalescing: true)
+        model.setColor(blue, coalescing: true)
+        check("a colour run is one undo step", model.history.undoStack.count == depth + 1 && model.document.items[0].color == blue,
+              "steps added \(model.history.undoStack.count - depth)")
+        model.undo()
+        check("undo restores the colour before the run", model.document.items[0].color == original, "\(model.document.items[0].color)")
+        model.redo()
+        model.setColor(red, coalescing: true)
+        model.undo()
+        check("redo ends the run", model.document.items[0].color == blue, "\(model.document.items[0].color)")
+        model.undo()
+        model.setColor(green, coalescing: true)
+        model.undo()
+        check("undo ends the run", model.document.items[0].color == original, "\(model.document.items[0].color)")
+
+        model.setColor(red, coalescing: true)
+        let first = model.selectedID
+        model.selectedID = nil
+        model.selectedID = first
+        model.setColor(green, coalescing: true)
+        model.undo()
+        check("selection change ends the run", model.document.items[0].color == red, "\(model.document.items[0].color)")
+        editor.window?.close()
+    }
+
+    // MARK: Colour panel
+
+    /// C4: two editors; the colour panel changes only the one in front, and closing every editor disconnects it.
+    private static func colourPanel() async {
+        guard let a = await openEditor(), let b = await openEditor(), let c = await openEditor() else { return }
+        for editor in [a, b] {
+            editor.model.tool = .rectangle
+            drag(editor, from: CGPoint(x: 60, y: 60), to: CGPoint(x: 160, y: 140))
+        }
+        let startA = a.model.document.items[0].color
+        let startB = b.model.document.items[0].color
+        let bridge = ColorPanelBridge.shared
+        let panel = NSColorPanel.shared
+        bridge.open(initial: startA, target: .annotation, for: a.model)
+        bridge.open(initial: startB, target: .annotation, for: b.model)
+        panel.orderOut(nil)
+
+        b.window?.makeKey()
+        b.window?.makeMain()
+        let realFront = EditorWindowController.frontmostModel
+        info("front without activation", realFront === b.model ? "B" : realFront == nil ? "none" : "other")
+        if realFront !== b.model { EditorWindowController.debugFrontmost = b }
+
+        func send(_ color: NSColor) {
+            panel.color = color
+            NSApp.sendAction(Selector(("colorChanged:")), to: panelTarget(panel) ?? bridge, from: panel)
+        }
+        info("panel target readable", panelTarget(panel) === bridge ? "yes, bridge" : "no")
+        send(.blue)
+        send(NSColor(srgbRed: 0, green: 0, blue: 0.8, alpha: 1))
+        let colourB = b.model.document.items[0].color
+        check("only the front editor changes", colourB != startB && colourB.blue > 0.7 && a.model.document.items[0].color == startA,
+              "B \(colourB) A unchanged \(a.model.document.items[0].color == startA)")
+        b.model.undo()
+        check("panel drags fold into one undo step", b.model.document.items[0].color == startB, "\(b.model.document.items[0].color)")
+
+        EditorWindowController.debugFrontmost = c
+        send(.green)
+        check("an editor that never opened the panel ignores it",
+              a.model.document.items[0].color == startA && b.model.document.items[0].color == startB && c.model.document.items.isEmpty, "")
+
+        EditorWindowController.debugFrontmost = a
+        send(.green)
+        check("switching front switches the target", a.model.document.items[0].color.green > 0.5 && b.model.document.items[0].color == startB, "")
+
+        EditorWindowController.debugFrontmost = nil
+        b.window?.close()
+        check("panel stays connected while editors remain", panelTarget(panel) === bridge, "")
+        a.window?.close()
+        c.window?.close()
+        check("closing every editor disconnects the panel", panelTarget(panel) == nil, "target \(String(describing: panelTarget(panel)))")
+    }
+
+    /// NSColorPanel has a setter for its target but no getter, so read the instance variable behind it.
+    private static func panelTarget(_ panel: NSColorPanel) -> AnyObject? {
+        var type: AnyClass? = NSColorPanel.self
+        while let current = type {
+            if let ivar = class_getInstanceVariable(current, "_target") { return object_getIvar(panel, ivar) as AnyObject? }
+            type = class_getSuperclass(current)
+        }
+        return nil
+    }
+
+    // MARK: Pin
+
+    private static func pinWindows() -> [NSWindow] {
+        NSApp.windows.filter { "\(type(of: $0))" == "PinWindow" && $0.isVisible }
+    }
+
+    private static func pins() async {
+        let screens = NSScreen.screens
+        info("screens", screens.map { NSStringFromRect($0.frame) }.joined(separator: " "))
+        let main = screens[0]
+        let image = pattern(width: 400, height: 300)
+        let partly = CGRect(x: main.frame.width - 80, y: main.frame.height - 60, width: 200, height: 150)
+        PinController.shared.pin(capture: Capture(kind: .image(image, scale: 2), sourceRect: partly), sendToBack: true)
+        if let window = pinWindows().last {
+            check("pin clamps onto the source display", main.visibleFrame.contains(window.frame), "pin \(NSStringFromRect(window.frame)) visible \(NSStringFromRect(main.visibleFrame))")
+        }
+        let away = CGRect(x: -5000, y: -5000, width: 200, height: 150)
+        PinController.shared.pin(capture: Capture(kind: .image(image, scale: 2), sourceRect: away), sendToBack: true)
+        if let window = pinWindows().last {
+            check("pin with an off-screen source lands on a screen", screens.contains { $0.visibleFrame.contains(window.frame) }, NSStringFromRect(window.frame))
+        }
+        for (index, screen) in screens.enumerated().dropFirst() {
+            let global = Displays.globalRect(fromAppKit: screen.frame)
+            let source = CGRect(x: global.maxX - 100, y: global.minY + 40, width: 200, height: 150)
+            PinController.shared.pin(capture: Capture(kind: .image(image, scale: 2), sourceRect: source), sendToBack: true)
+            if let window = pinWindows().last {
+                check("pin stays on screen \(index)", screen.visibleFrame.contains(window.frame), NSStringFromRect(window.frame))
+            }
+        }
+
+        guard let window = pinWindows().first, let content = window.contentView else {
+            check("pin window", false, "none")
+            return
+        }
+        let event = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        )!
+        let menu = content.menu(for: event)
+        info("pin menu", menu?.items.map(\.title).joined(separator: ", ") ?? "none")
+        if let lock = menu?.items.first(where: { $0.title == "Lock in Place" }), let action = lock.action {
+            NSApp.sendAction(action, to: lock.target, from: lock)
+        }
+        check("lock makes the pin click-through", window.ignoresMouseEvents && PinController.shared.lockedCount == 1,
+              "ignoresMouseEvents \(window.ignoresMouseEvents) locked \(PinController.shared.lockedCount)")
+        PinController.shared.unlockAll()
+        check("unlock all restores it", !window.ignoresMouseEvents && PinController.shared.lockedCount == 0, "ignoresMouseEvents \(window.ignoresMouseEvents)")
+
+        for pin in pinWindows() {
+            pin.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: pin.windowNumber, context: nil,
+                characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+            )!)
+        }
+        check("Esc closes pins", pinWindows().isEmpty, "\(pinWindows().count) left")
+    }
+
+    // MARK: Scrolling capture
+
+    /// C9: cancelling while the first frame is being prepared shows no error and leaves no grabber behind.
+    private static func scrollCancel() async {
+        let controller = ScrollCaptureController.shared
+        let area = cornerRect(width: 200, height: 150)
+        for delay in [0.0, 0.02, 0.06, 0.12, 0.25, 0.5] {
+            let messages = HUD.debugMessages.count
+            controller.debugPresent(area: area, state: "ready", frames: [], appearance: nil)
+            await pause(0.3)
+            controller.debugBegin()
+            if delay > 0 { await pause(delay) }
+            let hadGrabber = controller.debugHasGrabber
+            controller.debugCancel()
+            await pause(1.5)
+            let shown = Array(HUD.debugMessages.dropFirst(messages))
+            check("cancel after \(Int(delay * 1000)) ms", !controller.isActive && !controller.debugHasGrabber && shown.isEmpty,
+                  "grabber at cancel \(hadGrabber) active \(controller.isActive) grabber after \(controller.debugHasGrabber) HUD \(shown)")
+        }
+        controller.debugPresent(area: area, state: "ready", frames: [], appearance: nil)
+        await pause(0.3)
+        controller.debugBegin()
+        let ready = await waitFor(5) { controller.debugFrameCount > 0 ? true : nil }
+        check("control: an uncancelled start grabs a frame", ready == true && controller.debugHasGrabber, "frames \(controller.debugFrameCount)")
+        controller.debugCancel()
+        check("control: cancel then clears it", !controller.debugHasGrabber && !controller.isActive, "")
+    }
+
+    /// Feeds frames cut from a tall synthetic image through the controller and finishes through the normal path.
+    private static func scrollFeed() async {
+        let width = 400, height = 1600
+        var state: UInt32 = 12345
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        for y in stride(from: 0, to: height, by: 6) {
+            for x in stride(from: 0, to: width, by: 20) {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                context.setFillColor(red: CGFloat(state >> 24) / 255, green: CGFloat((state >> 16) & 0xFF) / 255, blue: CGFloat((state >> 8) & 0xFF) / 255, alpha: 1)
+                context.fill(CGRect(x: x, y: y, width: 20, height: 6))
+            }
+        }
+        let tall = context.makeImage()!
+        let frames = [0, 280, 560, 840, 1100].compactMap { top in
+            tall.cropping(to: CGRect(x: 0, y: top, width: width, height: 500))
+        }
+        let controller = ScrollCaptureController.shared
+        controller.debugPresent(area: cornerRect(width: 200, height: 250), state: "capturing", frames: frames, appearance: nil)
+        _ = await waitFor(10) { controller.debugFrameCount == frames.count ? true : nil }
+        info("frames accepted", "\(controller.debugFrameCount) of \(frames.count)")
+        controller.debugFinish()
+        let panel = await waitFor(10) { quickAccessPanels.first { $0.capture.image != nil } }
+        if let image = panel?.capture.image {
+            let same = Bitmap(image).changed(from: Bitmap(tall), in: CGRect(x: 0, y: 0, width: width, height: height))
+            check("stitched result", image.width == width && image.height == height && same == 0,
+                  "\(image.width)x\(image.height) differing \(String(format: "%.4f", same))")
+        } else {
+            check("stitched result", false, "no card")
+        }
+        check("session ended", !controller.isActive, "")
+        panel?.dismiss(animated: false)
+    }
+}
+#endif

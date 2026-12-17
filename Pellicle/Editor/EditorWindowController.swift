@@ -12,10 +12,17 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     let model: EditorModel
     let canvas: EditorCanvasView
+    #if DEBUG
+    /// Stands in for the key window in self-tests, which run with Pellicle inactive.
+    static weak var debugFrontmost: EditorWindowController?
+    #endif
 
     /// The model of the editor window in front, which colour panel changes go to.
     static var frontmostModel: EditorModel? {
-        openControllers.first { $0.window?.isMainWindow == true || $0.window?.isKeyWindow == true }?.model
+        #if DEBUG
+        if let debugFrontmost { return debugFrontmost.model }
+        #endif
+        return openControllers.first { $0.window?.isMainWindow == true || $0.window?.isKeyWindow == true }?.model
     }
 
     /// Opens an editor for an image capture. Without focus the window goes behind other windows and the app stays inactive.
