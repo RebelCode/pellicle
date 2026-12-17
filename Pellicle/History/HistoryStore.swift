@@ -44,7 +44,7 @@ final class HistoryStore {
         let source: Source
         switch capture.kind {
         case .image(let image, let scale): source = .image(image, scale: scale, savedFile: capture.fileURL)
-        case .video(let url, _): source = .video(url)
+        case .video(let video, let gif): source = .video(gif ?? video)
         }
         let directory = directory
         let id = capture.id
@@ -81,7 +81,8 @@ final class HistoryStore {
             guard let loaded = ImageEncoder.load(contentsOf: url) else { return nil }
             return Capture(kind: .image(loaded.image, scale: loaded.scale))
         case .video:
-            return Capture(kind: .video(url, gifURL: nil), fileURL: url)
+            let gif = url.pathExtension.lowercased() == "gif" ? url : nil
+            return Capture(kind: .video(url, gifURL: gif), fileURL: url)
         }
     }
 
@@ -136,15 +137,24 @@ final class HistoryStore {
             let fileName = "\(id.uuidString).\(url.pathExtension)"
             let destination = directory.appendingPathComponent(fileName)
             try fileManager.copyItem(at: url, to: destination)
-            let asset = AVURLAsset(url: destination)
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 400, height: 400)
-            let frame = try await generator.image(at: .zero).image
-            let seconds = try await asset.load(.duration).seconds
+            let frame: CGImage
+            let seconds: Double?
+            if url.pathExtension.lowercased() == "gif" {
+                guard let thumbnail = makeThumbnail(at: destination) else { throw CocoaError(.fileReadCorruptFile) }
+                frame = thumbnail
+                seconds = gifDuration(at: destination)
+            } else {
+                let asset = AVURLAsset(url: destination)
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 400, height: 400)
+                frame = try await generator.image(at: .zero).image
+                let duration = try await asset.load(.duration).seconds
+                seconds = duration.isFinite ? duration : nil
+            }
             record = HistoryRecord(
                 id: id, createdAt: createdAt, kind: .video, pixelWidth: frame.width, pixelHeight: frame.height,
-                scale: 1, duration: seconds.isFinite ? seconds : nil, fileName: fileName, thumbnailName: thumbnailName
+                scale: 1, duration: seconds, fileName: fileName, thumbnailName: thumbnailName
             )
             try writePNG(frame, to: directory.appendingPathComponent(thumbnailName))
         }
@@ -163,6 +173,17 @@ final class HistoryStore {
             kCGImageSourceThumbnailMaxPixelSize: 400,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private nonisolated static func gifDuration(at url: URL) -> Double? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let total = (0..<CGImageSourceGetCount(source)).reduce(0.0) { sum, index in
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+            let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+            let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] ?? gif?[kCGImagePropertyGIFDelayTime]) as? Double
+            return sum + (delay ?? 0)
+        }
+        return total > 0 ? total : nil
     }
 
     private nonisolated static func writePNG(_ image: CGImage, to url: URL) throws {
