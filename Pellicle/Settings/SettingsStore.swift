@@ -92,13 +92,6 @@ final class SettingsStore {
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
-        recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
-        recordingFPS = defaults.object(forKey: "recordingFPS") as? Int ?? 30
-        recordingShowCursor = bool("recordingShowCursor", true)
-        recordingSystemAudio = bool("recordingSystemAudio", false)
-        recordingMicrophone = bool("recordingMicrophone", false)
-        gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
-        gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
