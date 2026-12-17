@@ -5,7 +5,7 @@ let package = Package(
     name: "PellicleKit",
     platforms: [.macOS(.v15)],
     products: [
-        .library(name: "PellicleKit", targets: ["Naming", "Imaging", "Annotation", "Stitching", "GIF"]),
+        .library(name: "PellicleKit", targets: ["Naming", "Imaging", "Annotation", "Stitching", "GIF", "Utilities"]),
     ],
     targets: [
         .target(name: "Naming"),
@@ -13,7 +13,9 @@ let package = Package(
         .target(name: "Annotation"),
         .target(name: "Stitching"),
         .target(name: "GIF"),
+        .target(name: "Utilities"),
         .testTarget(name: "NamingTests", dependencies: ["Naming"]),
         .testTarget(name: "ImagingTests", dependencies: ["Imaging"]),
+        .testTarget(name: "UtilitiesTests", dependencies: ["Utilities"]),
     ]
 )

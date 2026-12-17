@@ -1,0 +1,45 @@
+import Foundation
+
+public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        case image
+        case video
+    }
+
+    public var id: UUID
+    public var createdAt: Date
+    public var kind: Kind
+    public var pixelWidth: Int
+    public var pixelHeight: Int
+    public var scale: Double
+    public var duration: Double?
+    public var fileName: String
+    public var thumbnailName: String
+
+    public init(
+        id: UUID, createdAt: Date, kind: Kind, pixelWidth: Int, pixelHeight: Int, scale: Double,
+        duration: Double? = nil, fileName: String, thumbnailName: String
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.kind = kind
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.scale = scale
+        self.duration = duration
+        self.fileName = fileName
+        self.thumbnailName = thumbnailName
+    }
+
+    public var pointWidth: Int { Int((Double(pixelWidth) / max(scale, 1)).rounded()) }
+    public var pointHeight: Int { Int((Double(pixelHeight) / max(scale, 1)).rounded()) }
+}
+
+public enum HistoryPolicy {
+    /// Ids of the oldest records beyond the limit. A limit of 0 or less means history is off and prunes nothing.
+    public static func idsToPrune(_ records: [HistoryRecord], limit: Int) -> [UUID] {
+        guard limit > 0, records.count > limit else { return [] }
+        let newestFirst = records.sorted { $0.createdAt > $1.createdAt }
+        return newestFirst.dropFirst(limit).map(\.id)
+    }
+}
