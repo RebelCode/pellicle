@@ -221,7 +221,7 @@ final class RecordingController {
         if let deliver = job.deliver {
             deliver(capture)
         } else if job.gif {
-            QuickAccessController.shared.show(capture, convertToGIF: true)
+            QuickAccessController.shared.deliverRecordedGIF(capture)
         } else {
             AppCoordinator.shared.didCapture(capture)
         }

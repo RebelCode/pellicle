@@ -187,7 +187,12 @@ enum URLRouter {
                     try? FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try FileManager.default.copyItem(at: url, to: DebugRecording.unusedURL(like: out))
                 }
-                QuickAccessController.shared.show(Capture(kind: .video(url, gifURL: nil)), forceHover: hover, convertToGIF: gif, previewProgress: progress)
+                let capture = Capture(kind: .video(url, gifURL: nil))
+                if gif {
+                    QuickAccessController.shared.deliverRecordedGIF(capture)
+                } else {
+                    QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: progress)
+                }
             } catch {
                 Logger.pellicle.error("synthetic video failed: \(error.localizedDescription, privacy: .public)")
             }

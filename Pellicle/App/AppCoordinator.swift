@@ -56,7 +56,9 @@ final class AppCoordinator {
         }
     }
 
-    func didCapture(_ capture: Capture, showQuickAccess: Bool = true) {
+    /// Returns the capture with fileURL set when the save setting wrote it.
+    @discardableResult
+    func didCapture(_ capture: Capture, showQuickAccess: Bool = true) -> Capture {
         var capture = capture
         let output = OutputService.shared
         if settings.playSound {
@@ -84,6 +86,7 @@ final class AppCoordinator {
         if settings.afterCaptureAnnotate && !capture.isVideo {
             perform(.annotate(capture), userInitiated: lastActionUserInitiated)
         }
+        return capture
     }
 
     func ensurePermission(userInitiated: Bool) -> Bool {
