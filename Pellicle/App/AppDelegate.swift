@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = StatusItemController()
         Hotkeys.register()
+        RecordingController.deleteOldRecordings()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
