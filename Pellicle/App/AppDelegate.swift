@@ -4,6 +4,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if let launchURL = UserDefaults.standard.string(forKey: "pellicleURL").flatMap(URL.init(string:)) {
+            DispatchQueue.main.async { URLRouter.handle(launchURL) }
+        }
+        #endif
         if NSApp.isHidden {
             NSApp.unhideWithoutActivation()
         }
