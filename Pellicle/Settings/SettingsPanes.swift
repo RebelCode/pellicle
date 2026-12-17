@@ -42,7 +42,7 @@ struct GeneralPane: View {
             Section {
                 Toggle("Allow URL automation", isOn: $settings.allowURLAutomation)
             } footer: {
-                Text("Lets pellicle:// links and scripts start fullscreen and previous-area captures without asking.")
+                Text("Any app or website that opens a pellicle:// link can then start captures and recordings.")
             }
         }
         .paneStyle()

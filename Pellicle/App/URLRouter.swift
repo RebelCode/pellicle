@@ -6,35 +6,64 @@ import Imaging
 import OSLog
 
 enum URLRouter {
-    static func handle(_ url: URL) {
+    /// trusted is true only for the -pellicleURL launch argument, never for links opened through Launch Services.
+    static func handle(_ url: URL, trusted: Bool) {
         guard url.scheme?.lowercased() == "pellicle" else { return }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
         func fileURL(_ name: String) -> URL? { value(name).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) } }
 
-        let activate = value("activate") == "1"
+        let automationAllowed = trusted || SettingsStore.shared.allowURLAutomation
+        let activate = automationAllowed && value("activate") == "1"
         let route = ([url.host ?? ""] + url.pathComponents.filter { $0 != "/" }).filter { !$0.isEmpty }.joined(separator: "/")
         let coordinator = AppCoordinator.shared
         Logger.pellicle.info("URL route \(route, privacy: .public)")
 
         switch route {
-        case "capture-area": coordinator.perform(.captureArea, userInitiated: activate)
-        case "capture-window": coordinator.perform(.captureWindow, userInitiated: activate)
-        case "capture-fullscreen":
-            guard automationAllowed(route) else { return }
-            coordinator.perform(.captureFullscreen, userInitiated: activate)
-        case "capture-previous":
-            guard automationAllowed(route) else { return }
-            coordinator.perform(.capturePreviousArea, userInitiated: activate)
-        case "capture-scrolling": coordinator.perform(.captureScrolling, userInitiated: activate)
-        case "capture-text": coordinator.perform(.captureText, userInitiated: activate)
-        case "record-screen": coordinator.perform(.recordScreen, userInitiated: activate)
-        case "record-gif": coordinator.perform(.recordGIF, userInitiated: activate)
-        case "stop-recording": coordinator.perform(.stopRecording, userInitiated: activate)
         case "open-history": coordinator.perform(.openHistory, userInitiated: activate)
         case "open-settings": coordinator.perform(.openSettings, userInitiated: activate)
-        case "annotate": coordinator.perform(.openFile(fileURL("file")), userInitiated: activate)
-        #if DEBUG
+        default:
+            if let action = automationAction(for: route, file: fileURL("file")) {
+                guard automationAllowed else {
+                    Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
+                    return
+                }
+                coordinator.perform(action, userInitiated: activate)
+                return
+            }
+            #if DEBUG
+            guard trusted else {
+                Logger.pellicle.error("Ignored \(route, privacy: .public): debug routes only run from the launch argument")
+                return
+            }
+            handleDebug(route, value: value, fileURL: fileURL, activate: activate)
+            #else
+            Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
+            #endif
+        }
+    }
+
+    /// Routes that capture, record or open a file. Links from other apps only reach these with URL automation on.
+    private static func automationAction(for route: String, file: URL?) -> AppAction? {
+        switch route {
+        case "capture-area": .captureArea
+        case "capture-window": .captureWindow
+        case "capture-fullscreen": .captureFullscreen
+        case "capture-previous": .capturePreviousArea
+        case "capture-scrolling": .captureScrolling
+        case "capture-text": .captureText
+        case "record-screen": .recordScreen
+        case "record-gif": .recordGIF
+        case "stop-recording": .stopRecording
+        case "annotate": .openFile(file)
+        default: nil
+        }
+    }
+
+    #if DEBUG
+    private static func handleDebug(_ route: String, value: (String) -> String?, fileURL: (String) -> URL?, activate: Bool) {
+        let coordinator = AppCoordinator.shared
+        switch route {
         case "capture-rect":
             captureRect(
                 x: value("x"), y: value("y"), w: value("w"), h: value("h"),
@@ -101,19 +130,11 @@ enum URLRouter {
                 x: value("x"), y: value("y"), w: value("w"), h: value("h"),
                 state: value("state") ?? "capturing", directory: fileURL("dir"), appearance: value("appearance")
             )
-        #endif
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
         }
     }
 
-    private static func automationAllowed(_ route: String) -> Bool {
-        if SettingsStore.shared.allowURLAutomation { return true }
-        Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
-        return false
-    }
-
-    #if DEBUG
     private static func loadCapture(_ url: URL?) -> Capture? {
         guard let url, let capture = Capture(contentsOf: url) else {
             Logger.pellicle.error("Couldn't load image \(url?.path ?? "(none)", privacy: .public)")
@@ -164,8 +185,7 @@ enum URLRouter {
                 try await DebugRecording.makeSyntheticVideo(seconds: seconds, to: url)
                 if let out {
                     try? FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? FileManager.default.removeItem(at: out)
-                    try FileManager.default.copyItem(at: url, to: out)
+                    try FileManager.default.copyItem(at: url, to: DebugRecording.unusedURL(like: out))
                 }
                 QuickAccessController.shared.show(Capture(kind: .video(url, gifURL: nil)), forceHover: hover, convertToGIF: gif, previewProgress: progress)
             } catch {

@@ -10,8 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         default: break
         }
-        if let launchURL = UserDefaults.standard.string(forKey: "pellicleURL").flatMap(URL.init(string:)) {
-            DispatchQueue.main.async { URLRouter.handle(launchURL) }
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        if let launchURL = (arguments["pellicleURL"] as? String).flatMap(URL.init(string:)) {
+            DispatchQueue.main.async { URLRouter.handle(launchURL, trusted: true) }
         }
         #endif
         if NSApp.isHidden {
@@ -23,7 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        urls.forEach(URLRouter.handle)
+        for url in urls {
+            URLRouter.handle(url, trusted: false)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import AVFoundation
+import Naming
 import OSLog
 
 enum DebugRecording {
@@ -42,16 +43,25 @@ enum DebugRecording {
             }
         }
         if let out, let media = capture.mediaURL {
-            try? FileManager.default.removeItem(at: out)
             try? FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let destination = unusedURL(like: out)
             do {
-                try FileManager.default.copyItem(at: media, to: out)
-                Logger.pellicle.info("debug recording saved \(out.path, privacy: .public)")
+                try FileManager.default.copyItem(at: media, to: destination)
+                Logger.pellicle.info("debug recording saved \(destination.path, privacy: .public)")
             } catch {
                 Logger.pellicle.error("debug recording copy failed: \(error.localizedDescription, privacy: .public)")
             }
         }
         QuickAccessController.shared.show(capture)
+    }
+
+    /// out when it's free, otherwise "name 2.ext" and so on, so a debug route never replaces an existing file.
+    static func unusedURL(like out: URL) -> URL {
+        let folder = out.deletingLastPathComponent()
+        let name = FilenameTemplate.uniqueFileName(base: out.deletingPathExtension().lastPathComponent, fileExtension: out.pathExtension) {
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+        }
+        return folder.appendingPathComponent(name)
     }
 
     /// Writes a short moving-gradient mp4 so the video and GIF paths can be tested without screen access.
