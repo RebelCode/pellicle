@@ -45,7 +45,7 @@ final class SettingsStore {
 
 
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
-    /// Lets pellicle:// URLs start captures that need no further input (fullscreen, previous area).
+    /// Lets pellicle:// links from other apps and websites capture, record and open files.
     var allowURLAutomation: Bool { didSet { defaults.set(allowURLAutomation, forKey: "allowURLAutomation") } }
 
     /// Global points, top-left origin of the main display.
