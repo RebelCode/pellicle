@@ -44,6 +44,19 @@ enum URLRouter {
             guard let capture = loadCapture(fileURL("file")) else { return }
             let hover = value("hover") == "1"
             QuickAccessController.shared.show(capture, forceHover: hover)
+        case "debug/ocr":
+            runOCR(file: fileURL("file"), out: fileURL("out"))
+        case "debug/pin":
+            guard let capture = loadCapture(fileURL("file")) else { return }
+            PinController.shared.pin(capture: capture, sendToBack: true)
+            PinController.shared.applyDebug(scale: value("scale").flatMap(Double.init), opacity: value("opacity").flatMap(Double.init), locked: value("locked") == "1")
+        case "debug/history-seed":
+            switch value("appearance") {
+            case "light": NSApp.appearance = NSAppearance(named: .aqua)
+            case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+            default: break
+            }
+            seedHistory(directory: fileURL("dir"), show: value("show") == "1")
         #endif
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
@@ -63,6 +76,41 @@ enum URLRouter {
             return nil
         }
         return capture
+    }
+
+    private static func runOCR(file: URL?, out: URL?) {
+        guard let capture = loadCapture(file), let image = capture.image else { return }
+        Task {
+            let outcome = try? await Task.detached { try TextRecognizer.run(on: image) }.value
+            let text: String
+            switch outcome {
+            case .text(let value): text = "TEXT\n" + value
+            case .code(let value): text = "CODE\n" + value
+            default: text = "NONE\n"
+            }
+            if let out { try? text.write(to: out, atomically: true, encoding: .utf8) }
+            Logger.pellicle.info("ocr \(text.prefix(80), privacy: .public)")
+        }
+    }
+
+    private static func seedHistory(directory: URL?, show: Bool) {
+        guard let directory,
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        let media = files.filter { ["png", "jpg", "jpeg", "mp4", "mov"].contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for (index, url) in media.enumerated() {
+            let createdAt = Date().addingTimeInterval(-Double(index) * 3_700)
+            if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
+                HistoryStore.shared.add(Capture(kind: .video(url, gifURL: nil), fileURL: url, createdAt: createdAt))
+            } else if let loaded = Capture(contentsOf: url) {
+                HistoryStore.shared.add(Capture(kind: loaded.kind, fileURL: url, createdAt: createdAt))
+            }
+        }
+        if show {
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                HistoryWindowController.show(sendToBack: true)
+            }
+        }
     }
 
     private static func captureRect(x: String?, y: String?, w: String?, h: String?, action: String, out: URL?, activate: Bool) {
