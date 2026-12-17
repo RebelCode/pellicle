@@ -236,11 +236,11 @@ struct HistoryPane: View {
             }
         }
         .paneStyle()
-        .confirmationDialog("Clear all capture history?", isPresented: $confirmingClear) {
+        .confirmationDialog("Clear all history?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { HistoryStore.shared.clear() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Saved files in your save folder aren't touched.")
+            Text("This removes every capture from History. Files you saved elsewhere aren't touched.")
         }
     }
 }
