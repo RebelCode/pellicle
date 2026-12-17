@@ -15,5 +15,6 @@ let package = Package(
         .target(name: "GIF"),
         .testTarget(name: "NamingTests", dependencies: ["Naming"]),
         .testTarget(name: "ImagingTests", dependencies: ["Imaging"]),
+        .testTarget(name: "GIFTests", dependencies: ["GIF"]),
     ]
 )
