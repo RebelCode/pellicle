@@ -56,7 +56,9 @@ public struct ScrollStitcher: Sendable {
         pieces.isEmpty ? 0 : frameHeight + pieces.reduce(0) { $0 + $1.offset }
     }
 
-    public mutating func add(_ image: CGImage) -> Outcome {
+    /// `scrollHint` is the scroll distance in pixels since the last accepted frame, used when the
+    /// images alone can't tell where the new frame belongs.
+    public mutating func add(_ image: CGImage, scrollHint: Int? = nil) -> Outcome {
         guard let signature = FrameSignature(
             image: image, columns: options.signatureColumns, ignoredTrailingFraction: options.ignoredTrailingFraction
         ) else { return .unreadable }
@@ -71,7 +73,7 @@ public struct ScrollStitcher: Sendable {
         guard image.width == frameWidth, image.height == frameHeight else { return .sizeMismatch }
 
         let known = topBand.flatMap { top in bottomBand.map { (top: top, bottom: $0) } }
-        let match = FrameMatcher.match(lastSignature, signature, knownBands: known, options: options.matcher)
+        let match = FrameMatcher.match(lastSignature, signature, knownBands: known, scrollHint: scrollHint, options: options.matcher)
         switch match.result {
         case .offset(let offset):
             let firstRow = frameHeight - match.bottomBand - offset
@@ -130,9 +132,9 @@ public struct ScrollStitcher: Sendable {
         public let outcomes: [Outcome]
     }
 
-    public static func stitch(_ frames: [CGImage], options: Options = Options()) -> Result? {
+    public static func stitch(_ frames: [CGImage], scrollHints: [Int?] = [], options: Options = Options()) -> Result? {
         var stitcher = ScrollStitcher(options: options)
-        let outcomes = frames.map { stitcher.add($0) }
+        let outcomes = frames.enumerated().map { stitcher.add($1, scrollHint: scrollHints.indices.contains($0) ? scrollHints[$0] : nil) }
         guard let image = stitcher.compose() else { return nil }
         return Result(image: image, outcomes: outcomes)
     }

@@ -8,6 +8,7 @@ import Stitching
 final class ScrollCaptureController {
     static let shared = ScrollCaptureController()
     static let maxHeight = 20_000
+    private static let pointsPerWheelLine = 10.0
 
     private enum Phase {
         case idle
@@ -27,6 +28,8 @@ final class ScrollCaptureController {
     private var scrollMonitor: Any?
     private var isGrabbing = false
     private var wantsGrab = false
+    /// Scroll distance in points since the last accepted frame, from the scroll-wheel events.
+    private var pendingScroll = 0.0
     private var lastGrab = Date.distantPast
     private var throttleTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
@@ -70,6 +73,7 @@ final class ScrollCaptureController {
         worker = StitchWorker()
         latest = nil
         notice = nil
+        pendingScroll = 0
 
         let appKitArea = Displays.appKitRect(fromGlobal: area)
         let outline = ScrollAreaOutline(around: appKitArea)
@@ -130,8 +134,9 @@ final class ScrollCaptureController {
 
     private func installScrollMonitor() {
         guard scrollMonitor == nil else { return }
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scrolled() }
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            let points = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * Self.pointsPerWheelLine
+            MainActor.assumeIsolated { self?.scrolled(downBy: -points) }
         }
     }
 
@@ -140,8 +145,9 @@ final class ScrollCaptureController {
         scrollMonitor = nil
     }
 
-    private func scrolled() {
+    private func scrolled(downBy points: Double) {
         guard phase == .capturing, NSMouseInRect(NSEvent.mouseLocation, Displays.appKitRect(fromGlobal: area), false) else { return }
+        pendingScroll = max(0, pendingScroll + points)
         requestGrab()
         settleTask?.cancel()
         settleTask = Task { [weak self] in
@@ -185,7 +191,10 @@ final class ScrollCaptureController {
         defer { isGrabbing = false }
         do {
             let frame = try await grabber.grab()
-            let update = await worker.add(frame, previewWidth: hud.previewPixelWidth)
+            let hint = Int((pendingScroll * Double(grabber.scale)).rounded())
+            let consumed = pendingScroll
+            let update = await worker.add(frame, previewWidth: hud.previewPixelWidth, scrollHint: hint > 0 ? hint : nil)
+            if update.outcome.isAccepted { pendingScroll = max(0, pendingScroll - consumed) }
             apply(update)
             return update
         } catch {
@@ -228,6 +237,7 @@ final class ScrollCaptureController {
             for _ in 0..<500 {
                 guard !Task.isCancelled, phase == .autoScrolling, !limitReached else { break }
                 postScroll(points: step)
+                pendingScroll += Double(step)
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let update = await grab() else { break }
                 switch update.outcome {
@@ -295,6 +305,7 @@ final class ScrollCaptureController {
         latest = nil
         notice = nil
         wantsGrab = false
+        pendingScroll = 0
         isDebugPresentation = false
         phase = .idle
     }

@@ -106,6 +106,40 @@ struct ScrollStitcherTests {
         #expect(stitcher.frameCount == 1)
     }
 
+    @Test func scrollHintPlacesTrailingBlankFrames() throws {
+        let text = Page.make(contentRows: 900, seed: 14)
+        let blank = Array(repeating: Array(repeating: UInt8(255), count: Self.width * 4), count: 400)
+        let page = Page(header: text.header, content: text.content + blank, footer: text.footer)
+        let tops = [0, 200, 400, 600, 800, 1000, 1070]
+        let hints: [Int?] = [nil, 200, 200, 200, 200, 200, 70]
+        let frames = try tops.map { try page.frame(top: $0) }
+        let expected = try page.fullImage()
+
+        let without = try #require(ScrollStitcher.stitch(frames))
+        #expect(without.image.height < expected.height)
+
+        let result = try #require(ScrollStitcher.stitch(frames, scrollHints: hints))
+        #expect(result.outcomes.allSatisfy { $0.isAccepted })
+        #expect(result.image.height == expected.height)
+        #expect(try Pixels(result.image).maxDifference(to: Pixels(expected)) == 0)
+    }
+
+    @Test func scrollHintBreaksTiesBetweenRepeatingOffsets() throws {
+        let page = Page.make(contentRows: 600, seed: 6, period: 20)
+        var stitcher = ScrollStitcher()
+
+        #expect(stitcher.add(try page.frame(top: 0)) == .started)
+        #expect(stitcher.add(try page.frame(top: 50), scrollHint: 51) == .appended(offset: 50))
+    }
+
+    @Test func aHintNeverOverridesARealMatch() throws {
+        let page = Page.make(contentRows: 900, seed: 15)
+        var stitcher = ScrollStitcher()
+
+        #expect(stitcher.add(try page.frame(top: 0)) == .started)
+        #expect(stitcher.add(try page.frame(top: 120), scrollHint: 90) == .appended(offset: 120))
+    }
+
     @Test func rejectsFramesOfAnotherSize() throws {
         let page = Page.make(contentRows: 600, seed: 8)
         var stitcher = ScrollStitcher()

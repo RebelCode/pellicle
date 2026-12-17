@@ -30,6 +30,10 @@ public enum FrameMatcher {
         public var bottomBand: Int
     }
 
+    /// `scrollHint` is how many rows the scroll events say the content moved. It decides when the
+    /// pixels can't: a new frame that is blank in its moving band, or a match tied between several
+    /// offsets (the tied offset nearest to the hint wins).
+    ///
     /// `offset(d)` means row `r` of `next` shows what row `r + d` of `previous` showed, so the
     /// content moved up by `d` rows and `next` reveals `d` new rows above its bottom band.
     ///
@@ -39,14 +43,14 @@ public enum FrameMatcher {
     /// plain rows trimmed off the inner edges of the bands.
     public static func match(
         _ previous: FrameSignature, _ next: FrameSignature,
-        knownBands: (top: Int, bottom: Int)? = nil, options: Options = Options()
+        knownBands: (top: Int, bottom: Int)? = nil, scrollHint: Int? = nil, options: Options = Options()
     ) -> Match {
         guard previous.rows == next.rows, previous.columns == next.columns else {
             return Match(result: .noMatch, topBand: 0, bottomBand: 0)
         }
         return previous.values.withUnsafeBufferPointer { a in
             next.values.withUnsafeBufferPointer { b in
-                Pair(a: a, b: b, rows: previous.rows, columns: previous.columns, options: options).match(knownBands: knownBands)
+                Pair(a: a, b: b, rows: previous.rows, columns: previous.columns, options: options).match(knownBands: knownBands, scrollHint: scrollHint)
             }
         }
     }
@@ -60,11 +64,12 @@ public enum FrameMatcher {
 
         private var tolerance: Int { Int(options.rowTolerance * Double(columns)) }
 
-        func match(knownBands: (top: Int, bottom: Int)?) -> Match {
+        func match(knownBands: (top: Int, bottom: Int)?, scrollHint: Int?) -> Match {
             var top = 0
             while top < rows, same(top, top) { top += 1 }
             var bottom = 0
             while bottom < rows - top, same(rows - 1 - bottom, rows - 1 - bottom) { bottom += 1 }
+            if let hinted = blankFrameMatch(scrollHint, bands: knownBands ?? (top, bottom)) { return hinted }
             guard rows - top - bottom >= max(8, rows / 20) else {
                 return Match(result: .duplicate, topBand: top, bottomBand: bottom)
             }
@@ -73,7 +78,7 @@ public enum FrameMatcher {
                 bottom = min(bottom, knownBands.bottom)
             }
 
-            let first = search(top: top, bottom: bottom)
+            let first = search(top: top, bottom: bottom, scrollHint: scrollHint)
             switch first.result {
             case .offset, .duplicate: return first
             case .noMatch, .ambiguous: break
@@ -83,12 +88,29 @@ public enum FrameMatcher {
             var trimmedBottom = bottom
             while trimmedBottom > 0, plain(rows - trimmedBottom) { trimmedBottom -= 1 }
             guard trimmedTop != top || trimmedBottom != bottom else { return first }
-            let second = search(top: trimmedTop, bottom: trimmedBottom)
+            let second = search(top: trimmedTop, bottom: trimmedBottom, scrollHint: scrollHint)
             if case .offset = second.result { return second }
             return first
         }
 
-        private func search(top: Int, bottom: Int) -> Match {
+        /// A blank band has nothing to match, so the scroll events are all there is to go on.
+        private func blankFrameMatch(_ hint: Int?, bands: (top: Int, bottom: Int)) -> Match? {
+            guard let hint, hint > 0 else { return nil }
+            var (top, bottom) = bands
+            if top + bottom >= rows - 1 { (top, bottom) = (0, 0) }
+            var low = UInt8.max
+            var high = UInt8.min
+            for row in top..<(rows - bottom) {
+                for column in 0..<columns {
+                    low = min(low, b[row * columns + column])
+                    high = max(high, b[row * columns + column])
+                }
+            }
+            guard Int(high) - Int(low) <= 6 else { return nil }
+            return Match(result: .offset(min(hint, rows - top - bottom - 1)), topBand: top, bottomBand: bottom)
+        }
+
+        private func search(top: Int, bottom: Int, scrollHint: Int?) -> Match {
             let moving = rows - top - bottom
             let minimumOverlap = max(8, Int(Double(moving) * options.minimumOverlap))
             guard moving > minimumOverlap else { return Match(result: .noMatch, topBand: top, bottomBand: bottom) }
@@ -116,7 +138,13 @@ public enum FrameMatcher {
             for offset in shares.indices where abs(offset - best) > window {
                 runnerUp = min(runnerUp, shares[offset])
             }
-            guard runnerUp - shares[best] >= options.ambiguityMargin else { return match(.ambiguous) }
+            guard runnerUp - shares[best] >= options.ambiguityMargin else {
+                let tied = shares.indices.filter { $0 > 0 && shares[$0] <= min(options.matchThreshold, shares[best] + options.ambiguityMargin) }
+                if let scrollHint, scrollHint > 0, let nearest = tied.min(by: { abs($0 - scrollHint) < abs($1 - scrollHint) }) {
+                    return match(.offset(nearest))
+                }
+                return match(.ambiguous)
+            }
             return match(.offset(best))
         }
 
