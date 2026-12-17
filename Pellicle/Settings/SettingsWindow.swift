@@ -1,24 +1,93 @@
 import AppKit
-import Imaging
-import KeyboardShortcuts
 import SwiftUI
+
+enum SettingsTab: String, CaseIterable {
+    case general, shortcuts, capture, quickAccess, recording, history
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .shortcuts: "Shortcuts"
+        case .capture: "Capture"
+        case .quickAccess: "Quick Access"
+        case .recording: "Recording"
+        case .history: "History"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .shortcuts: "keyboard"
+        case .capture: "camera.viewfinder"
+        case .quickAccess: "square.stack"
+        case .recording: "record.circle"
+        case .history: "clock.arrow.circlepath"
+        }
+    }
+
+    init?(name: String) {
+        let key = name.lowercased().filter { $0.isLetter }
+        guard let match = Self.allCases.first(where: { $0.rawValue.lowercased() == key }) else { return nil }
+        self = match
+    }
+
+    @ViewBuilder var pane: some View {
+        switch self {
+        case .general: GeneralPane()
+        case .shortcuts: ShortcutsPane()
+        case .capture: CapturePane()
+        case .quickAccess: QuickAccessPane()
+        case .recording: RecordingPane()
+        case .history: HistoryPane()
+        }
+    }
+}
+
+private final class SettingsTabController: NSTabViewController {
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        view.window?.title = tabViewItem?.label ?? "Settings"
+    }
+}
 
 final class SettingsWindowController: NSWindowController {
     private static var shared: SettingsWindowController?
 
-    static func show() {
+    private let tabController = SettingsTabController()
+
+    /// Opens the window. With behindOthers the window is ordered back and the app is not activated.
+    static func show(tab: SettingsTab? = nil, behindOthers: Bool = false) {
         let controller = shared ?? SettingsWindowController()
         shared = controller
-        controller.showWindow(nil)
-        controller.window?.orderFrontRegardless()
+        if let tab {
+            controller.select(tab)
+        }
+        if behindOthers {
+            controller.window?.orderBack(nil)
+        } else {
+            controller.showWindow(nil)
+            controller.window?.orderFrontRegardless()
+        }
     }
 
     private init() {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
-        window.title = "Pellicle Settings"
+        tabController.tabStyle = .toolbar
+        for tab in SettingsTab.allCases {
+            let host = NSHostingController(rootView: tab.pane)
+            host.sizingOptions = [.preferredContentSize]
+            let item = NSTabViewItem(viewController: host)
+            item.label = tab.title
+            item.identifier = tab.rawValue
+            item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: tab.title)
+            tabController.addTabViewItem(item)
+        }
+        let window = NSWindow(contentViewController: tabController)
         window.styleMask = [.titled, .closable]
+        window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.title = SettingsTab.general.title
         window.center()
     }
 
@@ -26,50 +95,10 @@ final class SettingsWindowController: NSWindowController {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
     }
-}
 
-private struct SettingsView: View {
-    @Bindable private var settings = SettingsStore.shared
-
-    var body: some View {
-        Form {
-            Section("After capture") {
-                Toggle("Show Quick Access Overlay", isOn: $settings.afterCaptureShowQuickAccess)
-                Toggle("Copy to clipboard", isOn: $settings.afterCaptureCopy)
-                Toggle("Save to folder", isOn: $settings.afterCaptureSave)
-                Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
-            }
-            Section("Capture") {
-                Picker("Format", selection: $settings.imageFormat) {
-                    Text("PNG").tag(ImageFormat.png)
-                    Text("JPEG").tag(ImageFormat.jpeg)
-                }
-                Picker("Scale", selection: $settings.captureScale) {
-                    Text("Native (Retina)").tag(CaptureScale.native)
-                    Text("1x").tag(CaptureScale.oneX)
-                }
-                TextField("File name", text: $settings.filenameTemplate)
-                Toggle("Include window shadow", isOn: $settings.includeWindowShadow)
-                Toggle("Hide desktop icons", isOn: $settings.hideDesktopIcons)
-                Toggle("Play sound", isOn: $settings.playSound)
-            }
-            Section("Quick Access") {
-                Picker("Position", selection: $settings.quickAccessCorner) {
-                    Text("Bottom left").tag(QuickAccessCorner.bottomLeft)
-                    Text("Bottom right").tag(QuickAccessCorner.bottomRight)
-                }
-                Picker("Close after", selection: $settings.quickAccessAutoClose) {
-                    Text("Never").tag(0)
-                    ForEach([5, 10, 30, 60], id: \.self) { Text("\($0) seconds").tag($0) }
-                }
-            }
-            Section("Shortcuts") {
-                ForEach(Hotkeys.bindings, id: \.name) { binding in
-                    KeyboardShortcuts.Recorder(binding.title, name: binding.name)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 460, height: 620)
+    private func select(_ tab: SettingsTab) {
+        guard let index = SettingsTab.allCases.firstIndex(of: tab) else { return }
+        tabController.selectedTabViewItemIndex = index
+        window?.title = tab.title
     }
 }
