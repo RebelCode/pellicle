@@ -133,7 +133,13 @@ final class EditorModel {
     var filled = false
     var roundedCorners = true
     var textBackground = false
-    var selectedID: UUID? { didSet { if selectedID != oldValue { onCanvasChange?() } } }
+    var selectedID: UUID? {
+        didSet {
+            guard selectedID != oldValue else { return }
+            history.endCoalescing()
+            onCanvasChange?()
+        }
+    }
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
     var showsBeautify = false
@@ -143,10 +149,8 @@ final class EditorModel {
     @ObservationIgnored var onToolChange: ((EditorTool) -> Void)?
     @ObservationIgnored private var renderedImage: CGImage?
     @ObservationIgnored private var renderedForCrop = false
-    @ObservationIgnored private var lastCoalescingKey: String?
 
-    private(set) var undoStack: [AnnotationDocument] = []
-    private(set) var redoStack: [AnnotationDocument] = []
+    private(set) var history = UndoHistory<AnnotationDocument>()
 
     init?(capture: Capture) {
         guard let image = capture.image else { return nil }
@@ -160,32 +164,27 @@ final class EditorModel {
         return document.items.first { $0.id == selectedID }
     }
 
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
 
     // MARK: Undo
 
     func checkpoint() {
-        lastCoalescingKey = nil
-        undoStack.append(document)
-        if undoStack.count > 200 { undoStack.removeFirst() }
-        redoStack.removeAll()
+        history.checkpoint(document)
     }
 
-    /// Drops the last checkpoint when nothing changed since it was taken.
+    /// Drops the last checkpoint, and keeps redo, when nothing changed since it was taken.
     func discardCheckpointIfUnchanged() {
-        if undoStack.last == document { undoStack.removeLast() }
+        history.discardCheckpointIfUnchanged(document)
     }
 
     func undo() {
-        guard let previous = undoStack.popLast() else { return }
-        redoStack.append(document)
+        guard let previous = history.undo(from: document) else { return }
         document = previous
     }
 
     func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(document)
+        guard let next = history.redo(from: document) else { return }
         document = next
     }
 
@@ -210,12 +209,13 @@ final class EditorModel {
     func setColor(_ newColor: RGBAColor, coalescing: Bool = false) {
         color = newColor
         let key = selectedID.map { "color-\($0)" }
-        if coalescing, let key, key == lastCoalescingKey, let selectedID {
+        if coalescing, let key, key == history.coalescingKey, let selectedID {
             updateItem(selectedID) { $0.color = newColor }
             return
         }
-        applyToSelection { $0.color = newColor }
-        if coalescing { lastCoalescingKey = key }
+        if applyToSelection({ $0.color = newColor }), coalescing, let key {
+            history.beginCoalescing(key)
+        }
     }
 
     func setStrokeWidth(_ width: CGFloat) {
@@ -241,13 +241,15 @@ final class EditorModel {
         applyToSelection { if $0.kind == .text { $0.textBackground = value } }
     }
 
-    private func applyToSelection(_ change: (inout AnnotationItem) -> Void) {
-        guard let selectedID, let index = index(of: selectedID) else { return }
+    @discardableResult
+    private func applyToSelection(_ change: (inout AnnotationItem) -> Void) -> Bool {
+        guard let selectedID, let index = index(of: selectedID) else { return false }
         var item = document.items[index]
         change(&item)
-        guard item != document.items[index] else { return }
+        guard item != document.items[index] else { return false }
         checkpoint()
         document.items[index] = item
+        return true
     }
 
     /// A new item carrying the current style.
