@@ -17,8 +17,12 @@ enum URLRouter {
         switch route {
         case "capture-area": coordinator.perform(.captureArea, userInitiated: activate)
         case "capture-window": coordinator.perform(.captureWindow, userInitiated: activate)
-        case "capture-fullscreen": coordinator.perform(.captureFullscreen, userInitiated: activate)
-        case "capture-previous": coordinator.perform(.capturePreviousArea, userInitiated: activate)
+        case "capture-fullscreen":
+            guard automationAllowed(route) else { return }
+            coordinator.perform(.captureFullscreen, userInitiated: activate)
+        case "capture-previous":
+            guard automationAllowed(route) else { return }
+            coordinator.perform(.capturePreviousArea, userInitiated: activate)
         case "capture-scrolling": coordinator.perform(.captureScrolling, userInitiated: activate)
         case "capture-text": coordinator.perform(.captureText, userInitiated: activate)
         case "record-screen": coordinator.perform(.recordScreen, userInitiated: activate)
@@ -27,6 +31,7 @@ enum URLRouter {
         case "open-history": coordinator.perform(.openHistory, userInitiated: activate)
         case "open-settings": coordinator.perform(.openSettings, userInitiated: activate)
         case "annotate": coordinator.perform(.openFile(fileURL("file")), userInitiated: activate)
+        #if DEBUG
         case "capture-rect":
             captureRect(
                 x: value("x"), y: value("y"), w: value("w"), h: value("h"),
@@ -37,17 +42,21 @@ enum URLRouter {
             coordinator.perform(.annotate(capture), userInitiated: activate)
         case "debug/show-qao":
             guard let capture = loadCapture(fileURL("file")) else { return }
-            #if DEBUG
             let hover = value("hover") == "1"
-            #else
-            let hover = false
-            #endif
             QuickAccessController.shared.show(capture, forceHover: hover)
+        #endif
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
         }
     }
 
+    private static func automationAllowed(_ route: String) -> Bool {
+        if SettingsStore.shared.allowURLAutomation { return true }
+        Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
+        return false
+    }
+
+    #if DEBUG
     private static func loadCapture(_ url: URL?) -> Capture? {
         guard let url, let capture = Capture(contentsOf: url) else {
             Logger.pellicle.error("Couldn't load image \(url?.path ?? "(none)", privacy: .public)")
@@ -86,4 +95,5 @@ enum URLRouter {
             }
         }
     }
+    #endif
 }

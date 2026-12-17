@@ -39,6 +39,8 @@ final class SettingsStore {
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
 
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
+    /// Lets pellicle:// URLs start captures that need no further input (fullscreen, previous area).
+    var allowURLAutomation: Bool { didSet { defaults.set(allowURLAutomation, forKey: "allowURLAutomation") } }
 
     /// Global points, top-left origin of the main display.
     var lastArea: CGRect? {
@@ -71,6 +73,7 @@ final class SettingsStore {
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         showMenuBarIcon = bool("showMenuBarIcon", true)
+        allowURLAutomation = bool("allowURLAutomation", false)
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
             lastArea = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         } else {
