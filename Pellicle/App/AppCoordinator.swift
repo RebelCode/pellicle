@@ -50,7 +50,7 @@ final class AppCoordinator {
             openFile(url, userInitiated: userInitiated)
         case .annotate(let capture):
             activate(if: userInitiated)
-            EditorWindowController.open(capture: capture)
+            EditorWindowController.open(capture: capture, focus: userInitiated)
         case .pin(let capture):
             PinController.shared.pin(capture: capture)
         }

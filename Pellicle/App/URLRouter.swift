@@ -1,4 +1,7 @@
 import AppKit
+#if DEBUG
+import Annotation
+#endif
 import Imaging
 import OSLog
 
@@ -39,7 +42,11 @@ enum URLRouter {
             )
         case "debug/open-editor":
             guard let capture = loadCapture(fileURL("file")) else { return }
-            coordinator.perform(.annotate(capture), userInitiated: activate)
+            if activate { NSApp.activate() }
+            guard let editor = EditorWindowController.open(capture: capture, focus: activate) else { return }
+            configureEditor(editor, value: value)
+        case "debug/render-editor":
+            renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
         case "debug/about":
@@ -153,6 +160,58 @@ enum URLRouter {
             } catch {
                 Logger.pellicle.error("synthetic video failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+    }
+
+    private static func configureEditor(_ editor: EditorWindowController, value: (String) -> String?) {
+        let model = editor.model
+        if value("demo") == "1" { model.document = EditorDemo.document(from: model.document) }
+        if let appearance = value("appearance") {
+            editor.window?.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+        }
+        if value("beautify") == "1" { model.showsBeautify = true }
+        if let tool = value("tool").flatMap(EditorTool.init(rawValue:)) { model.tool = tool }
+        if let kind = value("select").flatMap(AnnotationItem.Kind.init(rawValue:)) {
+            model.selectedID = model.document.items.last { $0.kind == kind }?.id
+        }
+        if let crop = value("crop")?.split(separator: ",").compactMap({ Double($0) }), crop.count == 4 {
+            editor.canvas.setCropDraft(CGRect(x: crop[0], y: crop[1], width: crop[2], height: crop[3]))
+        }
+        if value("edit") == "1", let text = model.document.items.last(where: { $0.kind == .text }) {
+            editor.canvas.beginTextEditing(text.id, isNew: false)
+        }
+        if let size = value("size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2, let window = editor.window {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: size[0], height: size[1])), display: true)
+        }
+    }
+
+    /// Renders a document straight to a PNG without opening a window; writes the document JSON next to it.
+    private static func renderEditorDocument(file: URL?, document documentURL: URL?, demo: Bool, out: URL?) {
+        guard let capture = loadCapture(file), let image = capture.image, let out else {
+            Logger.pellicle.error("render-editor needs file and out")
+            return
+        }
+        var document = AnnotationDocument(image: image, scale: capture.scale, baseImageURL: file)
+        if let documentURL {
+            do {
+                document = try JSONDecoder().decode(AnnotationDocument.self, from: Data(contentsOf: documentURL))
+            } catch {
+                Logger.pellicle.error("render-editor: bad document \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        } else if demo {
+            document = EditorDemo.document(from: document)
+        }
+        guard let rendered = AnnotationRenderer.render(document, baseImage: image) else {
+            Logger.pellicle.error("render-editor: render failed")
+            return
+        }
+        do {
+            try ImageEncoder.encode(rendered, as: .png, scale: document.scale).write(to: out, options: .atomic)
+            try document.json().write(to: out.appendingPathExtension("json"), options: .atomic)
+            Logger.pellicle.info("render-editor wrote \(out.path, privacy: .public)")
+        } catch {
+            Logger.pellicle.error("render-editor: write failed \(error.localizedDescription, privacy: .public)")
         }
     }
 
