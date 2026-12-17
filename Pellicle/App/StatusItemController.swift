@@ -3,6 +3,9 @@ import KeyboardShortcuts
 
 final class StatusItemController {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let unlockItem = menuItem(title: "Unlock Pinned Screenshots") {
+        PinController.shared.unlockAll()
+    }
 
     init() {
         if let button = statusItem.button {
@@ -12,6 +15,7 @@ final class StatusItemController {
         }
         statusItem.menu = makeMenu()
         observeVisibility()
+        observeLocks()
     }
 
     private func makeMenu() -> NSMenu {
@@ -30,6 +34,8 @@ final class StatusItemController {
         menu.addItem(menuItem(title: "History") {
             AppCoordinator.shared.perform(.openHistory, userInitiated: true)
         })
+        unlockItem.isHidden = true
+        menu.addItem(unlockItem)
         let settingsItem = menuItem(title: "Settings…") {
             AppCoordinator.shared.perform(.openSettings, userInitiated: true)
         }
@@ -46,6 +52,14 @@ final class StatusItemController {
         quitItem.keyEquivalent = "q"
         menu.addItem(quitItem)
         return menu
+    }
+
+    private func observeLocks() {
+        withObservationTracking {
+            unlockItem.isHidden = PinController.shared.lockedCount == 0
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeLocks() }
+        }
     }
 
     private func observeVisibility() {
