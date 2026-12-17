@@ -40,6 +40,10 @@ enum URLRouter {
         case "debug/open-editor":
             guard let capture = loadCapture(fileURL("file")) else { return }
             coordinator.perform(.annotate(capture), userInitiated: activate)
+        case "debug/settings":
+            SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+        case "debug/about":
+            AboutWindowController.show(behindOthers: true)
         case "debug/show-qao":
             guard let capture = loadCapture(fileURL("file")) else { return }
             let hover = value("hover") == "1"

@@ -8,6 +8,11 @@ enum CaptureScale: String, CaseIterable {
     case oneX
 }
 
+enum RecordingCodec: String, CaseIterable {
+    case h264
+    case hevc
+}
+
 enum QuickAccessCorner: String, CaseIterable {
     case bottomLeft
     case bottomRight
@@ -53,6 +58,20 @@ final class SettingsStore {
         }
     }
 
+    // Recording options
+    var recordingCodec: RecordingCodec { didSet { defaults.set(recordingCodec.rawValue, forKey: "recordingCodec") } }
+    var recordingFPS: Int { didSet { defaults.set(recordingFPS, forKey: "recordingFPS") } }
+    var recordingShowCursor: Bool { didSet { defaults.set(recordingShowCursor, forKey: "recordingShowCursor") } }
+    var recordingHighlightClicks: Bool { didSet { defaults.set(recordingHighlightClicks, forKey: "recordingHighlightClicks") } }
+    var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
+    var recordingMicrophone: Bool { didSet { defaults.set(recordingMicrophone, forKey: "recordingMicrophone") } }
+    var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
+    var gifMaxWidth: Int { didSet { defaults.set(gifMaxWidth, forKey: "gifMaxWidth") } }
+
+    // History
+    /// Number of captures kept; 0 turns history off.
+    var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         func bool(_ key: String, _ fallback: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? fallback }
@@ -74,6 +93,15 @@ final class SettingsStore {
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
+        recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
+        recordingFPS = defaults.object(forKey: "recordingFPS") as? Int ?? 30
+        recordingShowCursor = bool("recordingShowCursor", true)
+        recordingHighlightClicks = bool("recordingHighlightClicks", false)
+        recordingSystemAudio = bool("recordingSystemAudio", false)
+        recordingMicrophone = bool("recordingMicrophone", false)
+        gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
+        gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
+        historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
             lastArea = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         } else {
