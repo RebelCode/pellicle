@@ -1,0 +1,80 @@
+import Foundation
+import Imaging
+import Naming
+import Observation
+
+enum CaptureScale: String, CaseIterable {
+    case native
+    case oneX
+}
+
+enum QuickAccessCorner: String, CaseIterable {
+    case bottomLeft
+    case bottomRight
+}
+
+@Observable
+final class SettingsStore {
+    static let shared = SettingsStore()
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    var afterCaptureShowQuickAccess: Bool { didSet { defaults.set(afterCaptureShowQuickAccess, forKey: "afterCaptureShowQuickAccess") } }
+    var afterCaptureCopy: Bool { didSet { defaults.set(afterCaptureCopy, forKey: "afterCaptureCopy") } }
+    var afterCaptureSave: Bool { didSet { defaults.set(afterCaptureSave, forKey: "afterCaptureSave") } }
+    var afterCaptureAnnotate: Bool { didSet { defaults.set(afterCaptureAnnotate, forKey: "afterCaptureAnnotate") } }
+
+    var includeWindowShadow: Bool { didSet { defaults.set(includeWindowShadow, forKey: "includeWindowShadow") } }
+    var hideDesktopIcons: Bool { didSet { defaults.set(hideDesktopIcons, forKey: "hideDesktopIcons") } }
+    var captureScale: CaptureScale { didSet { defaults.set(captureScale.rawValue, forKey: "captureScale") } }
+    var imageFormat: ImageFormat { didSet { defaults.set(imageFormat.rawValue, forKey: "imageFormat") } }
+    var jpegQuality: Double { didSet { defaults.set(jpegQuality, forKey: "jpegQuality") } }
+    var filenameTemplate: String { didSet { defaults.set(filenameTemplate, forKey: "filenameTemplate") } }
+    var saveFolder: URL { didSet { defaults.set(saveFolder.path, forKey: "saveFolder") } }
+    var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
+    var confirmSelectionOnRelease: Bool { didSet { defaults.set(confirmSelectionOnRelease, forKey: "confirmSelectionOnRelease") } }
+
+    var quickAccessCorner: QuickAccessCorner { didSet { defaults.set(quickAccessCorner.rawValue, forKey: "quickAccessCorner") } }
+    /// Seconds before the Quick Access Overlay closes itself; 0 means never.
+    var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
+
+    var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
+
+    /// Global points, top-left origin of the main display.
+    var lastArea: CGRect? {
+        didSet {
+            if let lastArea {
+                defaults.set([lastArea.minX, lastArea.minY, lastArea.width, lastArea.height], forKey: "lastArea")
+            } else {
+                defaults.removeObject(forKey: "lastArea")
+            }
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        func bool(_ key: String, _ fallback: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? fallback }
+
+        afterCaptureShowQuickAccess = bool("afterCaptureShowQuickAccess", true)
+        afterCaptureCopy = bool("afterCaptureCopy", true)
+        afterCaptureSave = bool("afterCaptureSave", false)
+        afterCaptureAnnotate = bool("afterCaptureAnnotate", false)
+        includeWindowShadow = bool("includeWindowShadow", true)
+        hideDesktopIcons = bool("hideDesktopIcons", false)
+        captureScale = defaults.string(forKey: "captureScale").flatMap(CaptureScale.init) ?? .native
+        imageFormat = defaults.string(forKey: "imageFormat").flatMap { ImageFormat(rawValue: $0) } ?? .png
+        jpegQuality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.9
+        filenameTemplate = defaults.string(forKey: "filenameTemplate") ?? FilenameTemplate.defaultPattern
+        saveFolder = defaults.string(forKey: "saveFolder").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL.desktopDirectory
+        playSound = bool("playSound", true)
+        confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
+        quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
+        quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
+        showMenuBarIcon = bool("showMenuBarIcon", true)
+        if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
+            lastArea = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+        } else {
+            lastArea = nil
+        }
+    }
+}

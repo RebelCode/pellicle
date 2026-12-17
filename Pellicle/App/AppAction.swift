@@ -1,0 +1,18 @@
+import Foundation
+
+enum AppAction {
+    case captureArea
+    case captureWindow
+    case captureFullscreen
+    case capturePreviousArea
+    case captureScrolling
+    case captureText
+    case recordScreen
+    case recordGIF
+    case stopRecording
+    case openHistory
+    case openSettings
+    case openFile(URL?)
+    case annotate(Capture)
+    case pin(Capture)
+}

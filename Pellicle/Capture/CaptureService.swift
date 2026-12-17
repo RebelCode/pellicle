@@ -1,0 +1,106 @@
+import AppKit
+import ScreenCaptureKit
+
+enum CaptureError: LocalizedError {
+    case noDisplay
+    case windowNotFound
+    case emptyArea
+
+    var errorDescription: String? {
+        switch self {
+        case .noDisplay: "No display found for that area."
+        case .windowNotFound: "That window is no longer on screen."
+        case .emptyArea: "The selected area is empty."
+        }
+    }
+}
+
+final class CaptureService {
+    static let shared = CaptureService()
+
+    private let settings = SettingsStore.shared
+
+    /// Captures a rect given in global points (top-left origin of the main display).
+    /// The rect is clipped to the display that holds most of it.
+    func captureRect(_ rect: CGRect) async throws -> Capture {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let rounded = CGRect(x: rect.minX.rounded(), y: rect.minY.rounded(), width: rect.width.rounded(), height: rect.height.rounded())
+        guard let display = content.displays.max(by: { overlap($0.frame, rounded) < overlap($1.frame, rounded) }),
+              overlap(display.frame, rounded) > 0 else { throw CaptureError.noDisplay }
+        let clipped = rounded.intersection(display.frame)
+        guard clipped.width >= 1, clipped.height >= 1 else { throw CaptureError.emptyArea }
+
+        let filter = displayFilter(display, content: content)
+        let scale = outputScale(for: filter)
+        let local = clipped.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        let image = try await captureImage(filter: filter, sourceRect: local, size: clipped.size, scale: scale)
+        return Capture(kind: .image(image, scale: scale), sourceRect: clipped)
+    }
+
+    func captureDisplay(_ screen: NSScreen) async throws -> Capture {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw CaptureError.noDisplay }
+        let filter = displayFilter(display, content: content)
+        let scale = outputScale(for: filter)
+        let bounds = CGRect(origin: .zero, size: display.frame.size)
+        let image = try await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: scale)
+        return Capture(kind: .image(image, scale: scale), sourceRect: display.frame)
+    }
+
+    func captureWindow(_ windowID: CGWindowID) async throws -> Capture {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.windowNotFound }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let scale = outputScale(for: filter)
+        let configuration = SCStreamConfiguration()
+        configuration.ignoreShadowsSingleWindow = !settings.includeWindowShadow
+        configuration.shouldBeOpaque = false
+        configuration.showsCursor = false
+        configuration.captureResolution = .best
+        configuration.width = Int((filter.contentRect.width * scale).rounded())
+        configuration.height = Int((filter.contentRect.height * scale).rounded())
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        return Capture(kind: .image(image, scale: scale), sourceRect: window.frame)
+    }
+
+    /// A native-resolution image of the whole display, used by the selection loupe.
+    func snapshot(of screen: NSScreen) async throws -> CGImage {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw CaptureError.noDisplay }
+        let filter = displayFilter(display, content: content)
+        let bounds = CGRect(origin: .zero, size: display.frame.size)
+        return try await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: CGFloat(filter.pointPixelScale))
+    }
+
+    private func captureImage(filter: SCContentFilter, sourceRect: CGRect, size: CGSize, scale: CGFloat) async throws -> CGImage {
+        let configuration = SCStreamConfiguration()
+        configuration.sourceRect = sourceRect
+        configuration.width = Int((size.width * scale).rounded())
+        configuration.height = Int((size.height * scale).rounded())
+        configuration.showsCursor = false
+        configuration.captureResolution = .best
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+    }
+
+    /// Always leaves out Pellicle's own windows; optionally leaves out the Finder desktop icons
+    /// by excluding Finder and adding back its normal windows.
+    private func displayFilter(_ display: SCDisplay, content: SCShareableContent) -> SCContentFilter {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        var excludedApps = content.applications.filter { $0.processID == pid }
+        var exceptedWindows: [SCWindow] = []
+        if settings.hideDesktopIcons, let finder = content.applications.first(where: { $0.bundleIdentifier == "com.apple.finder" }) {
+            excludedApps.append(finder)
+            exceptedWindows = content.windows.filter { $0.owningApplication?.processID == finder.processID && $0.windowLayer >= 0 }
+        }
+        return SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
+    }
+
+    private func outputScale(for filter: SCContentFilter) -> CGFloat {
+        settings.captureScale == .oneX ? 1 : CGFloat(filter.pointPixelScale)
+    }
+
+    private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let intersection = a.intersection(b)
+        return intersection.isNull ? 0 : intersection.width * intersection.height
+    }
+}

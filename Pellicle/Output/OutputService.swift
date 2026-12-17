@@ -1,0 +1,86 @@
+import AppKit
+import Imaging
+import Naming
+
+final class OutputService {
+    static let shared = OutputService()
+
+    private let settings = SettingsStore.shared
+    private lazy var shutter: NSSound? = {
+        let systemSound = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif")
+        return NSSound(contentsOf: systemSound, byReference: true) ?? NSSound(named: "Pop")
+    }()
+
+    var cacheDirectory: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Pellicle", isDirectory: true)
+    }
+
+    func baseName(for capture: Capture) -> String {
+        FilenameTemplate(settings.filenameTemplate).expand(date: capture.createdAt)
+    }
+
+    /// Writes the capture to url, or to the save folder under the filename template when url is nil.
+    @discardableResult
+    func save(_ capture: Capture, to url: URL? = nil) throws -> URL {
+        let fileManager = FileManager.default
+        switch capture.kind {
+        case .image(let image, let scale):
+            let format = url.flatMap { ImageFormat(fileExtension: $0.pathExtension) } ?? settings.imageFormat
+            let destination = url ?? uniqueURL(in: settings.saveFolder, base: baseName(for: capture), fileExtension: format.fileExtension)
+            try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try ImageEncoder.encode(image, as: format, quality: settings.jpegQuality, scale: scale)
+            try data.write(to: destination, options: .atomic)
+            return destination
+        case .video(let video, _):
+            let destination = url ?? uniqueURL(in: settings.saveFolder, base: baseName(for: capture), fileExtension: video.pathExtension)
+            try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fileManager.copyItem(at: video, to: destination)
+            return destination
+        }
+    }
+
+    func copy(_ capture: Capture) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        switch capture.kind {
+        case .image(let image, let scale):
+            pasteboard.declareTypes([.png, .tiff], owner: nil)
+            if let png = try? ImageEncoder.encode(image, as: .png, scale: scale) {
+                pasteboard.setData(png, forType: .png)
+            }
+            if let tiff = image.nsImage(scale: scale).tiffRepresentation {
+                pasteboard.setData(tiff, forType: .tiff)
+            }
+        case .video(let video, _):
+            pasteboard.writeObjects([(capture.fileURL ?? video) as NSURL])
+        }
+    }
+
+    /// A file for drag and drop: the saved file if there is one, otherwise a copy in the cache folder.
+    func fileForDragging(_ capture: Capture) throws -> URL {
+        if let fileURL = capture.fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+            return fileURL
+        }
+        if case .video(let video, _) = capture.kind {
+            return video
+        }
+        let folder = cacheDirectory.appendingPathComponent(capture.id.uuidString, isDirectory: true)
+        let url = folder.appendingPathComponent(baseName(for: capture)).appendingPathExtension(settings.imageFormat.fileExtension)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try save(capture, to: url)
+        }
+        return url
+    }
+
+    func playShutter() {
+        shutter?.stop()
+        shutter?.play()
+    }
+
+    private func uniqueURL(in folder: URL, base: String, fileExtension: String) -> URL {
+        let name = FilenameTemplate.uniqueFileName(base: base, fileExtension: fileExtension) {
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+        }
+        return folder.appendingPathComponent(name)
+    }
+}
