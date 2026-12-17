@@ -106,10 +106,10 @@ public struct ScrollStitcher: Sendable {
             guard !rows.isEmpty,
                   let slice = piece.image.cropping(to: CGRect(x: 0, y: rows.lowerBound - piece.firstRow, width: frameWidth, height: rows.count))
             else { return }
-            let destination = CGRect(
-                x: 0, y: CGFloat(total - top - rows.count) * scale,
-                width: CGFloat(frameWidth) * scale, height: CGFloat(rows.count) * scale
-            )
+            // Whole output pixels on both edges, so scaled slices meet without a seam.
+            let upper = (CGFloat(total - top) * scale).rounded()
+            let lower = (CGFloat(total - top - rows.count) * scale).rounded()
+            let destination = CGRect(x: 0, y: lower, width: CGFloat(outputWidth), height: upper - lower)
             context.draw(slice, in: destination)
         }
 
