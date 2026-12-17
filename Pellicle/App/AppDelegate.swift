@@ -5,6 +5,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
+        switch UserDefaults.standard.string(forKey: "appearance") {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
         if let launchURL = UserDefaults.standard.string(forKey: "pellicleURL").flatMap(URL.init(string:)) {
             DispatchQueue.main.async { URLRouter.handle(launchURL) }
         }
