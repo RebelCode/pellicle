@@ -37,13 +37,13 @@ final class QuickAccessPanel: NSPanel {
             contentRect: NSRect(x: 0, y: 0, width: cardSize.width + padding * 2, height: cardSize.height + padding * 2),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
         )
+        isFloatingPanel = true
         level = .statusBar
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
-        isFloatingPanel = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         cardView.panel = self
