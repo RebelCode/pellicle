@@ -14,9 +14,9 @@ struct Capture: Identifiable {
     var fileURL: URL?
     var sourceRect: CGRect?
 
-    init(kind: Kind, fileURL: URL? = nil, sourceRect: CGRect? = nil) {
+    init(kind: Kind, fileURL: URL? = nil, sourceRect: CGRect? = nil, createdAt: Date = Date()) {
         id = UUID()
-        createdAt = Date()
+        self.createdAt = createdAt
         self.kind = kind
         self.fileURL = fileURL
         self.sourceRect = sourceRect
