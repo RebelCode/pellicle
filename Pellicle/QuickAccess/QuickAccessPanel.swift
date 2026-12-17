@@ -313,7 +313,8 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
     private func saveCapture() {
         do {
-            let url = try capture.fileURL ?? OutputService.shared.save(capture, moving: capture.isVideo)
+            let url = try capture.fileURL ?? OutputService.shared.save(capture)
+            capture.fileURL = url
             HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
             panel?.dismiss(animated: true)
         } catch {

@@ -31,7 +31,7 @@ final class OutputService {
 
     /// Writes the capture to url, or to the save folder under the filename template when url is nil.
     @discardableResult
-    func save(_ capture: Capture, to url: URL? = nil, moving: Bool = false) throws -> URL {
+    func save(_ capture: Capture, to url: URL? = nil) throws -> URL {
         let fileManager = FileManager.default
         switch capture.kind {
         case .image(let image, let scale):
@@ -45,11 +45,7 @@ final class OutputService {
             let video = capture.mediaURL!
             let destination = url ?? uniqueURL(in: settings.saveFolder, base: baseName(for: capture), fileExtension: video.pathExtension)
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if moving {
-                try fileManager.moveItem(at: video, to: destination)
-            } else {
-                try fileManager.copyItem(at: video, to: destination)
-            }
+            try fileManager.copyItem(at: video, to: destination)
             return destination
         }
     }
