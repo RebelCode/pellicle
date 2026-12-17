@@ -133,8 +133,7 @@ final class RecordingController {
         let area = requested.intersection(display.frame)
         guard area.width >= 8, area.height >= 8 else { throw RecordingError.emptyArea }
 
-        let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+        let filter = CaptureService.shared.displayFilter(display, content: content)
         let scale = CGFloat(filter.pointPixelScale)
 
         let configuration = SCStreamConfiguration()
