@@ -44,6 +44,13 @@ enum URLRouter {
             guard let capture = loadCapture(fileURL("file")) else { return }
             let hover = value("hover") == "1"
             QuickAccessController.shared.show(capture, forceHover: hover)
+        case "debug/stitch":
+            ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))
+        case "debug/scroll-hud":
+            ScrollCaptureDebug.showHUD(
+                x: value("x"), y: value("y"), w: value("w"), h: value("h"),
+                state: value("state") ?? "capturing", directory: fileURL("dir"), appearance: value("appearance")
+            )
         #endif
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
