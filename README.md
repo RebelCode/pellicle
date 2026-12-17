@@ -1,0 +1,98 @@
+<p align="center"><img src="docs/images/icon.png" width="128" alt=""></p>
+
+<h1 align="center">Pellicle</h1>
+
+<p align="center">
+<a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-5C9E31?style=for-the-badge" alt="License"></a>
+<a href="https://rebelcode.com"><img src="https://img.shields.io/badge/BUILT%20BY-REBELCODE-8A2BE2?style=for-the-badge" alt="Built by"></a>
+</p>
+
+<p align="center"><b>Screenshots, annotations and screen recordings for macOS, from the menu bar.</b></p>
+
+![Annotation editor](docs/images/editor.png)
+
+## Features
+
+- Capture an area, a window, the full screen or the previous area. The area picker has a magnifier, live dimensions, Space to move the selection and arrow keys to nudge it.
+- A floating thumbnail after each capture: copy, save, annotate, pin or drag the file straight into another app.
+- Annotate with arrows, lines, shapes, text, highlighter, pen, numbered steps, pixelate, blur, spotlight and crop. Everything stays editable until you export.
+- Beautify a capture with padding, a gradient or solid background, rounded corners, a shadow and fixed aspect ratios.
+- Record the screen to MP4 (H.264 or HEVC, 30 or 60 fps) with optional system audio, microphone and click highlights, or record straight to GIF.
+- Scrolling capture that stitches a long page into one image, with sticky headers and footers kept once.
+- Capture text from anything on screen with on-device OCR. QR codes and barcodes are read too.
+- Pin any capture as an always-on-top window, scale it, fade it or lock it in place.
+- History of recent captures: reopen, copy, pin or reveal any of them in Finder.
+- Global shortcuts for every action and a `pellicle://` URL scheme for automation.
+
+Pellicle runs entirely on your Mac, offline.
+
+![Beautify panel](docs/images/editor-beautify.png)
+
+## Requirements
+
+- macOS 15 or later
+- To build: Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+
+## Build
+
+```
+git clone https://github.com/jgalea/pellicle.git
+cd pellicle
+scripts/build.sh
+open build/Pellicle.app
+```
+
+`scripts/build.sh` produces a Release build in `build/Pellicle.app`. Set `CONFIGURATION=Debug` for a debug build.
+
+macOS ties the Screen Recording permission to the app's signature. An ad-hoc signed build asks again after every rebuild, so for day-to-day use sign with your own certificate by creating `Config/Local.xcconfig`:
+
+```
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = Apple Development
+```
+
+On first capture Pellicle asks for Screen Recording access. Turn it on in System Settings › Privacy & Security › Screen & System Audio Recording, then relaunch the app.
+
+## Shortcuts
+
+| Action | Default |
+| --- | --- |
+| Capture area | ⌥⇧4 |
+| Capture fullscreen | ⌥⇧3 |
+| Capture window | ⌥⇧5 |
+| Capture previous area | ⌥⇧6 |
+| Capture text | ⌥⇧2 |
+| Scrolling capture | ⌥⇧S |
+| Record screen | ⌥⇧R |
+
+Change any of them in Settings › Shortcuts.
+
+## URL scheme
+
+```
+pellicle://capture-area
+pellicle://capture-window
+pellicle://capture-fullscreen
+pellicle://capture-previous
+pellicle://capture-scrolling
+pellicle://capture-text
+pellicle://record-screen
+pellicle://record-gif
+pellicle://stop-recording
+pellicle://open-history
+pellicle://open-settings
+pellicle://annotate?file=/path/to/image.png
+```
+
+Any app or website can open a `pellicle://` link, so all capture and recording links, `stop-recording` and `annotate` only run when Settings › General › Allow URL automation is turned on. `open-history` and `open-settings` always work.
+
+## Project layout
+
+- `Pellicle/` holds the app, one folder per feature (Capture, QuickAccess, Editor, Recording, ScrollCapture, OCR, Pin, History, Settings).
+- `Packages/PellicleKit/` holds the logic that needs no UI: the annotation model and renderer, frame stitching, the GIF encoder, file naming and image encoding. Run its tests with `cd Packages/PellicleKit && swift test`.
+- `project.yml` is the XcodeGen spec; the Xcode project is generated from it.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
