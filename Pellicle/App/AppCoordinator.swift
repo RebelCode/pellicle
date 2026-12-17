@@ -184,7 +184,8 @@ final class AppCoordinator {
             openFile(picked, userInitiated: true)
             return
         }
-        guard let capture = Capture(contentsOf: url) else {
+        guard (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true,
+              let capture = Capture(contentsOf: url) else {
             HUD.show("Couldn't open that image", symbol: "exclamationmark.triangle")
             return
         }
