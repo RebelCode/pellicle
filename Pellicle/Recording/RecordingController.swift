@@ -33,6 +33,8 @@ final class RecordingController {
     @ObservationIgnored private var countdown: CountdownWindow?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var startedAt = Date()
+    /// Bumped by every start and by cancelling a countdown; work from an older attempt stops at its next await.
+    @ObservationIgnored private var attempt = 0
 
     static var recordingsDirectory: URL {
         OutputService.shared.cacheDirectory.appendingPathComponent("Recordings", isDirectory: true)
@@ -41,18 +43,23 @@ final class RecordingController {
     func start(gif: Bool, userInitiated: Bool = false) {
         guard state == .idle else { return }
         state = .selecting
+        attempt &+= 1
+        let id = attempt
         Task {
-            guard let selection = await select(userInitiated: userInitiated) else {
+            let selection = await select(userInitiated: userInitiated)
+            guard attempt == id else { return }
+            guard let selection else {
                 state = .idle
                 return
             }
-            await record(Job(rect: selection.rect, gif: gif), withCountdown: true)
+            await record(Job(rect: selection.rect, gif: gif), attempt: id, withCountdown: true)
         }
     }
 
     func stop() {
         switch state {
         case .countdown:
+            attempt &+= 1
             closeCountdown()
             state = .idle
         case .recording:
@@ -77,14 +84,15 @@ final class RecordingController {
         return selection
     }
 
-    private func record(_ job: Job, withCountdown: Bool) async {
+    private func record(_ job: Job, attempt id: Int, withCountdown: Bool) async {
         state = .countdown
         if withCountdown {
-            guard await runCountdown(around: job.rect) else { return }
+            guard await runCountdown(around: job.rect, attempt: id) else { return }
         }
         do {
-            try await begin(job)
+            try await begin(job, attempt: id)
         } catch {
+            guard attempt == id else { return }
             Logger.pellicle.error("Recording failed to start: \(error.localizedDescription, privacy: .public)")
             HUD.show("Couldn't start recording", symbol: "exclamationmark.triangle")
             teardown()
@@ -92,19 +100,34 @@ final class RecordingController {
         }
     }
 
-    private func runCountdown(around rect: CGRect) async -> Bool {
+    private func runCountdown(around rect: CGRect, attempt id: Int) async -> Bool {
         let window = CountdownWindow(globalRect: rect)
-        window.onCancel = { [weak self] in self?.stop() }
+        window.onCancel = { [weak self] in
+            guard let self, attempt == id else { return }
+            stop()
+        }
         countdown = window
         for number in [3, 2, 1] {
-            guard state == .countdown else { return false }
+            guard isCurrent(id) else {
+                dismiss(window)
+                return false
+            }
             window.show(number)
             try? await Task.sleep(for: .seconds(1))
         }
-        guard state == .countdown else { return false }
-        closeCountdown()
+        dismiss(window)
+        guard isCurrent(id) else { return false }
         try? await Task.sleep(for: .milliseconds(120))
-        return state == .countdown
+        return isCurrent(id)
+    }
+
+    private func isCurrent(_ id: Int) -> Bool {
+        attempt == id && state == .countdown
+    }
+
+    private func dismiss(_ window: CountdownWindow) {
+        window.orderOut(nil)
+        if countdown === window { countdown = nil }
     }
 
     private func closeCountdown() {
@@ -112,15 +135,21 @@ final class RecordingController {
         countdown = nil
     }
 
-    private func begin(_ job: Job) async throws {
+    /// Everything this attempt creates stays local until it is still current after the last await, so a
+    /// cancelled attempt cleans up only its own windows and file.
+    private func begin(_ job: Job, attempt id: Int) async throws {
         var keptWindows: Set<CGWindowID> = []
+        var highlight: ClickHighlightWindow?
         if settings.recordingHighlightClicks {
-            let highlight = ClickHighlightWindow(globalRect: job.rect)
-            highlight.start()
-            clickHighlight = highlight
-            keptWindows.insert(CGWindowID(highlight.windowNumber))
+            let window = ClickHighlightWindow(globalRect: job.rect)
+            window.start()
+            highlight = window
+            keptWindows.insert(CGWindowID(window.windowNumber))
         }
+        var committed = false
+        defer { if !committed { highlight?.stop() } }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard isCurrent(id) else { return }
         let requested = CGRect(x: job.rect.minX.rounded(), y: job.rect.minY.rounded(), width: job.rect.width.rounded(), height: job.rect.height.rounded())
         guard let display = content.displays.max(by: { overlap($0.frame, requested) < overlap($1.frame, requested) }),
               overlap(display.frame, requested) > 0 else { throw RecordingError.noDisplay }
@@ -140,6 +169,7 @@ final class RecordingController {
         configuration.capturesAudio = settings.recordingSystemAudio
         configuration.excludesCurrentProcessAudio = true
         configuration.captureMicrophone = await microphoneAllowed()
+        guard isCurrent(id) else { return }
 
         let url = try newRecordingURL()
         let recording = SCRecordingOutputConfiguration()
@@ -148,15 +178,19 @@ final class RecordingController {
         recording.videoCodecType = settings.recordingCodec == .hevc && recording.availableVideoCodecTypes.contains(.hevc) ? .hevc : .h264
 
         let session = RecordingSession(url: url)
-        session.onUnexpectedStop = { [weak self] in self?.stop() }
+        session.onUnexpectedStop = { [weak self] in
+            guard let self, attempt == id else { return }
+            stop()
+        }
         try await session.start(filter: filter, configuration: configuration, recording: recording)
-        guard state == .countdown else {
+        guard isCurrent(id) else {
             _ = try? await session.stop()
             try? FileManager.default.removeItem(at: url)
-            teardown()
             return
         }
 
+        committed = true
+        clickHighlight = highlight
         self.session = session
         var job = job
         job.rect = area
@@ -258,13 +292,16 @@ final class RecordingController {
     /// Records a rect for a few seconds with no overlay or countdown, for hands-free tests.
     func debugRecord(rect: CGRect, seconds: Double, gif: Bool, out: URL?) {
         guard state == .idle else { return }
+        attempt &+= 1
+        let id = attempt
         let deliver: (Capture) -> Void = { capture in
             Task { await DebugRecording.deliver(capture, gif: gif, out: out) }
         }
         Task {
-            await record(Job(rect: rect, gif: gif, deliver: deliver), withCountdown: false)
-            guard state == .recording else { return }
+            await record(Job(rect: rect, gif: gif, deliver: deliver), attempt: id, withCountdown: false)
+            guard attempt == id, state == .recording else { return }
             try? await Task.sleep(for: .seconds(seconds))
+            guard attempt == id, state == .recording else { return }
             stop()
         }
     }
