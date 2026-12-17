@@ -47,6 +47,7 @@ enum URLRouter {
         case "debug/show-qao":
             guard let capture = loadCapture(fileURL("file")) else { return }
             let hover = value("hover") == "1"
+            QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: value("progress").flatMap(Double.init))
         case "debug/ocr":
             runOCR(file: fileURL("file"), out: fileURL("out"))
         case "debug/pin":
@@ -60,7 +61,6 @@ enum URLRouter {
             default: break
             }
             seedHistory(directory: fileURL("dir"), show: value("show") == "1")
-            QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: value("progress").flatMap(Double.init))
         case "debug/record-rect":
             guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
                   let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init), w > 0, h > 0 else {
