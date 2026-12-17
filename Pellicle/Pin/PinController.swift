@@ -90,11 +90,17 @@ private final class PinWindow: NSPanel {
         }
     }
 
+    /// Over the source area when the capture has one, clamped to the display holding most of that area;
+    /// otherwise centred on the display under the mouse.
     func place(offset: CGFloat) {
-        let screen = Displays.screenUnderMouse()
+        var screen = Displays.screenUnderMouse()
         var origin: NSPoint
-        if let source = capture.sourceRect, let primary = NSScreen.screens.first {
-            origin = NSPoint(x: source.minX, y: primary.frame.height - source.minY - baseSize.height)
+        if let source = capture.sourceRect {
+            let area = Displays.appKitRect(fromGlobal: source)
+            origin = NSPoint(x: area.minX, y: area.maxY - baseSize.height)
+            if let holder = Displays.screen(mostlyContaining: area), !holder.frame.intersection(area).isNull {
+                screen = holder
+            }
         } else {
             origin = NSPoint(x: screen.visibleFrame.midX - baseSize.width / 2 + offset, y: screen.visibleFrame.midY - baseSize.height / 2 - offset)
         }
