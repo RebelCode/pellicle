@@ -40,6 +40,7 @@ public struct ScrollStitcher: Sendable {
     public private(set) var frameHeight = 0
     private var pieces: [Piece] = []
     private var bottomBand: Int?
+    private var topBand: Int?
     private var lastSignature: FrameSignature?
 
     public init(options: Options = Options()) {
@@ -69,13 +70,15 @@ public struct ScrollStitcher: Sendable {
         }
         guard image.width == frameWidth, image.height == frameHeight else { return .sizeMismatch }
 
-        let match = FrameMatcher.match(lastSignature, signature, options: options.matcher)
+        let known = topBand.flatMap { top in bottomBand.map { (top: top, bottom: $0) } }
+        let match = FrameMatcher.match(lastSignature, signature, knownBands: known, options: options.matcher)
         switch match.result {
         case .offset(let offset):
             let firstRow = frameHeight - match.bottomBand - offset
             guard let rows = Self.copyRows(of: image, from: firstRow, to: frameHeight) else { return .unreadable }
             pieces.append(Piece(image: rows, firstRow: firstRow, offset: offset))
             bottomBand = min(bottomBand ?? match.bottomBand, match.bottomBand)
+            topBand = min(topBand ?? match.topBand, match.topBand)
             self.lastSignature = signature
             return .appended(offset: offset)
         case .duplicate:

@@ -30,6 +30,22 @@ struct ScrollStitcherTests {
         #expect(try Pixels(result.image).maxDifference(to: Pixels(expected)) == 0)
     }
 
+    @Test func plainMovingRowsNextToTheFooterStillMatch() throws {
+        var rng = SplitMix(seed: 13)
+        let width = Self.width
+        let textured = (0..<100).map { _ in (0..<width).flatMap { _ in rng.pixel() } }
+        let plainRow: [UInt8] = Array([UInt8]([40, 44, 52, 255]).repeated(width).joined())
+        let plain = Array(repeating: plainRow, count: 400)
+        let base = Page.make(contentRows: 10, seed: 13)
+        let page = Page(header: base.header, content: textured + plain, footer: base.footer)
+        let previous = try #require(FrameSignature(image: try page.frame(top: 0)))
+        let next = try #require(FrameSignature(image: try page.frame(top: 95)))
+
+        #expect(FrameMatcher.match(previous, next).result == .offset(95))
+        let match = FrameMatcher.match(previous, next, knownBands: (top: Self.headerRows, bottom: Self.footerRows))
+        #expect(match.result == .offset(95))
+    }
+
     @Test func toleratesCaptureNoise() throws {
         let page = Page.make(contentRows: 900, seed: 2)
         let tops = [0, 120, 250, 251, 400, 560, 670]
@@ -218,6 +234,12 @@ struct Page {
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
         ))
+    }
+}
+
+extension Array {
+    func repeated(_ count: Int) -> [[Element]] {
+        Array<[Element]>(repeating: self, count: count)
     }
 }
 
