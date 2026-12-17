@@ -37,6 +37,17 @@ struct Capture: Identifiable {
         return 1
     }
 
+    /// The file a video capture hands to Copy, Save and drag: the GIF once there is one, otherwise the recording.
+    var mediaURL: URL? {
+        if case .video(let video, let gif) = kind { return gif ?? video }
+        return nil
+    }
+
+    var isGIF: Bool {
+        if case .video(_, let gif) = kind { return gif != nil }
+        return false
+    }
+
     var isVideo: Bool {
         if case .video = kind { return true }
         return false

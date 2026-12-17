@@ -11,9 +11,9 @@ final class QuickAccessController {
     private let margin: CGFloat = 16
     private let spacing: CGFloat = 12
 
-    func show(_ capture: Capture, forceHover: Bool = false) {
+    func show(_ capture: Capture, forceHover: Bool = false, convertToGIF: Bool = false, previewProgress: Double? = nil) {
         if panels.isEmpty { screen = Displays.screenUnderMouse() }
-        let panel = QuickAccessPanel(capture: capture, forceHover: forceHover)
+        let panel = QuickAccessPanel(capture: capture, forceHover: forceHover, convertToGIF: convertToGIF, previewProgress: previewProgress)
         panel.onDismiss = { [weak self, weak panel] in
             guard let self, let panel else { return }
             panels.removeAll { $0 === panel }

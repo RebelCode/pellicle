@@ -33,9 +33,9 @@ final class AppCoordinator {
                 RecordingController.shared.stop()
             } else if ensurePermission(userInitiated: userInitiated) {
                 if case .recordGIF = action {
-                    RecordingController.shared.start(gif: true)
+                    RecordingController.shared.start(gif: true, userInitiated: userInitiated)
                 } else {
-                    RecordingController.shared.start(gif: false)
+                    RecordingController.shared.start(gif: false, userInitiated: userInitiated)
                 }
             }
         case .stopRecording:
@@ -56,7 +56,7 @@ final class AppCoordinator {
         }
     }
 
-    func didCapture(_ capture: Capture) {
+    func didCapture(_ capture: Capture, showQuickAccess: Bool = true) {
         var capture = capture
         let output = OutputService.shared
         if settings.playSound {
@@ -75,13 +75,13 @@ final class AppCoordinator {
         }
         HistoryStore.shared.add(capture)
         if settings.afterCaptureShowQuickAccess {
-            QuickAccessController.shared.show(capture)
+            if showQuickAccess { QuickAccessController.shared.show(capture) }
         } else if settings.afterCaptureCopy {
             HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
         } else if capture.fileURL != nil {
             HUD.show("Saved", symbol: "checkmark.circle")
         }
-        if settings.afterCaptureAnnotate {
+        if settings.afterCaptureAnnotate && !capture.isVideo {
             perform(.annotate(capture), userInitiated: lastActionUserInitiated)
         }
     }

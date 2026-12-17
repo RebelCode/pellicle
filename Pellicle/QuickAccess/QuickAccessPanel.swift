@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import OSLog
 
 final class QuickAccessPanel: NSPanel {
     static let shadowPadding: CGFloat = 24
@@ -11,7 +12,7 @@ final class QuickAccessPanel: NSPanel {
     private var autoCloseTask: Task<Void, Never>?
     private var isDismissing = false
 
-    init(capture: Capture, forceHover: Bool) {
+    init(capture: Capture, forceHover: Bool, convertToGIF: Bool = false, previewProgress: Double? = nil) {
         self.capture = capture
         let width: CGFloat = 240
         let aspect: CGFloat
@@ -44,6 +45,11 @@ final class QuickAccessPanel: NSPanel {
         view.panel = self
         contentView = view
         scheduleAutoClose()
+        if let previewProgress {
+            view.showProgress(previewProgress)
+        } else if convertToGIF {
+            view.startGIFConversion(finishWithAfterCaptureActions: true)
+        }
     }
 
     override var canBecomeKey: Bool { true }
@@ -114,13 +120,18 @@ private final class QuickAccessView: NSView, NSDraggingSource {
     weak var panel: QuickAccessPanel?
     private(set) var isHovering = false
 
-    private let capture: Capture
+    private var capture: Capture
     private let cardRect: NSRect
     private let forceHover: Bool
     private let imageLayer = CALayer()
     private let controls = NSView()
     private var thumbnail: NSImage?
     private var mouseDownPoint: NSPoint?
+    private var isConverting = false
+    private let badge = NSVisualEffectView()
+    private let badgeLabel = NSTextField(labelWithString: "")
+    private let progressCover = NSView()
+    private let progressBar = NSProgressIndicator()
 
     init(frame: NSRect, cardRect: NSRect, capture: Capture, forceHover: Bool) {
         self.capture = capture
@@ -130,6 +141,8 @@ private final class QuickAccessView: NSView, NSDraggingSource {
         wantsLayer = true
         buildCard()
         buildControls()
+        buildBadge()
+        buildProgressCover()
         addTrackingArea(NSTrackingArea(rect: cardRect, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
         setHover(forceHover, animated: false)
     }
@@ -183,6 +196,7 @@ private final class QuickAccessView: NSView, NSDraggingSource {
     }
 
     private func buildControls() {
+        controls.subviews.forEach { $0.removeFromSuperview() }
         controls.frame = cardRect
         controls.wantsLayer = true
         controls.layer?.cornerRadius = 12
@@ -200,18 +214,20 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
         place(OverlayButton(symbol: "xmark", size: iconSize, help: "Close") { [weak self] in self?.panel?.dismiss(animated: true) },
               x: inset, y: bounds.maxY - inset - iconSize)
-        place(OverlayButton(symbol: "pin.fill", size: iconSize, help: "Pin to screen") { [weak self] in self?.pin() },
-              x: bounds.maxX - inset - iconSize, y: bounds.maxY - inset - iconSize)
-        place(OverlayButton(symbol: "pencil", size: iconSize, help: "Annotate") { [weak self] in self?.annotate() },
-              x: bounds.maxX - inset - iconSize, y: inset)
+        if !capture.isVideo {
+            place(OverlayButton(symbol: "pin.fill", size: iconSize, help: "Pin to screen") { [weak self] in self?.pin() },
+                  x: bounds.maxX - inset - iconSize, y: bounds.maxY - inset - iconSize)
+            place(OverlayButton(symbol: "pencil", size: iconSize, help: "Annotate") { [weak self] in self?.annotate() },
+                  x: bounds.maxX - inset - iconSize, y: inset)
+        }
 
         var pills = [
             OverlayButton(title: "Copy", help: "Copy to clipboard") { [weak self] in self?.copyCapture() },
             OverlayButton(title: "Save", help: "Save to folder") { [weak self] in self?.saveCapture() },
         ]
-        if capture.isVideo {
-            pills.append(OverlayButton(title: "GIF", help: "Convert to GIF") {
-                HUD.show("GIF conversion is coming soon", symbol: "photo.on.rectangle")
+        if capture.isVideo && !capture.isGIF {
+            pills.append(OverlayButton(title: "GIF", help: "Convert to GIF") { [weak self] in
+                self?.startGIFConversion(finishWithAfterCaptureActions: false)
             })
         }
         let gap: CGFloat = 8
@@ -225,7 +241,7 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
     private func setHover(_ hovering: Bool, animated: Bool) {
         isHovering = hovering || forceHover
-        let alpha: CGFloat = isHovering ? 1 : 0
+        let alpha: CGFloat = isHovering && !isConverting ? 1 : 0
         if animated {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.15
@@ -241,11 +257,11 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = convert(event.locationInWindow, from: nil)
-        if event.clickCount == 2 { annotate() }
+        if event.clickCount == 2 && !capture.isVideo { annotate() }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseDownPoint else { return }
+        guard let start = mouseDownPoint, !isConverting else { return }
         let point = convert(event.locationInWindow, from: nil)
         guard hypot(point.x - start.x, point.y - start.y) > 4 else { return }
         mouseDownPoint = nil
@@ -276,11 +292,127 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
     private func saveCapture() {
         do {
-            let url = try OutputService.shared.save(capture)
+            let url = try capture.fileURL ?? OutputService.shared.save(capture, moving: capture.isVideo)
             HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
             panel?.dismiss(animated: true)
         } catch {
             HUD.show("Couldn't save the capture", symbol: "exclamationmark.triangle")
+        }
+    }
+
+    private func buildBadge() {
+        badge.material = .hudWindow
+        badge.state = .active
+        badge.blendingMode = .withinWindow
+        badge.appearance = NSAppearance(named: .vibrantDark)
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 9
+        badge.layer?.masksToBounds = true
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        badgeLabel.textColor = .white
+        badge.addSubview(badgeLabel)
+        badge.isHidden = true
+        addSubview(badge)
+        guard capture.isVideo else { return }
+        if capture.isGIF {
+            setBadge("GIF")
+        }
+        loadDuration()
+    }
+
+    private func loadDuration() {
+        guard case .video(let video, _) = capture.kind, !capture.isGIF else { return }
+        Task { [weak self] in
+            guard let seconds = try? await AVURLAsset(url: video).load(.duration).seconds, seconds.isFinite else { return }
+            let total = Int(seconds.rounded())
+            self?.setBadge(String(format: "%d:%02d", total / 60, total % 60))
+        }
+    }
+
+    private func setBadge(_ text: String) {
+        badgeLabel.stringValue = text
+        badgeLabel.sizeToFit()
+        let size = NSSize(width: badgeLabel.frame.width + 16, height: 20)
+        badge.frame = NSRect(x: cardRect.minX + 8, y: cardRect.minY + 8, width: size.width, height: size.height)
+        badgeLabel.frame.origin = NSPoint(x: 8, y: ((size.height - badgeLabel.frame.height) / 2).rounded())
+        badge.isHidden = false
+    }
+
+    private func buildProgressCover() {
+        progressCover.frame = cardRect
+        progressCover.wantsLayer = true
+        progressCover.layer?.cornerRadius = 12
+        progressCover.layer?.cornerCurve = .continuous
+        progressCover.layer?.backgroundColor = NSColor(white: 0, alpha: 0.55).cgColor
+        progressCover.isHidden = true
+
+        let title = NSTextField(labelWithString: "Converting to GIF")
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = .white
+        title.sizeToFit()
+        title.frame.origin = NSPoint(x: ((cardRect.width - title.frame.width) / 2).rounded(), y: (cardRect.height / 2 + 6).rounded())
+        progressCover.addSubview(title)
+
+        progressBar.style = .bar
+        progressBar.isIndeterminate = false
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.controlSize = .small
+        progressBar.appearance = NSAppearance(named: .darkAqua)
+        progressBar.frame = NSRect(x: 36, y: (cardRect.height / 2 - 14).rounded(), width: cardRect.width - 72, height: 8)
+        progressCover.addSubview(progressBar)
+        addSubview(progressCover)
+    }
+
+    func showProgress(_ value: Double) {
+        isConverting = true
+        progressCover.isHidden = false
+        badge.isHidden = true
+        progressBar.doubleValue = value
+        setHover(false, animated: false)
+    }
+
+    /// Converts the recording to a GIF, showing progress on the thumbnail. A Record GIF run
+    /// then applies the after-capture settings to the GIF.
+    func startGIFConversion(finishWithAfterCaptureActions: Bool) {
+        guard !isConverting, case .video(let video, nil) = capture.kind else { return }
+        showProgress(0)
+        let settings = SettingsStore.shared
+        let target = video.deletingPathExtension().appendingPathExtension("gif")
+        Task { [weak self] in
+            do {
+                try await GIFConverter.convert(video: video, to: target, fps: settings.gifFPS, maxWidth: settings.gifMaxWidth) { value in
+                    Task { @MainActor in self?.progressBar.doubleValue = value }
+                }
+                self?.conversionFinished(gif: target, afterCaptureActions: finishWithAfterCaptureActions)
+            } catch {
+                Logger.pellicle.error("GIF conversion failed: \(error.localizedDescription, privacy: .public)")
+                HUD.show("Couldn't convert to GIF", symbol: "exclamationmark.triangle")
+                self?.conversionFailed(afterCaptureActions: finishWithAfterCaptureActions)
+            }
+        }
+    }
+
+    private func conversionFinished(gif: URL, afterCaptureActions: Bool) {
+        guard case .video(let video, _) = capture.kind else { return }
+        capture.kind = .video(video, gifURL: gif)
+        isConverting = false
+        progressCover.isHidden = true
+        setBadge("GIF")
+        buildControls()
+        if afterCaptureActions {
+            AppCoordinator.shared.didCapture(capture, showQuickAccess: false)
+        } else {
+            HUD.show("GIF ready", symbol: "checkmark.circle")
+        }
+    }
+
+    private func conversionFailed(afterCaptureActions: Bool) {
+        isConverting = false
+        progressCover.isHidden = true
+        badge.isHidden = false
+        if afterCaptureActions {
+            AppCoordinator.shared.didCapture(capture, showQuickAccess: false)
         }
     }
 
