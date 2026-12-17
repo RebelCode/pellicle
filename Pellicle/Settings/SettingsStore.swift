@@ -38,6 +38,9 @@ final class SettingsStore {
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
 
+    /// How many captures History keeps; 0 turns History off.
+    var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
+
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
     /// Lets pellicle:// URLs start captures that need no further input (fullscreen, previous area).
     var allowURLAutomation: Bool { didSet { defaults.set(allowURLAutomation, forKey: "allowURLAutomation") } }
@@ -72,6 +75,7 @@ final class SettingsStore {
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
+        historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
