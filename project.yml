@@ -10,7 +10,7 @@ configFiles:
 packages:
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
-    from: 3.1.0
+    exactVersion: 3.1.0
   PellicleKit:
     path: Packages/PellicleKit
 targets:
