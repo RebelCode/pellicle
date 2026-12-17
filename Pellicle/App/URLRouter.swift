@@ -43,7 +43,29 @@ enum URLRouter {
         case "debug/show-qao":
             guard let capture = loadCapture(fileURL("file")) else { return }
             let hover = value("hover") == "1"
-            QuickAccessController.shared.show(capture, forceHover: hover)
+            QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: value("progress").flatMap(Double.init))
+        case "debug/record-rect":
+            guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
+                  let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init), w > 0, h > 0 else {
+                Logger.pellicle.error("record-rect needs numeric x, y, w and h")
+                return
+            }
+            guard coordinator.ensurePermission(userInitiated: activate) else {
+                Logger.pellicle.error("record-rect: Screen Recording permission missing")
+                return
+            }
+            RecordingController.shared.debugRecord(
+                rect: CGRect(x: x, y: y, width: w, height: h), seconds: value("seconds").flatMap(Double.init) ?? 3,
+                gif: value("gif") == "1", out: fileURL("out")
+            )
+        case "debug/fake-recording":
+            RecordingController.shared.debugFakeRecording(seconds: value("seconds").flatMap(Int.init) ?? 75)
+        case "debug/countdown":
+            guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
+                  let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init) else { return }
+            DebugRecording.showCountdown(rect: CGRect(x: x, y: y, width: w, height: h), number: value("n").flatMap(Int.init) ?? 3)
+        case "debug/synthetic-video":
+            syntheticVideo(seconds: value("seconds").flatMap(Double.init) ?? 2, gif: value("gif") == "1", hover: value("hover") == "1", progress: value("progress").flatMap(Double.init), out: fileURL("out"))
         #endif
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
@@ -63,6 +85,23 @@ enum URLRouter {
             return nil
         }
         return capture
+    }
+
+    private static func syntheticVideo(seconds: Double, gif: Bool, hover: Bool, progress: Double?, out: URL?) {
+        Task {
+            let url = RecordingController.recordingsDirectory.appendingPathComponent("Synthetic \(Int(Date().timeIntervalSince1970)).mp4")
+            do {
+                try await DebugRecording.makeSyntheticVideo(seconds: seconds, to: url)
+                if let out {
+                    try? FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? FileManager.default.removeItem(at: out)
+                    try FileManager.default.copyItem(at: url, to: out)
+                }
+                QuickAccessController.shared.show(Capture(kind: .video(url, gifURL: nil)), forceHover: hover, convertToGIF: gif, previewProgress: progress)
+            } catch {
+                Logger.pellicle.error("synthetic video failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     private static func captureRect(x: String?, y: String?, w: String?, h: String?, action: String, out: URL?, activate: Bool) {
