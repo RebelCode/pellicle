@@ -90,6 +90,13 @@ enum URLRouter {
             DebugRecording.showCountdown(rect: CGRect(x: x, y: y, width: w, height: h), number: value("n").flatMap(Int.init) ?? 3)
         case "debug/synthetic-video":
             syntheticVideo(seconds: value("seconds").flatMap(Double.init) ?? 2, gif: value("gif") == "1", hover: value("hover") == "1", progress: value("progress").flatMap(Double.init), out: fileURL("out"))
+        case "debug/stitch":
+            ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))
+        case "debug/scroll-hud":
+            ScrollCaptureDebug.showHUD(
+                x: value("x"), y: value("y"), w: value("w"), h: value("h"),
+                state: value("state") ?? "capturing", directory: fileURL("dir"), appearance: value("appearance")
+            )
         #endif
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")

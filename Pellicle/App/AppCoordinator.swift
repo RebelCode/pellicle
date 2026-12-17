@@ -25,7 +25,7 @@ final class AppCoordinator {
             capture(userInitiated: userInitiated) { try await CaptureService.shared.captureRect(rect) }
         case .captureScrolling:
             guard ensurePermission(userInitiated: userInitiated) else { return }
-            ScrollCaptureController.shared.start()
+            ScrollCaptureController.shared.start(userInitiated: userInitiated)
         case .captureText:
             captureText(userInitiated: userInitiated)
         case .recordScreen, .recordGIF:
