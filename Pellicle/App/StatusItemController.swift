@@ -38,7 +38,7 @@ final class StatusItemController {
         menu.addItem(.separator())
         menu.addItem(menuItem(title: "About Pellicle") {
             NSApp.activate()
-            NSApp.orderFrontStandardAboutPanel(nil)
+            AboutWindowController.show()
         })
         let quitItem = menuItem(title: "Quit Pellicle") {
             NSApp.terminate(nil)
