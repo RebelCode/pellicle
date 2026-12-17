@@ -8,6 +8,11 @@ enum CaptureScale: String, CaseIterable {
     case oneX
 }
 
+enum RecordingCodec: String, CaseIterable {
+    case h264
+    case hevc
+}
+
 enum QuickAccessCorner: String, CaseIterable {
     case bottomLeft
     case bottomRight
@@ -37,6 +42,15 @@ final class SettingsStore {
     var quickAccessCorner: QuickAccessCorner { didSet { defaults.set(quickAccessCorner.rawValue, forKey: "quickAccessCorner") } }
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
+
+    var recordingCodec: RecordingCodec { didSet { defaults.set(recordingCodec.rawValue, forKey: "recordingCodec") } }
+    var recordingFPS: Int { didSet { defaults.set(recordingFPS, forKey: "recordingFPS") } }
+    var recordingShowCursor: Bool { didSet { defaults.set(recordingShowCursor, forKey: "recordingShowCursor") } }
+    var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
+    var recordingMicrophone: Bool { didSet { defaults.set(recordingMicrophone, forKey: "recordingMicrophone") } }
+    var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
+    /// Pixels; 0 keeps the recorded width.
+    var gifMaxWidth: Int { didSet { defaults.set(gifMaxWidth, forKey: "gifMaxWidth") } }
 
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
     /// Lets pellicle:// URLs start captures that need no further input (fullscreen, previous area).
@@ -72,6 +86,13 @@ final class SettingsStore {
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
+        recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
+        recordingFPS = defaults.object(forKey: "recordingFPS") as? Int ?? 30
+        recordingShowCursor = bool("recordingShowCursor", true)
+        recordingSystemAudio = bool("recordingSystemAudio", false)
+        recordingMicrophone = bool("recordingMicrophone", false)
+        gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
+        gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {

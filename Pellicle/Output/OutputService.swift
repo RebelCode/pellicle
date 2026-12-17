@@ -21,7 +21,7 @@ final class OutputService {
 
     /// Writes the capture to url, or to the save folder under the filename template when url is nil.
     @discardableResult
-    func save(_ capture: Capture, to url: URL? = nil) throws -> URL {
+    func save(_ capture: Capture, to url: URL? = nil, moving: Bool = false) throws -> URL {
         let fileManager = FileManager.default
         switch capture.kind {
         case .image(let image, let scale):
@@ -31,10 +31,15 @@ final class OutputService {
             let data = try ImageEncoder.encode(image, as: format, quality: settings.jpegQuality, scale: scale)
             try data.write(to: destination, options: .atomic)
             return destination
-        case .video(let video, _):
+        case .video:
+            let video = capture.mediaURL!
             let destination = url ?? uniqueURL(in: settings.saveFolder, base: baseName(for: capture), fileExtension: video.pathExtension)
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fileManager.copyItem(at: video, to: destination)
+            if moving {
+                try fileManager.moveItem(at: video, to: destination)
+            } else {
+                try fileManager.copyItem(at: video, to: destination)
+            }
             return destination
         }
     }
@@ -51,8 +56,8 @@ final class OutputService {
             if let tiff = image.nsImage(scale: scale).tiffRepresentation {
                 pasteboard.setData(tiff, forType: .tiff)
             }
-        case .video(let video, _):
-            pasteboard.writeObjects([(capture.fileURL ?? video) as NSURL])
+        case .video:
+            pasteboard.writeObjects([(capture.fileURL ?? capture.mediaURL!) as NSURL])
         }
     }
 
@@ -61,8 +66,8 @@ final class OutputService {
         if let fileURL = capture.fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
             return fileURL
         }
-        if case .video(let video, _) = capture.kind {
-            return video
+        if let media = capture.mediaURL {
+            return media
         }
         let folder = cacheDirectory.appendingPathComponent(capture.id.uuidString, isDirectory: true)
         let url = folder.appendingPathComponent(baseName(for: capture)).appendingPathExtension(settings.imageFormat.fileExtension)
