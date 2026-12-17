@@ -14,6 +14,20 @@ enum DebugRecording {
         preview = [countdown, border]
     }
 
+    static func showClickHighlight(rect: CGRect) {
+        let window = ClickHighlightWindow(globalRect: rect)
+        window.orderFrontRegardless()
+        preview = [window]
+        Logger.pellicle.info("click highlight window \(window.windowNumber)")
+        let center = Displays.appKitRect(fromGlobal: rect)
+        Task {
+            for _ in 0..<150 {
+                window.pulse(atScreen: NSPoint(x: center.midX, y: center.midY))
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
     static func deliver(_ capture: Capture, gif: Bool, out: URL?) async {
         var capture = capture
         guard case .video(let video, _) = capture.kind else { return }

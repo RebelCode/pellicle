@@ -83,14 +83,14 @@ final class CaptureService {
     }
 
     /// Always leaves out Pellicle's own windows; optionally leaves out the Finder desktop icons
-    /// by excluding Finder and adding back its normal windows.
-    func displayFilter(_ display: SCDisplay, content: SCShareableContent) -> SCContentFilter {
+    /// by excluding Finder and adding back its normal windows. `windowIDs` are Pellicle windows that stay in the capture.
+    func displayFilter(_ display: SCDisplay, content: SCShareableContent, keeping windowIDs: Set<CGWindowID> = []) -> SCContentFilter {
         let pid = ProcessInfo.processInfo.processIdentifier
         var excludedApps = content.applications.filter { $0.processID == pid }
-        var exceptedWindows: [SCWindow] = []
+        var exceptedWindows = content.windows.filter { windowIDs.contains($0.windowID) }
         if settings.hideDesktopIcons, let finder = content.applications.first(where: { $0.bundleIdentifier == "com.apple.finder" }) {
             excludedApps.append(finder)
-            exceptedWindows = content.windows.filter { $0.owningApplication?.processID == finder.processID && $0.windowLayer >= 0 }
+            exceptedWindows += content.windows.filter { $0.owningApplication?.processID == finder.processID && $0.windowLayer >= 0 }
         }
         return SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
     }

@@ -82,6 +82,10 @@ enum URLRouter {
                 rect: CGRect(x: x, y: y, width: w, height: h), seconds: value("seconds").flatMap(Double.init) ?? 3,
                 gif: value("gif") == "1", out: fileURL("out")
             )
+        case "debug/click-highlight":
+            guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
+                  let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init) else { return }
+            DebugRecording.showClickHighlight(rect: CGRect(x: x, y: y, width: w, height: h))
         case "debug/fake-recording":
             RecordingController.shared.debugFakeRecording(seconds: value("seconds").flatMap(Int.init) ?? 75)
         case "debug/countdown":

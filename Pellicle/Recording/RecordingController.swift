@@ -29,6 +29,7 @@ final class RecordingController {
     @ObservationIgnored private var session: RecordingSession?
     @ObservationIgnored private var job: Job?
     @ObservationIgnored private var border: RecordingBorderWindow?
+    @ObservationIgnored private var clickHighlight: ClickHighlightWindow?
     @ObservationIgnored private var countdown: CountdownWindow?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var startedAt = Date()
@@ -126,6 +127,13 @@ final class RecordingController {
     }
 
     private func begin(_ job: Job) async throws {
+        var keptWindows: Set<CGWindowID> = []
+        if settings.recordingHighlightClicks {
+            let highlight = ClickHighlightWindow(globalRect: job.rect)
+            highlight.start()
+            clickHighlight = highlight
+            keptWindows.insert(CGWindowID(highlight.windowNumber))
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let requested = CGRect(x: job.rect.minX.rounded(), y: job.rect.minY.rounded(), width: job.rect.width.rounded(), height: job.rect.height.rounded())
         guard let display = content.displays.max(by: { overlap($0.frame, requested) < overlap($1.frame, requested) }),
@@ -133,7 +141,7 @@ final class RecordingController {
         let area = requested.intersection(display.frame)
         guard area.width >= 8, area.height >= 8 else { throw RecordingError.emptyArea }
 
-        let filter = CaptureService.shared.displayFilter(display, content: content)
+        let filter = CaptureService.shared.displayFilter(display, content: content, keeping: keptWindows)
         let scale = CGFloat(filter.pointPixelScale)
 
         let configuration = SCStreamConfiguration()
@@ -159,6 +167,7 @@ final class RecordingController {
         guard state == .countdown else {
             _ = try? await session.stop()
             try? FileManager.default.removeItem(at: url)
+            teardown()
             return
         }
 
@@ -237,6 +246,8 @@ final class RecordingController {
         timer = nil
         border?.orderOut(nil)
         border = nil
+        clickHighlight?.stop()
+        clickHighlight = nil
         closeCountdown()
         session = nil
         job = nil
