@@ -252,13 +252,15 @@ struct Pixels {
         width = image.width
         height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let context = try #require(bytes.withUnsafeMutableBytes { buffer in
-            CGContext(
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
                 data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            )
-        })
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        try #require(drawn)
         self.bytes = bytes
     }
 

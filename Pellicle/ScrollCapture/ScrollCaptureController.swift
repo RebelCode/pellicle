@@ -120,7 +120,12 @@ final class ScrollCaptureController {
             HUD.show("Capture failed", symbol: "exclamationmark.triangle")
             return false
         }
-        return await grab() != nil
+        guard await grab() != nil else {
+            teardown()
+            HUD.show("Capture failed", symbol: "exclamationmark.triangle")
+            return false
+        }
+        return true
     }
 
     private func installScrollMonitor() {
@@ -350,6 +355,7 @@ final class ScrollCaptureController {
             case "help":
                 hud?.showAccessibilityHelp()
             case "nomatch":
+                phase = .capturing
                 notice = "Lost track of the content. Scroll back up a little, then go on more slowly."
             default:
                 break

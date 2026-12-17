@@ -28,6 +28,7 @@ final class ScrollCaptureHUD: NSPanel {
     private let stack = NSStackView()
     private var anchorTop: NSPoint?
     private var phase = Phase.ready
+    private var placementScreen: NSScreen?
 
     var previewPixelWidth: Int { Int(Self.contentWidth * (screen?.backingScaleFactor ?? 2)) }
 
@@ -41,11 +42,12 @@ final class ScrollCaptureHUD: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         isMovableByWindowBackground = true
+        becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         build()
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     private func build() {
@@ -185,6 +187,7 @@ final class ScrollCaptureHUD: NSPanel {
         }
         x = min(max(x, visible.minX + 8), visible.maxX - size.width - 8)
         let top = min(area.maxY, visible.maxY - 8)
+        placementScreen = screen
         anchorTop = NSPoint(x: x, y: top)
         resizeToFit()
     }
@@ -194,7 +197,7 @@ final class ScrollCaptureHUD: NSPanel {
         let size = stack.fittingSize
         let top = anchorTop ?? NSPoint(x: frame.minX, y: frame.maxY)
         var origin = NSPoint(x: top.x, y: top.y - size.height)
-        if let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame, origin.y < visible.minY + 8 {
+        if let visible = (placementScreen ?? screen ?? NSScreen.main)?.visibleFrame, origin.y < visible.minY + 8 {
             origin.y = visible.minY + 8
         }
         setFrame(NSRect(origin: origin, size: size), display: true)
@@ -254,10 +257,10 @@ private final class HUDButton: NSButton {
 private final class ProminentButton: NSButton {
     init(title: String) {
         super.init(frame: .zero)
+        setButtonType(.momentaryPushIn)
         isBordered = false
         wantsLayer = true
         self.title = title
-        setButtonType(.momentaryChange)
     }
 
     @available(*, unavailable)

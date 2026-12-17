@@ -26,7 +26,7 @@ enum ScrollCaptureDebug {
             }
             let elapsed = Date().timeIntervalSince(start)
             do {
-                try ImageEncoder.encode(result.image, as: .png, scale: scale).write(to: output)
+                try ImageEncoder.encode(result.image, as: .png, scale: scale).write(to: output, options: .atomic)
                 let lines = result.outcomes.enumerated().map { "\(loaded.names[$0.offset]) \($0.element)" }
                 let report = lines.joined(separator: "\n")
                     + "\nsize \(result.image.width)x\(result.image.height) in \(String(format: "%.3f", elapsed))s\n"
