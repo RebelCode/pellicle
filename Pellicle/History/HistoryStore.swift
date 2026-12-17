@@ -33,6 +33,7 @@ final class HistoryStore {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         records = urls.filter { $0.pathExtension == "json" }
             .compactMap { try? decoder.decode(HistoryRecord.self, from: Data(contentsOf: $0)) }
+            .filter(\.hasExpectedFileNames)
             .sorted { $0.createdAt > $1.createdAt }
         prune()
     }

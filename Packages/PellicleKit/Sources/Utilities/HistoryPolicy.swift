@@ -31,6 +31,15 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         self.thumbnailName = thumbnailName
     }
 
+    /// True when the file names are the ones History writes, "<id>.<ext>" and "<id>-thumb.png", so a
+    /// hand-edited record can't point outside the History folder.
+    public var hasExpectedFileNames: Bool {
+        let base = id.uuidString
+        guard thumbnailName == "\(base)-thumb.png", fileName.hasPrefix("\(base).") else { return false }
+        let fileExtension = fileName.dropFirst(base.count + 1)
+        return (1...8).contains(fileExtension.count) && fileExtension.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
     public var pointWidth: Int { Int((Double(pixelWidth) / max(scale, 1)).rounded()) }
     public var pointHeight: Int { Int((Double(pixelHeight) / max(scale, 1)).rounded()) }
 }
