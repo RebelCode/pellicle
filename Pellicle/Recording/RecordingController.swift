@@ -38,20 +38,6 @@ final class RecordingController {
         OutputService.shared.cacheDirectory.appendingPathComponent("Recordings", isDirectory: true)
     }
 
-    static func deleteOldRecordings(olderThan age: TimeInterval = 7 * 24 * 3600) {
-        let directory = recordingsDirectory
-        DispatchQueue.global(qos: .utility).async {
-            let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
-            guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
-            let cutoff = Date().addingTimeInterval(-age)
-            for file in files {
-                guard let values = try? file.resourceValues(forKeys: Set(keys)),
-                      values.isRegularFile == true, let modified = values.contentModificationDate, modified < cutoff else { continue }
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
-    }
-
     func start(gif: Bool, userInitiated: Bool = false) {
         guard state == .idle else { return }
         state = .selecting

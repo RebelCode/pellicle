@@ -1,6 +1,7 @@
 import AppKit
 import Imaging
 import Naming
+import Utilities
 
 final class OutputService {
     static let shared = OutputService()
@@ -13,6 +14,15 @@ final class OutputService {
 
     var cacheDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Pellicle", isDirectory: true)
+    }
+
+    /// Recordings and drag or export copies older than a week, run once at launch.
+    func deleteOldCacheFiles(olderThan age: TimeInterval = 7 * 24 * 3600) {
+        let directory = cacheDirectory
+        let cutoff = Date().addingTimeInterval(-age)
+        DispatchQueue.global(qos: .utility).async {
+            CacheCleanup.removeFiles(in: directory, modifiedBefore: cutoff)
+        }
     }
 
     func baseName(for capture: Capture) -> String {

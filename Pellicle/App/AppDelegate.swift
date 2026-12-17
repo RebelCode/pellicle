@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = StatusItemController()
         Hotkeys.register()
-        RecordingController.deleteOldRecordings()
+        OutputService.shared.deleteOldCacheFiles()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
