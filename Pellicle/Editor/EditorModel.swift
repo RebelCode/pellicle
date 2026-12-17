@@ -142,7 +142,11 @@ final class EditorModel {
     }
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
-    var showsBeautify = false
+    var showsBeautify = false {
+        didSet { if !showsBeautify && colorPanelTarget == .background { colorPanelTarget = nil } }
+    }
+    /// What the shared colour panel edits while this editor is in front; nil leaves it disconnected.
+    @ObservationIgnored var colorPanelTarget: ColorPanelTarget?
     var zoom: CGFloat = 1
 
     @ObservationIgnored var onCanvasChange: (() -> Void)?
@@ -218,6 +222,14 @@ final class EditorModel {
         }
     }
 
+    /// Live colour-panel changes to the beautify background, one undo step per run.
+    func setBackgroundColor(_ newColor: RGBAColor) {
+        let continuing = history.coalescingKey == "background"
+        if updateStyle(checkpointFirst: !continuing, { $0.background = .solid(newColor) }), !continuing {
+            history.beginCoalescing("background")
+        }
+    }
+
     func setStrokeWidth(_ width: CGFloat) {
         strokeWidth = width
         applyToSelection {
@@ -275,13 +287,15 @@ final class EditorModel {
 
     // MARK: Style
 
-    func updateStyle(checkpointFirst: Bool = true, _ change: (inout BeautifyStyle) -> Void) {
+    @discardableResult
+    func updateStyle(checkpointFirst: Bool = true, _ change: (inout BeautifyStyle) -> Void) -> Bool {
         var style = document.style
         change(&style)
-        guard style != document.style else { return }
+        guard style != document.style else { return false }
         if checkpointFirst { checkpoint() }
         style.enabled = true
         document.style = style
+        return true
     }
 
     // MARK: Rendering

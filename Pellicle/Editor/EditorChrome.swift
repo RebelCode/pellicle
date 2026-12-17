@@ -152,7 +152,7 @@ private struct StyleStrip: View {
                     }
                 }
                 CustomColorButton(isSelected: !PaletteColor.presets.contains { $0.color == model.color }, size: 18) {
-                    ColorPanelBridge.shared.open(initial: model.color) { model.setColor($0, coalescing: true) }
+                    ColorPanelBridge.shared.open(initial: model.color, target: .annotation, for: model)
                 }
             }
             Divider().frame(height: 20)
@@ -320,10 +320,7 @@ private struct BeautifyPanel: View {
                         CustomColorButton(isSelected: !backgrounds.contains(style.background), size: 26) {
                             var initial = RGBAColor.white
                             if case .solid(let color) = style.background { initial = color }
-                            ColorPanelBridge.shared.open(initial: initial) { color in
-                                model.updateStyle(checkpointFirst: false) { $0.background = .solid(color) }
-                            }
-                            model.checkpoint()
+                            ColorPanelBridge.shared.open(initial: initial, target: .background, for: model)
                         }
                         .padding(2)
                     }
@@ -451,26 +448,40 @@ private struct CustomColorButton: View {
     }
 }
 
+enum ColorPanelTarget {
+    case annotation, background
+}
+
+/// The shared NSColorPanel edits whichever editor is in front, and only the target that editor last opened it for.
 final class ColorPanelBridge: NSObject {
     static let shared = ColorPanelBridge()
-    private var onChange: ((RGBAColor) -> Void)?
 
-    func open(initial: RGBAColor, onChange: @escaping (RGBAColor) -> Void) {
+    func open(initial: RGBAColor, target: ColorPanelTarget, for model: EditorModel) {
+        model.colorPanelTarget = target
         let panel = NSColorPanel.shared
         panel.setTarget(nil)
         panel.setAction(nil)
         panel.showsAlpha = false
         panel.isContinuous = true
         panel.color = NSColor(cgColor: initial.cgColor) ?? .systemRed
-        self.onChange = onChange
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged(_:)))
         panel.orderFront(nil)
     }
 
+    func disconnect() {
+        NSColorPanel.shared.setTarget(nil)
+        NSColorPanel.shared.setAction(nil)
+    }
+
     @objc private func colorChanged(_ sender: NSColorPanel) {
-        guard let color = sender.color.usingColorSpace(.sRGB) else { return }
-        onChange?(RGBAColor(red: color.redComponent, green: color.greenComponent, blue: color.blueComponent))
+        guard let model = EditorWindowController.frontmostModel, let target = model.colorPanelTarget,
+              let color = sender.color.usingColorSpace(.sRGB) else { return }
+        let picked = RGBAColor(red: color.redComponent, green: color.greenComponent, blue: color.blueComponent)
+        switch target {
+        case .annotation: model.setColor(picked, coalescing: true)
+        case .background: model.setBackgroundColor(picked)
+        }
     }
 }
 

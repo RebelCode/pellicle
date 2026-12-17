@@ -13,6 +13,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     let model: EditorModel
     let canvas: EditorCanvasView
 
+    /// The model of the editor window in front, which colour panel changes go to.
+    static var frontmostModel: EditorModel? {
+        openControllers.first { $0.window?.isMainWindow == true || $0.window?.isKeyWindow == true }?.model
+    }
+
     /// Opens an editor for an image capture. Without focus the window goes behind other windows and the app stays inactive.
     @discardableResult
     static func open(capture: Capture, focus: Bool = true) -> EditorWindowController? {
@@ -224,7 +229,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     func windowWillClose(_ notification: Notification) {
         canvas.endTextEditing()
+        model.colorPanelTarget = nil
         Self.openControllers.removeAll { $0 === self }
+        if Self.openControllers.isEmpty { ColorPanelBridge.shared.disconnect() }
     }
 }
 
