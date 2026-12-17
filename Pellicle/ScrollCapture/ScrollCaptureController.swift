@@ -37,6 +37,8 @@ final class ScrollCaptureController {
     private var latest: StitchUpdate?
     private var notice: String?
     private var isDebugPresentation = false
+    /// Bumped on every present and teardown so work that outlives its session can tell it's stale.
+    private var session = 0
 
     var isActive: Bool { phase != .idle }
 
@@ -68,6 +70,7 @@ final class ScrollCaptureController {
     }
 
     private func present(area: CGRect, screen: NSScreen, appearance: NSAppearance? = nil) {
+        session &+= 1
         self.area = area
         phase = .ready
         worker = StitchWorker()
@@ -113,23 +116,35 @@ final class ScrollCaptureController {
         }
     }
 
-    /// Looks up the display once and grabs the first frame.
+    /// Looks up the display once and grabs the first frame. Returns false quietly when the session
+    /// was cancelled or replaced while waiting.
     private func prepare() async -> Bool {
         if grabber != nil { return true }
+        let id = session
+        let made: ScrollFrameGrabber
         do {
-            grabber = try await ScrollFrameGrabber(rect: area)
+            made = try await ScrollFrameGrabber(rect: area)
         } catch {
+            guard isStillCapturing(id) else { return false }
             Logger.pellicle.error("Scrolling capture failed to start: \(error.localizedDescription, privacy: .public)")
             teardown()
             HUD.show("Capture failed", symbol: "exclamationmark.triangle")
             return false
         }
-        guard await grab() != nil else {
+        guard isStillCapturing(id) else { return false }
+        grabber = made
+        let first = await grab()
+        guard isStillCapturing(id) else { return false }
+        guard first != nil else {
             teardown()
             HUD.show("Capture failed", symbol: "exclamationmark.triangle")
             return false
         }
         return true
+    }
+
+    private func isStillCapturing(_ id: Int) -> Bool {
+        session == id && (phase == .capturing || phase == .autoScrolling)
     }
 
     private func installScrollMonitor() {
@@ -186,14 +201,17 @@ final class ScrollCaptureController {
     @discardableResult
     private func grab() async -> StitchUpdate? {
         guard let grabber, let hud, !isGrabbing else { return nil }
+        let id = session
         isGrabbing = true
         lastGrab = Date()
         defer { isGrabbing = false }
         do {
             let frame = try await grabber.grab()
+            guard session == id else { return nil }
             let hint = Int((pendingScroll * Double(grabber.scale)).rounded())
             let consumed = pendingScroll
             let update = await worker.add(frame, previewWidth: hud.previewPixelWidth, scrollHint: hint > 0 ? hint : nil)
+            guard session == id else { return nil }
             if update.outcome.isAccepted { pendingScroll = max(0, pendingScroll - consumed) }
             apply(update)
             return update
@@ -292,6 +310,7 @@ final class ScrollCaptureController {
     }
 
     private func teardown() {
+        session &+= 1
         removeScrollMonitor()
         for task in [throttleTask, settleTask, autoTask] { task?.cancel() }
         throttleTask = nil
