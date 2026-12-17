@@ -369,23 +369,19 @@ public enum AnnotationRenderer {
         guard pointRect.width >= 1, pointRect.height >= 1, let current = context.makeImage() else { return }
         let pixels = pixelRect(pointRect, scale: scale).intersection(CGRect(x: 0, y: 0, width: current.width, height: current.height))
         guard !pixels.isEmpty else { return }
-        let bottomLeft = CGRect(x: pixels.minX, y: CGFloat(imageHeight) - pixels.maxY, width: pixels.width, height: pixels.height)
-        let source = CIImage(cgImage: current)
-        let output: CIImage?
+        let patch: CGImage?
         if item.kind == .pixelate {
-            let block = max(4, (item.lineWidth * 2.5 + 6) * scale)
-            let filter = CIFilter(name: "CIPixellate")
-            filter?.setValue(source.clampedToExtent(), forKey: kCIInputImageKey)
-            filter?.setValue(block, forKey: kCIInputScaleKey)
-            filter?.setValue(CIVector(x: bottomLeft.minX, y: bottomLeft.minY), forKey: kCIInputCenterKey)
-            output = filter?.outputImage
+            patch = current.cropping(to: pixels).flatMap { pixelated($0, block: max(4, (item.lineWidth * 2.5 + 6) * scale)) }
         } else {
+            let bottomLeft = CGRect(x: pixels.minX, y: CGFloat(imageHeight) - pixels.maxY, width: pixels.width, height: pixels.height)
             let filter = CIFilter(name: "CIGaussianBlur")
-            filter?.setValue(source.clampedToExtent(), forKey: kCIInputImageKey)
+            filter?.setValue(CIImage(cgImage: current).clampedToExtent(), forKey: kCIInputImageKey)
             filter?.setValue((item.lineWidth * 2 + 8) * scale, forKey: kCIInputRadiusKey)
-            output = filter?.outputImage
+            patch = filter?.outputImage.flatMap {
+                ciContext.createCGImage($0, from: bottomLeft, format: .RGBA8, colorSpace: current.colorSpace)
+            }
         }
-        guard let output, let patch = ciContext.createCGImage(output, from: bottomLeft, format: .RGBA8, colorSpace: current.colorSpace) else { return }
+        guard let patch else { return }
 
         let drawRect = CGRect(x: pixels.minX / scale, y: pixels.minY / scale, width: pixels.width / scale, height: pixels.height / scale)
         context.saveGState()
@@ -396,6 +392,25 @@ public enum AnnotationRenderer {
         context.interpolationQuality = .none
         context.draw(patch, in: CGRect(origin: .zero, size: drawRect.size))
         context.restoreGState()
+    }
+
+    /// Averages each block by shrinking the patch, then scales it back up without smoothing.
+    private static func pixelated(_ image: CGImage, block: CGFloat) -> CGImage? {
+        let columns = max(1, Int((CGFloat(image.width) / block).rounded(.up)))
+        let rows = max(1, Int((CGFloat(image.height) / block).rounded(.up)))
+        let space = colorSpace(for: image)
+        guard let small = makeContext(width: columns, height: rows, colorSpace: space) else { return nil }
+        small.interpolationQuality = .high
+        let coverage = CGSize(width: CGFloat(columns) * block, height: CGFloat(rows) * block)
+        let factor = CGSize(width: CGFloat(columns) / coverage.width, height: CGFloat(rows) / coverage.height)
+        small.draw(image, in: CGRect(
+            x: 0, y: CGFloat(rows) - CGFloat(image.height) * factor.height,
+            width: CGFloat(image.width) * factor.width, height: CGFloat(image.height) * factor.height
+        ))
+        guard let tiny = small.makeImage(), let large = makeContext(width: image.width, height: image.height, colorSpace: space) else { return nil }
+        large.interpolationQuality = .none
+        large.draw(tiny, in: CGRect(x: 0, y: CGFloat(image.height) - coverage.height, width: coverage.width, height: coverage.height))
+        return large.makeImage()
     }
 
     private static func drawSpotlights(_ items: [AnnotationItem], bounds: CGRect, in context: CGContext) {
@@ -475,7 +490,7 @@ public enum AnnotationRenderer {
         CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale).integral
     }
 
-    static func pointsBounds(_ points: [CGPoint]) -> CGRect {
+    public static func pointsBounds(_ points: [CGPoint]) -> CGRect {
         guard let first = points.first else { return .null }
         var rect = CGRect(origin: first, size: .zero)
         for point in points.dropFirst() {
