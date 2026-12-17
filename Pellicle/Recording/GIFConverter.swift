@@ -30,23 +30,24 @@ enum GIFConverter {
 
         let writer = try GIFWriter(url: gif, frameCount: times.count, options: GIFOptions(maxWidth: maxWidth > 0 ? maxWidth : nil))
         let delays = GIFTiming.centisecondDelays(count: times.count, fps: Double(fps))
-        var previous: CGImage?
-        var index = 0
+        var filler = FrameGapFiller<CGImage>()
+        var sampled = 0
+        var written = 0
         for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
-            guard index < times.count else { break }
+            guard sampled < times.count else { break }
             let image: CGImage?
             switch result {
             case .success(_, let frame, _): image = frame
-            case .failure: image = previous
+            case .failure: image = nil
             }
-            if let image = image ?? previous {
-                try writer.add(image, delay: Double(delays[index]) / 100)
-                previous = image
+            for frame in filler.next(image) {
+                try writer.add(frame, delay: Double(delays[written]) / 100)
+                written += 1
             }
-            index += 1
-            progress(Double(index) / Double(times.count))
+            sampled += 1
+            progress(Double(sampled) / Double(times.count))
         }
-        guard index == times.count, previous != nil else {
+        guard written == times.count else {
             try? FileManager.default.removeItem(at: gif)
             throw ConversionError.noFrames
         }
