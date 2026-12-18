@@ -106,17 +106,18 @@ enum DebugRecording {
                 draw(frame: videoIndex, of: frames, into: buffer, size: size)
                 adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(videoIndex), timescale: CMTimeScale(fps)))
                 videoIndex += 1
+                if videoIndex == frames { input.markAsFinished() }
                 moved = true
             }
             if let tone, audioIndex < frames && tone.input.isReadyForMoreMediaData {
                 tone.input.append(try toneBuffer(start: audioIndex * perFrame, count: perFrame, sampleRate: sampleRate, format: tone.format))
                 audioIndex += 1
+                // Finish each input as soon as it runs out, or the writer waits on it to interleave the other.
+                if audioIndex == frames { tone.input.markAsFinished() }
                 moved = true
             }
             if !moved { try await Task.sleep(for: .milliseconds(2)) }
         }
-        input.markAsFinished()
-        tone?.input.markAsFinished()
         await writer.finishWriting()
         if let error = writer.error { throw error }
     }
