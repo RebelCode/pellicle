@@ -43,6 +43,11 @@ public enum GIFTiming {
         return (0..<count).map { Double($0) / fps }
     }
 
+    /// Sample times for the part of a clip between start and end, in the clip's own timeline.
+    public static func sampleTimes(from start: Double, to end: Double, fps: Double) -> [Double] {
+        sampleTimes(duration: end - start, fps: fps).map { start + $0 }
+    }
+
     public static func scaledSize(width: Int, height: Int, maxWidth: Int?) -> (width: Int, height: Int) {
         guard let maxWidth, maxWidth > 0, width > maxWidth else { return (width, height) }
         let scaledHeight = max(1, Int((Double(height) * Double(maxWidth) / Double(width)).rounded()))

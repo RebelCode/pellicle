@@ -26,6 +26,13 @@ private func delays(of source: CGImageSource) -> [Double] {
     }
 }
 
+@Suite struct GIFTrimTimingTests {
+    @Test func samplesStartAtTheTrimmedStart() {
+        #expect(GIFTiming.sampleTimes(from: 2, to: 2.5, fps: 4) == [2, 2.25])
+        #expect(GIFTiming.sampleTimes(from: 3, to: 3, fps: 10).isEmpty)
+    }
+}
+
 @Suite struct GIFEncoderTests {
     @Test func writesEveryFrameWithItsSize() throws {
         let url = temporaryURL()
