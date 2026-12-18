@@ -63,13 +63,34 @@ final class CaptureService {
         return Capture(kind: .image(image, scale: scale), sourceRect: window.frame)
     }
 
-    /// A native-resolution image of the whole display, used by the selection loupe.
-    func snapshot(of screen: NSScreen) async throws -> CGImage {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw CaptureError.noDisplay }
-        let filter = displayFilter(display, content: content)
-        let bounds = CGRect(origin: .zero, size: display.frame.size)
-        return try await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: CGFloat(filter.pointPixelScale))
+    /// Native-resolution images of each display, for the selection loupe and for freezing the screen.
+    func snapshots(of screens: [NSScreen]) async -> [CGDirectDisplayID: CGImage] {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return [:] }
+        var images: [CGDirectDisplayID: CGImage] = [:]
+        for screen in screens {
+            guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { continue }
+            let filter = displayFilter(display, content: content)
+            let bounds = CGRect(origin: .zero, size: display.frame.size)
+            images[screen.displayID] = try? await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: CGFloat(filter.pointPixelScale))
+        }
+        return images
+    }
+
+    /// Cuts `rect` (global points) out of a display image from `snapshots(of:)`, at the scale a live capture would use.
+    func capture(_ rect: CGRect, from snapshot: CGImage, of screen: NSScreen) -> Capture? {
+        let display = Displays.globalRect(fromAppKit: screen.frame)
+        let pixelScale = CGFloat(snapshot.width) / display.width
+        let local = rect.offsetBy(dx: -display.minX, dy: -display.minY)
+        let pixels = CGRect(
+            x: (local.minX * pixelScale).rounded(), y: (local.minY * pixelScale).rounded(),
+            width: (local.width * pixelScale).rounded(), height: (local.height * pixelScale).rounded()
+        )
+        guard pixels.width >= 1, pixels.height >= 1, let cropped = snapshot.cropping(to: pixels) else { return nil }
+        guard settings.captureScale == .oneX, pixelScale > 1 else {
+            return Capture(kind: .image(cropped, scale: pixelScale), sourceRect: rect)
+        }
+        let image = cropped.thumbnail(maxPixelSize: Int(max(local.width, local.height).rounded()))
+        return Capture(kind: .image(image, scale: 1), sourceRect: rect)
     }
 
     private func captureImage(filter: SCContentFilter, sourceRect: CGRect, size: CGSize, scale: CGFloat) async throws -> CGImage {

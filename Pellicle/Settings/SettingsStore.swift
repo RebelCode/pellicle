@@ -38,6 +38,8 @@ final class SettingsStore {
     var saveFolder: URL { didSet { defaults.set(saveFolder.path, forKey: "saveFolder") } }
     var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
     var confirmSelectionOnRelease: Bool { didSet { defaults.set(confirmSelectionOnRelease, forKey: "confirmSelectionOnRelease") } }
+    /// Screenshots and text capture are cut from the frame taken when the overlay opens, so menus and hover states stay.
+    var freezeScreen: Bool { didSet { defaults.set(freezeScreen, forKey: "freezeScreen") } }
 
     var quickAccessCorner: QuickAccessCorner { didSet { defaults.set(quickAccessCorner.rawValue, forKey: "quickAccessCorner") } }
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
@@ -90,6 +92,7 @@ final class SettingsStore {
         saveFolder = defaults.string(forKey: "saveFolder").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL.desktopDirectory
         playSound = bool("playSound", true)
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
+        freezeScreen = bool("freezeScreen", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         showMenuBarIcon = bool("showMenuBarIcon", true)

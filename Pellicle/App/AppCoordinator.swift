@@ -125,6 +125,7 @@ final class AppCoordinator {
                 return try await CaptureService.shared.captureWindow(windowID)
             }
             settings.lastArea = selection.rect
+            if let frozen = selection.frozenCapture { return frozen }
             return try await CaptureService.shared.captureRect(selection.rect)
         } catch {
             Logger.pellicle.error("Area capture failed: \(error.localizedDescription, privacy: .public)")
@@ -151,7 +152,7 @@ final class AppCoordinator {
             defer { isCapturing = false }
             guard let selection = await selectWithFocus(.text) else { return }
             do {
-                let capture = try await CaptureService.shared.captureRect(selection.rect)
+                let capture = if let frozen = selection.frozenCapture { frozen } else { try await CaptureService.shared.captureRect(selection.rect) }
                 if let image = capture.image {
                     await TextCaptureController.shared.recognize(image: image)
                 }
@@ -162,18 +163,9 @@ final class AppCoordinator {
         }
     }
 
-    /// Activates Pellicle for the overlay only when a person triggered it, then hands focus back.
+    /// Activates Pellicle for the overlay only when a person triggered it.
     private func selectWithFocus(_ purpose: SelectionPurpose) async -> AreaSelection? {
-        guard lastActionUserInitiated else {
-            return await AreaSelectionOverlay.select(purpose: purpose)
-        }
-        let previous = NSWorkspace.shared.frontmostApplication
-        NSApp.activate()
-        let selection = await AreaSelectionOverlay.select(purpose: purpose)
-        if let previous, previous != NSRunningApplication.current {
-            previous.activate(options: [])
-        }
-        return selection
+        await AreaSelectionOverlay.select(purpose: purpose, activating: lastActionUserInitiated)
     }
 
     private func openFile(_ url: URL?, userInitiated: Bool) {

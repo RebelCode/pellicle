@@ -1,6 +1,7 @@
 import AppKit
 #if DEBUG
 import Annotation
+import Utilities
 #endif
 import Imaging
 import OSLog
@@ -78,6 +79,8 @@ enum URLRouter {
             renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+        case "debug/selection":
+            showSelection(value: value, fileURL: fileURL)
         case "debug/about":
             AboutWindowController.show(behindOthers: true)
         case "debug/show-qao":
@@ -136,6 +139,42 @@ enum URLRouter {
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
         }
+    }
+
+    /// pellicle://debug/selection?bg=<png>&state=idle|drawing|adjust|edit|moving|resizing&sel=x,y,w,h&mouse=x,y
+    ///   &win=x,y,w,h&app=<bundle id>&aspect=16:9&purpose=screenshot&copied=1&appearance=dark
+    private static func showSelection(value: (String) -> String?, fileURL: (String) -> URL?) {
+        guard let image = loadCapture(fileURL("bg"))?.image else { return }
+        func rect(_ name: String) -> CGRect? {
+            guard let parts = value(name)?.split(separator: ",").compactMap({ Double($0) }), parts.count == 4 else { return nil }
+            return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+        }
+        switch value("appearance") {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
+        var scene = AreaSelectionOverlay.DebugScene(background: image)
+        scene.purpose = switch value("purpose") {
+        case "window": .window
+        case "text": .text
+        case "recording": .recording
+        case "scrolling": .scrolling
+        default: .screenshot
+        }
+        scene.phase = value("state") ?? "idle"
+        scene.selection = rect("sel")
+        scene.window = rect("win")
+        scene.windowApp = value("app").flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+        if let mouse = value("mouse")?.split(separator: ",").compactMap({ Double($0) }), mouse.count == 2 {
+            scene.mouse = CGPoint(x: mouse[0], y: mouse[1])
+        }
+        if let ratio = value("aspect")?.split(separator: ":").compactMap({ Double($0) }), ratio.count == 2 {
+            scene.aspect = AspectRatio(width: ratio[0], height: ratio[1])
+        }
+        scene.copied = value("copied") == "1"
+        scene.releaseAfter = value("release").flatMap(Double.init)
+        AreaSelectionOverlay.present(scene)
     }
 
     private static func loadCapture(_ url: URL?) -> Capture? {

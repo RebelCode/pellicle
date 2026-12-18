@@ -59,14 +59,7 @@ final class ScrollCaptureController {
     /// Takes focus for the overlay only when a person asked for the capture, then hands it back
     /// so the content to scroll is active again.
     private func select(userInitiated: Bool) async -> AreaSelection? {
-        guard userInitiated else { return await AreaSelectionOverlay.select(purpose: .scrolling) }
-        let previous = NSWorkspace.shared.frontmostApplication
-        NSApp.activate()
-        let selection = await AreaSelectionOverlay.select(purpose: .scrolling)
-        if let previous, previous != NSRunningApplication.current {
-            previous.activate(options: [])
-        }
-        return selection
+        await AreaSelectionOverlay.select(purpose: .scrolling, activating: userInitiated)
     }
 
     private func present(area: CGRect, screen: NSScreen, appearance: NSAppearance? = nil) {

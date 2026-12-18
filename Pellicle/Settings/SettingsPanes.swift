@@ -132,7 +132,11 @@ struct CapturePane: View {
                 }
                 Toggle("Include window shadow", isOn: $settings.includeWindowShadow)
                 Toggle("Hide desktop icons", isOn: $settings.hideDesktopIcons)
+                Toggle("Freeze the screen while selecting", isOn: $settings.freezeScreen)
                 Toggle("Confirm selection on release", isOn: $settings.confirmSelectionOnRelease)
+                Text("Turn off to resize the area with handles, type an exact size or pick an aspect ratio, then press Return.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
         .paneStyle()
