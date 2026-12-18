@@ -44,6 +44,20 @@ struct FilenameTemplateTests {
         #expect(FilenameTemplate.sanitize("\n") == "Pellicle")
     }
 
+    @Test func typedNameIsCleanedAndKeepsTheFormatExtensionOff() {
+        #expect(FilenameTemplate.typedName("  Login bug  ", fileExtension: "png", fallback: "Default") == "Login bug")
+        #expect(FilenameTemplate.typedName("Login bug.PNG", fileExtension: "png", fallback: "Default") == "Login bug")
+        #expect(FilenameTemplate.typedName("notes.txt", fileExtension: "png", fallback: "Default") == "notes.txt")
+        #expect(FilenameTemplate.typedName("a/b:c", fileExtension: "jpg", fallback: "Default") == "a-b-c")
+    }
+
+    @Test func typedNameWithNothingUsableFallsBack() {
+        #expect(FilenameTemplate.typedName("", fileExtension: "png", fallback: "Default") == "Default")
+        #expect(FilenameTemplate.typedName("  ...  ", fileExtension: "png", fallback: "Default") == "Default")
+        #expect(FilenameTemplate.typedName(".png", fileExtension: "png", fallback: "Default") == "Default")
+        #expect(FilenameTemplate.typedName("Pellicle", fileExtension: "png", fallback: "Default") == "Pellicle")
+    }
+
     @Test func uniqueNameReturnsBaseWhenFree() {
         #expect(FilenameTemplate.uniqueFileName(base: "Shot", fileExtension: "png") { _ in false } == "Shot.png")
     }
