@@ -53,6 +53,10 @@ final class AppCoordinator {
             EditorWindowController.open(capture: capture, focus: userInitiated)
         case .pin(let capture):
             PinController.shared.pin(capture: capture)
+        case .togglePins:
+            PinController.shared.toggleHidden()
+        case .closeAllPins:
+            PinController.shared.closeAll()
         }
     }
 

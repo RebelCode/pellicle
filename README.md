@@ -20,8 +20,8 @@
 - Record the screen to MP4 (H.264 or HEVC, 30 or 60 fps) with optional system audio, microphone and click highlights, or record straight to GIF.
 - Scrolling capture that stitches a long page into one image, with sticky headers and footers kept once.
 - Capture text from anything on screen with on-device OCR. QR codes and barcodes are read too.
-- Pin any capture as an always-on-top window, scale it, fade it or lock it in place.
-- History of recent captures: reopen, copy, pin or reveal any of them in Finder.
+- Pin any capture as an always-on-top window: scale or fade it with the trackpad, nudge it with the arrow keys, copy its text, lock it in place, and hide or close every pin with one shortcut.
+- History of recent captures grouped by day, with search that reads the text inside your screenshots, filters for screenshots, recordings and GIFs, and undo for deletes. The menu bar menu lists the latest ones.
 - Global shortcuts for every action and a `pellicle://` URL scheme for automation.
 
 Pellicle runs entirely on your Mac, offline.

@@ -9,25 +9,46 @@ extension KeyboardShortcuts.Name {
     static let recordScreen = Self("recordScreen", initial: .init(.r, modifiers: [.option, .shift]))
     static let captureScrolling = Self("captureScrolling", initial: .init(.s, modifiers: [.option, .shift]))
     static let recordGIF = Self("recordGIF")
+    static let togglePins = Self("togglePins")
+    static let closeAllPins = Self("closeAllPins")
 }
 
 enum Hotkeys {
+    enum Group: CaseIterable {
+        case capture, record, pins
+
+        var title: String {
+            switch self {
+            case .capture: "Screenshots"
+            case .record: "Recording"
+            case .pins: "Pinned Screenshots"
+            }
+        }
+    }
+
     struct Binding {
         let title: String
         let name: KeyboardShortcuts.Name
         let action: AppAction
+        let group: Group
     }
 
     static let bindings: [Binding] = [
-        Binding(title: "Capture Area", name: .captureArea, action: .captureArea),
-        Binding(title: "Capture Window", name: .captureWindow, action: .captureWindow),
-        Binding(title: "Capture Fullscreen", name: .captureFullscreen, action: .captureFullscreen),
-        Binding(title: "Capture Previous Area", name: .capturePreviousArea, action: .capturePreviousArea),
-        Binding(title: "Scrolling Capture", name: .captureScrolling, action: .captureScrolling),
-        Binding(title: "Capture Text", name: .captureText, action: .captureText),
-        Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen),
-        Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF),
+        Binding(title: "Capture Area", name: .captureArea, action: .captureArea, group: .capture),
+        Binding(title: "Capture Window", name: .captureWindow, action: .captureWindow, group: .capture),
+        Binding(title: "Capture Fullscreen", name: .captureFullscreen, action: .captureFullscreen, group: .capture),
+        Binding(title: "Capture Previous Area", name: .capturePreviousArea, action: .capturePreviousArea, group: .capture),
+        Binding(title: "Scrolling Capture", name: .captureScrolling, action: .captureScrolling, group: .capture),
+        Binding(title: "Capture Text", name: .captureText, action: .captureText, group: .capture),
+        Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
+        Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
+        Binding(title: "Show or Hide Pins", name: .togglePins, action: .togglePins, group: .pins),
+        Binding(title: "Close All Pins", name: .closeAllPins, action: .closeAllPins, group: .pins),
     ]
+
+    static func bindings(in group: Group) -> [Binding] {
+        bindings.filter { $0.group == group }
+    }
 
     static func register() {
         for binding in bindings {

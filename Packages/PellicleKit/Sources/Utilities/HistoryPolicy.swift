@@ -15,10 +15,12 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
     public var duration: Double?
     public var fileName: String
     public var thumbnailName: String
+    /// Text recognised in a screenshot, used by search. Nil until History has read it; empty when there is none.
+    public var text: String?
 
     public init(
         id: UUID, createdAt: Date, kind: Kind, pixelWidth: Int, pixelHeight: Int, scale: Double,
-        duration: Double? = nil, fileName: String, thumbnailName: String
+        duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -29,6 +31,7 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         self.duration = duration
         self.fileName = fileName
         self.thumbnailName = thumbnailName
+        self.text = text
     }
 
     /// True when the file names are the ones History writes, "<id>.<ext>" and "<id>-thumb.png", so a
@@ -39,6 +42,8 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         let fileExtension = fileName.dropFirst(base.count + 1)
         return (1...8).contains(fileExtension.count) && fileExtension.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }
+
+    public var isGIF: Bool { fileName.lowercased().hasSuffix(".gif") }
 
     public var pointWidth: Int { Int((Double(pixelWidth) / max(scale, 1)).rounded()) }
     public var pointHeight: Int { Int((Double(pixelHeight) / max(scale, 1)).rounded()) }

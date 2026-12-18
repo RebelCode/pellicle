@@ -1,0 +1,223 @@
+import AppKit
+import KeyboardShortcuts
+import Utilities
+
+/// The menu bar menu. Recent captures and pin controls are rebuilt each time the menu opens.
+final class StatusMenu: NSObject, NSMenuDelegate {
+    let menu = NSMenu()
+    private let recentMenu = NSMenu()
+    private let recentItem = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
+    private let pinsMenu = NSMenu()
+    private let pinsItem = NSMenuItem(title: "Pinned Screenshots", action: nil, keyEquivalent: "")
+    private static let recentLimit = 8
+
+    override init() {
+        super.init()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        for group in [Hotkeys.Group.capture, .record] {
+            if group != .capture { menu.addItem(.separator()) }
+            menu.addItem(.sectionHeader(title: group.title))
+            for binding in Hotkeys.bindings(in: group) {
+                let item = menuItem(title: binding.title) {
+                    AppCoordinator.shared.perform(binding.action, userInitiated: true)
+                }
+                item.setShortcut(for: binding.name)
+                menu.addItem(item)
+            }
+        }
+        menu.addItem(.separator())
+        recentItem.submenu = recentMenu
+        menu.addItem(recentItem)
+        let openItem = menuItem(title: "Open Image to Annotate\u{2026}") {
+            AppCoordinator.shared.perform(.openFile(nil), userInitiated: true)
+        }
+        menu.addItem(openItem)
+        pinsItem.submenu = pinsMenu
+        menu.addItem(pinsItem)
+        menu.addItem(.separator())
+        let settingsItem = menuItem(title: "Settings\u{2026}") {
+            AppCoordinator.shared.perform(.openSettings, userInitiated: true)
+        }
+        settingsItem.keyEquivalent = ","
+        menu.addItem(settingsItem)
+        menu.addItem(menuItem(title: "About Pellicle") {
+            NSApp.activate()
+            AboutWindowController.show()
+        })
+        let quitItem = menuItem(title: "Quit Pellicle") {
+            NSApp.terminate(nil)
+        }
+        quitItem.keyEquivalent = "q"
+        menu.addItem(quitItem)
+        refresh()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        refresh()
+    }
+
+    private func refresh() {
+        rebuildRecent()
+        rebuildPins()
+    }
+
+    private func rebuildRecent() {
+        recentMenu.removeAllItems()
+        let store = HistoryStore.shared
+        store.load()
+        let records = store.records.prefix(Self.recentLimit)
+        if SettingsStore.shared.historyLimit == 0 {
+            recentMenu.addItem(disabled("History is off"))
+        } else if !store.isLoaded {
+            recentMenu.addItem(disabled("Loading\u{2026}"))
+        } else if records.isEmpty {
+            recentMenu.addItem(disabled("No captures yet"))
+        } else {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .full
+            for record in records {
+                let title = Date.now.timeIntervalSince(record.createdAt) < 60 ? "Just now" : formatter.localizedString(for: record.createdAt, relativeTo: .now)
+                let item = menuItem(title: title.prefix(1).uppercased() + title.dropFirst()) { Self.open(record) }
+                item.subtitle = Self.summary(of: record)
+                item.image = Self.thumbnail(for: record)
+                recentMenu.addItem(item)
+                let reveal = menuItem(title: "Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([HistoryStore.shared.fileURL(for: record)])
+                }
+                reveal.subtitle = item.subtitle
+                reveal.image = item.image
+                reveal.isAlternate = true
+                reveal.keyEquivalentModifierMask = .option
+                recentMenu.addItem(reveal)
+            }
+        }
+        recentMenu.addItem(.separator())
+        recentMenu.addItem(menuItem(title: "Show All History\u{2026}") {
+            AppCoordinator.shared.perform(.openHistory, userInitiated: true)
+        })
+    }
+
+    private func rebuildPins() {
+        let pins = PinController.shared
+        pinsItem.isHidden = pins.count == 0
+        pinsMenu.removeAllItems()
+        let noun = pins.count == 1 ? "Pin" : "Pins"
+        let toggle = menuItem(title: pins.areHidden ? "Show \(noun)" : "Hide \(noun)") { PinController.shared.toggleHidden() }
+        toggle.setShortcut(for: .togglePins)
+        pinsMenu.addItem(toggle)
+        let close = menuItem(title: pins.count == 1 ? "Close Pin" : "Close All Pins") { PinController.shared.closeAll() }
+        close.setShortcut(for: .closeAllPins)
+        pinsMenu.addItem(close)
+        if pins.lockedCount > 0 {
+            pinsMenu.addItem(.separator())
+            pinsMenu.addItem(menuItem(title: pins.lockedCount == 1 ? "Unlock Pin" : "Unlock \(pins.lockedCount) Pins") {
+                PinController.shared.unlockAll()
+            })
+        }
+        pinsItem.title = pins.count == 1 ? "1 Pinned Screenshot" : "\(pins.count) Pinned Screenshots"
+    }
+
+    private func disabled(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    private static func open(_ record: HistoryRecord) {
+        let store = HistoryStore.shared
+        switch record.kind {
+        case .image:
+            guard let capture = store.capture(for: record) else { return }
+            AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
+        case .video:
+            NSWorkspace.shared.open(store.fileURL(for: record))
+        }
+    }
+
+    private static func summary(of record: HistoryRecord) -> String {
+        let size = "\(record.pointWidth) \u{00D7} \(record.pointHeight)"
+        switch record.kind {
+        case .image:
+            return "Screenshot, \(size)"
+        case .video:
+            let seconds = Int((record.duration ?? 0).rounded())
+            return "\(record.isGIF ? "GIF" : "Recording"), \(seconds / 60):\(String(format: "%02d", seconds % 60))"
+        }
+    }
+
+    /// The thumbnail fitted into a fixed 40 by 28 point tile so every title lines up.
+    private static func thumbnail(for record: HistoryRecord) -> NSImage? {
+        guard let image = HistoryStore.loadThumbnail(at: HistoryStore.shared.thumbnailURL(for: record)) else { return nil }
+        let tile = NSSize(width: 40, height: 28)
+        let ratio = min(tile.width / CGFloat(image.width), tile.height / CGFloat(image.height))
+        let fitted = NSSize(width: CGFloat(image.width) * ratio, height: CGFloat(image.height) * ratio)
+        let rect = NSRect(x: (tile.width - fitted.width) / 2, y: (tile.height - fitted.height) / 2, width: fitted.width, height: fitted.height)
+        return NSImage(size: tile, flipped: false) { _ in
+            let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
+            NSGraphicsContext.saveGraphicsState()
+            path.addClip()
+            NSGraphicsContext.current?.cgContext.draw(image, in: rect)
+            NSGraphicsContext.restoreGraphicsState()
+            NSColor.separatorColor.setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+            return true
+        }
+    }
+
+    #if DEBUG
+    /// The menu as indented text, for checking its structure without opening it.
+    func describe() -> String {
+        refresh()
+        return Self.describe(menu, depth: 0)
+    }
+
+    private static func describe(_ menu: NSMenu, depth: Int) -> String {
+        menu.items.filter { !$0.isHidden }.map { item -> String in
+            let indent = String(repeating: "    ", count: depth)
+            if item.isSeparatorItem { return indent + "---" }
+            if item.isSectionHeader { return indent + "[\(item.title)]" }
+            var line = indent + item.title
+            if let subtitle = item.subtitle { line += " / \(subtitle)" }
+            if !item.keyEquivalent.isEmpty {
+                line += "  \(item.keyEquivalentModifierMask.symbols)\(item.keyEquivalent.uppercased())"
+            }
+            if item.isAlternate { line += "  (option)" }
+            if !item.isEnabled { line += "  (disabled)" }
+            if item.image != nil { line += "  [image]" }
+            if let submenu = item.submenu { line += "\n" + describe(submenu, depth: depth + 1) }
+            return line
+        }.joined(separator: "\n")
+    }
+    #endif
+}
+
+#if DEBUG
+private extension NSEvent.ModifierFlags {
+    var symbols: String {
+        [(NSEvent.ModifierFlags.control, "\u{2303}"), (.option, "\u{2325}"), (.shift, "\u{21E7}"), (.command, "\u{2318}")]
+            .filter { contains($0.0) }.map(\.1).joined()
+    }
+}
+#endif
+
+final class MenuAction: NSObject {
+    let handler: () -> Void
+
+    init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func run() {
+        handler()
+    }
+}
+
+func menuItem(title: String, handler: @escaping () -> Void) -> NSMenuItem {
+    let action = MenuAction(handler)
+    let item = NSMenuItem(title: title, action: #selector(MenuAction.run), keyEquivalent: "")
+    item.target = action
+    item.representedObject = action
+    return item
+}

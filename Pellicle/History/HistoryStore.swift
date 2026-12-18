@@ -12,7 +12,9 @@ final class HistoryStore {
     static let shared = HistoryStore()
 
     private(set) var records: [HistoryRecord] = []
-    @ObservationIgnored private var loaded = false
+    private(set) var isLoaded = false
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var isIndexing = false
     @ObservationIgnored let directory: URL
 
     init() {
@@ -30,16 +32,24 @@ final class HistoryStore {
             .appendingPathComponent("Pellicle/History", isDirectory: true)
     }
 
+    /// Reads the records off the main thread; isLoaded turns true when they are in.
     func load() {
-        guard !loaded else { return }
-        loaded = true
-        let decoder = Self.decoder
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        records = urls.filter { $0.pathExtension == "json" }
-            .compactMap { try? decoder.decode(HistoryRecord.self, from: Data(contentsOf: $0)) }
-            .filter(\.hasExpectedFileNames)
-            .sorted { $0.createdAt > $1.createdAt }
-        prune()
+        _ = loading()
+    }
+
+    private func loading() -> Task<Void, Never> {
+        if let loadTask { return loadTask }
+        let directory = directory
+        let task = Task {
+            let found = await Task.detached(priority: .userInitiated) { Self.readRecords(in: directory) }.value
+            let known = Set(records.map(\.id))
+            records = (records + found.filter { !known.contains($0.id) }).sorted { $0.createdAt > $1.createdAt }
+            isLoaded = true
+            prune()
+            indexText()
+        }
+        loadTask = task
+        return task
     }
 
     func add(_ capture: Capture) {
@@ -56,23 +66,55 @@ final class HistoryStore {
         Task {
             do {
                 let record = try await Task.detached { try await Self.write(source, id: id, createdAt: createdAt, to: directory) }.value
+                await loading().value
+                guard !records.contains(where: { $0.id == record.id }) else { return }
                 records.insert(record, at: records.firstIndex { $0.createdAt < record.createdAt } ?? records.endIndex)
                 prune()
+                indexText()
             } catch {
                 Logger.pellicle.error("History save failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
-    func delete(_ record: HistoryRecord) {
-        records.removeAll { $0.id == record.id }
-        removeFiles(of: record)
+    /// Moves the record's files aside so restore can bring them back; they are removed for good on the next launch.
+    func delete(_ records: [HistoryRecord]) {
+        let ids = Set(records.map(\.id))
+        self.records.removeAll { ids.contains($0.id) }
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: deletedDirectory, withIntermediateDirectories: true)
+        for record in records {
+            for name in fileNames(of: record) {
+                try? fileManager.moveItem(at: directory.appendingPathComponent(name), to: deletedDirectory.appendingPathComponent(name))
+            }
+        }
+    }
+
+    func restore(_ restored: [HistoryRecord]) {
+        let fileManager = FileManager.default
+        let known = Set(records.map(\.id))
+        for record in restored where !known.contains(record.id) {
+            for name in fileNames(of: record) {
+                try? fileManager.moveItem(at: deletedDirectory.appendingPathComponent(name), to: directory.appendingPathComponent(name))
+            }
+            records.append(record)
+        }
+        records.sort { $0.createdAt > $1.createdAt }
     }
 
     func clear() {
         let all = records
         records = []
         all.forEach(removeFiles(of:))
+    }
+
+    /// Text recognised in a screenshot, reading it now when History hasn't yet.
+    func text(for record: HistoryRecord) async -> String {
+        if let text = records.first(where: { $0.id == record.id })?.text { return text }
+        let url = fileURL(for: record)
+        let text = await Task.detached(priority: .userInitiated) { Self.recognizeText(at: url) }.value
+        store(text, for: record.id)
+        return text
     }
 
     func fileURL(for record: HistoryRecord) -> URL { directory.appendingPathComponent(record.fileName) }
@@ -90,6 +132,33 @@ final class HistoryStore {
         }
     }
 
+    /// Reads the text in screenshots one at a time in the background, so search can find them by their words.
+    private func indexText() {
+        guard !isIndexing, let next = records.first(where: { $0.kind == .image && $0.text == nil }) else { return }
+        isIndexing = true
+        let url = fileURL(for: next)
+        Task {
+            let text = await Task.detached(priority: .utility) { Self.recognizeText(at: url) }.value
+            isIndexing = false
+            store(text, for: next.id)
+            indexText()
+        }
+    }
+
+    private func store(_ text: String, for id: UUID) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        records[index].text = text
+        let record = records[index]
+        let directory = directory
+        Task.detached(priority: .utility) { try? Self.writeRecord(record, to: directory) }
+    }
+
+    private var deletedDirectory: URL { directory.appendingPathComponent("Deleted", isDirectory: true) }
+
+    private func fileNames(of record: HistoryRecord) -> [String] {
+        [record.fileName, record.thumbnailName, "\(record.id.uuidString).json"]
+    }
+
     private func prune() {
         let limit = SettingsStore.shared.historyLimit
         let doomed = Set(HistoryPolicy.idsToPrune(records, limit: limit))
@@ -100,9 +169,32 @@ final class HistoryStore {
 
     private func removeFiles(of record: HistoryRecord) {
         let fileManager = FileManager.default
-        for name in [record.fileName, record.thumbnailName, "\(record.id.uuidString).json"] {
+        for name in fileNames(of: record) {
             try? fileManager.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+
+    private nonisolated static func readRecords(in directory: URL) -> [HistoryRecord] {
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("Deleted", isDirectory: true))
+        let decoder = decoder
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return urls.filter { $0.pathExtension == "json" }
+            .compactMap { try? decoder.decode(HistoryRecord.self, from: Data(contentsOf: $0)) }
+            .filter(\.hasExpectedFileNames)
+    }
+
+    private nonisolated static func recognizeText(at url: URL) -> String {
+        guard let image = ImageEncoder.load(contentsOf: url)?.image else { return "" }
+        switch try? TextRecognizer.run(on: image) {
+        case .text(let text), .code(let text): return text
+        default: return ""
+        }
+    }
+
+    private nonisolated static func writeRecord(_ record: HistoryRecord, to directory: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(record).write(to: directory.appendingPathComponent("\(record.id.uuidString).json"), options: .atomic)
     }
 
     private nonisolated enum Source: @unchecked Sendable {
@@ -163,9 +255,7 @@ final class HistoryStore {
             try writePNG(frame, to: directory.appendingPathComponent(thumbnailName))
         }
 
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(record).write(to: directory.appendingPathComponent("\(id.uuidString).json"), options: .atomic)
+        try writeRecord(record, to: directory)
         return record
     }
 
