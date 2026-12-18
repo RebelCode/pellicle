@@ -1,7 +1,10 @@
 import AppKit
+import Stitching
 
-/// The floating controls shown next to the scrolling area. A non-activating panel that never
-/// becomes key, so the app being captured keeps focus while the person scrolls it.
+/// The floating controls shown next to the scrolling area, in the same material, radius and
+/// buttons as the recording bar: a live preview of the stitched image, a line of guidance when
+/// there is something to say, and a bar with the length so far and the actions. A non-activating
+/// panel, so the app being captured keeps focus while the person scrolls it.
 final class ScrollCaptureHUD: NSPanel {
     enum Phase {
         case ready
@@ -10,30 +13,61 @@ final class ScrollCaptureHUD: NSPanel {
         case finishing
     }
 
-    static let contentWidth: CGFloat = 224
-    private static let inset: CGFloat = 14
+    struct Message: Equatable {
+        enum Tone {
+            case guidance
+            case warning
+        }
+
+        var text: String
+        var tone = Tone.guidance
+    }
+
+    struct State: Equatable {
+        var phase = Phase.ready
+        var message: Message?
+        var frames = 0
+        var length = 0
+        var limit = 1
+        var axis: ScrollStitcher.Axis?
+        var autoScrollAvailable = true
+        /// The scrolling area in points, shown before capturing starts.
+        var areaSize = CGSize.zero
+    }
+
+    static let width: CGFloat = 340
+    private static let inset: CGFloat = 8
+    private static var innerWidth: CGFloat { width - inset * 2 }
 
     var onStart: (() -> Void)?
     var onDone: (() -> Void)?
     var onCancel: (() -> Void)?
     var onAutoScroll: (() -> Void)?
 
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
-    private let counterLabel = NSTextField(labelWithString: "")
-    private let preview = StitchPreviewView()
-    private let helpStack = NSStackView()
-    private let autoButton = HUDButton(title: "Auto-scroll", symbol: "arrow.down.to.line")
-    private let cancelButton = HUDButton(title: "Cancel", symbol: nil)
-    private let primaryButton = ProminentButton(title: "Start")
     private let stack = NSStackView()
+    private let preview = StitchPreview()
+    private let gauge = LengthGauge()
+    private let messageIcon = NSImageView()
+    private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let messageRow = NSStackView()
+    private let helpStack = NSStackView()
+    private let dot = NSView()
+    private let spinner = NSProgressIndicator()
+    private let readout = NSTextField(labelWithString: "")
+    private let autoButton = BarButton(symbol: "arrow.down.to.line", help: "Scroll the content for you until it ends")
+    private let cancelButton = BarButton(symbol: "xmark", help: "Cancel")
+    private let startButton = BarPrimaryButton(title: "Start", symbol: "play.fill", fill: .controlAccentColor, help: "Start capturing")
+    private let doneButton = BarPrimaryButton(title: "Done", symbol: "checkmark", fill: .controlAccentColor, help: "Stop and save")
     private var anchorTop: NSPoint?
-    private var phase = Phase.ready
     private var placementScreen: NSScreen?
+    private var state = State()
+    private var pulsing = false
 
-    var previewPixelWidth: Int { Int(Self.contentWidth * (screen?.backingScaleFactor ?? 2)) }
+    /// Pixels the preview is drawn across, so the stitcher can scale its preview to match.
+    var previewPixelBreadth: Int { Int(Self.innerWidth * (screen?.backingScaleFactor ?? 2)) }
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.contentWidth + Self.inset * 2, height: 200),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 120),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .statusBar
         isOpaque = false
@@ -45,78 +79,104 @@ final class ScrollCaptureHUD: NSPanel {
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         build()
+        apply(State())
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     private func build() {
-        let background = NSVisualEffectView()
+        let background = BarBackground()
         background.material = .popover
         background.state = .active
         background.blendingMode = .behindWindow
-        background.maskImage = Self.roundedMask(radius: 14)
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 14
+        background.layer?.cornerCurve = .continuous
+        background.layer?.masksToBounds = true
         contentView = background
 
-        let icon = NSImageView(image: NSImage(systemSymbolName: "scroll", accessibilityDescription: nil) ?? NSImage())
-        icon.symbolConfiguration = .init(pointSize: 14, weight: .semibold)
-        icon.contentTintColor = .controlAccentColor
-        let title = NSTextField(labelWithString: "Scrolling Capture")
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        let header = NSStackView(views: [icon, title])
-        header.spacing = 7
-
-        statusLabel.font = .systemFont(ofSize: 12)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.preferredMaxLayoutWidth = Self.contentWidth
-
-        counterLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        counterLabel.textColor = .secondaryLabelColor
+        messageIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        messageIcon.contentTintColor = .systemOrange
+        messageIcon.setContentHuggingPriority(.required, for: .horizontal)
+        messageLabel.font = .systemFont(ofSize: 12)
+        messageLabel.textColor = .secondaryLabelColor
+        messageLabel.preferredMaxLayoutWidth = Self.innerWidth - 16 - 18
+        messageRow.orientation = .horizontal
+        messageRow.alignment = .firstBaseline
+        messageRow.spacing = 6
+        messageRow.edgeInsets = NSEdgeInsets(top: 2, left: 8, bottom: 0, right: 8)
+        messageRow.addArrangedSubview(messageIcon)
+        messageRow.addArrangedSubview(messageLabel)
 
         let helpText = NSTextField(wrappingLabelWithString:
             "Auto-scroll needs Accessibility access so Pellicle can scroll the content for you. Turn on Pellicle in System Settings › Privacy & Security › Accessibility.")
         helpText.font = .systemFont(ofSize: 11)
         helpText.textColor = .secondaryLabelColor
-        helpText.preferredMaxLayoutWidth = Self.contentWidth
-        let openSettings = NSButton(title: "Open Accessibility Settings", target: self, action: #selector(openAccessibilitySettings))
-        openSettings.isBordered = false
-        openSettings.contentTintColor = .linkColor
-        openSettings.attributedTitle = NSAttributedString(string: "Open Accessibility Settings", attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.linkColor,
-        ])
+        helpText.preferredMaxLayoutWidth = Self.innerWidth - 16
+        let openSettings = LinkButton(title: "Open Accessibility Settings", target: self, action: #selector(openAccessibilitySettings))
         helpStack.orientation = .vertical
         helpStack.alignment = .leading
         helpStack.spacing = 4
+        helpStack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 0, right: 8)
         helpStack.addArrangedSubview(helpText)
         helpStack.addArrangedSubview(openSettings)
         helpStack.isHidden = true
 
-        autoButton.target = self
-        autoButton.action = #selector(autoScrollPressed)
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelPressed)
-        primaryButton.target = self
-        primaryButton.action = #selector(primaryPressed)
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        readout.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        readout.lineBreakMode = .byClipping
+        readout.setContentCompressionResistancePriority(.required, for: .horizontal)
+        readout.setContentHuggingPriority(.required, for: .horizontal)
+        let status = NSStackView(views: [dot, spinner, readout])
+        status.spacing = 7
+        status.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
+        status.setAccessibilityElement(true)
+        status.setAccessibilityRole(.staticText)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8),
+            spinner.widthAnchor.constraint(equalToConstant: 14), spinner.heightAnchor.constraint(equalToConstant: 14),
+        ])
 
-        let actions = NSStackView(views: [cancelButton, primaryButton])
-        actions.distribution = .fillEqually
-        actions.spacing = 8
-        primaryButton.heightAnchor.constraint(equalTo: cancelButton.heightAnchor).isActive = true
+        autoButton.label = "Auto-scroll"
+        for (button, action) in [(autoButton, #selector(autoScrollPressed)), (cancelButton, #selector(cancelPressed))] {
+            button.target = self
+            button.action = action
+        }
+        for button in [startButton, doneButton] {
+            button.target = self
+            button.action = #selector(primaryPressed)
+        }
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let bar = NSStackView(views: [status, spacer, autoButton, cancelButton, RecordingBarPanel.separator(), startButton, doneButton])
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.spacing = 2
+        bar.setCustomSpacing(6, after: status)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.heightAnchor.constraint(equalToConstant: RecordingBarPanel.height - Self.inset * 2 + 4).isActive = true
 
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: Self.inset, left: Self.inset, bottom: Self.inset, right: Self.inset)
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: Self.inset, left: Self.inset, bottom: Self.inset - 2, right: Self.inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [header, statusLabel, preview, counterLabel, helpStack, autoButton, actions] as [NSView] {
+        for view in [preview, gauge, messageRow, helpStack, bar] as [NSView] {
             stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalToConstant: Self.innerWidth).isActive = true
         }
-        stack.setCustomSpacing(6, after: header)
         stack.setCustomSpacing(6, after: preview)
-        for view in [statusLabel, preview, helpStack, autoButton, actions] as [NSView] {
-            view.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
-        }
-        preview.heightAnchor.constraint(equalToConstant: 168).isActive = true
+        stack.setCustomSpacing(4, after: messageRow)
+        stack.setCustomSpacing(4, after: helpStack)
 
         background.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -127,44 +187,81 @@ final class ScrollCaptureHUD: NSPanel {
         ])
     }
 
-    func update(phase: Phase, status: String, frames: Int, height: Int, preview image: CGImage?, autoScrollAvailable: Bool) {
-        self.phase = phase
-        statusLabel.stringValue = status
-        let hasFrames = frames > 0
-        preview.image = image
+    func apply(_ next: State, preview image: CGImage? = nil) {
+        let previous = state
+        state = next
+        let hasFrames = next.frames > 0
+        if let image { preview.show(image, axis: next.axis ?? .vertical) }
         preview.isHidden = !hasFrames
-        counterLabel.isHidden = !hasFrames
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        let pixels = formatter.string(from: NSNumber(value: height)) ?? "\(height)"
-        counterLabel.stringValue = "\(frames) \(frames == 1 ? "frame" : "frames") · \(pixels) px"
+        gauge.isHidden = !hasFrames || Double(next.length) < Double(next.limit) * 0.5
+        gauge.update(fraction: Double(next.length) / Double(next.limit))
 
-        switch phase {
-        case .ready:
-            primaryButton.title = "Start"
-            primaryButton.isEnabled = true
-            autoButton.isHidden = false
-            autoButton.isEnabled = true
-        case .capturing:
-            primaryButton.title = "Done"
-            primaryButton.isEnabled = hasFrames
-            autoButton.isHidden = false
-            autoButton.isEnabled = true
-        case .autoScrolling:
-            primaryButton.title = "Done"
-            primaryButton.isEnabled = hasFrames
-            autoButton.isHidden = true
-        case .finishing:
-            primaryButton.title = "Done"
-            primaryButton.isEnabled = false
-            cancelButton.isEnabled = false
-            autoButton.isHidden = true
+        messageRow.isHidden = next.message == nil
+        if let message = next.message {
+            messageLabel.stringValue = message.text
+            messageIcon.isHidden = message.tone != .warning
+            messageLabel.textColor = message.tone == .warning ? .labelColor : .secondaryLabelColor
         }
-        autoButton.toolTip = autoScrollAvailable
-            ? "Scroll the content automatically until it stops changing"
-            : "Needs Accessibility access"
-        if phase != .ready && phase != .capturing { helpStack.isHidden = true }
-        resizeToFit()
+        if next.phase != .ready && next.phase != .capturing { helpStack.isHidden = true }
+
+        let warning = next.message?.tone == .warning
+        let finishing = next.phase == .finishing
+        let started = next.phase != .ready
+        readout.stringValue = switch next.phase {
+        case .ready: "\(Int(next.areaSize.width)) × \(Int(next.areaSize.height))"
+        case .finishing: "Stitching…"
+        case .capturing, .autoScrolling: hasFrames ? Self.lengthText(next.length) : "Starting…"
+        }
+        readout.textColor = hasFrames || finishing ? .labelColor : .secondaryLabelColor
+        readout.font = .monospacedDigitSystemFont(ofSize: 13, weight: started ? .semibold : .medium)
+        readout.superview?.setAccessibilityLabel(hasFrames
+            ? "\(Self.lengthText(next.length)), \(next.frames) \(next.frames == 1 ? "frame" : "frames")"
+            : readout.stringValue)
+        readout.toolTip = hasFrames ? "\(next.frames) \(next.frames == 1 ? "frame" : "frames") stitched" : nil
+        dot.isHidden = !started || finishing
+        spinner.isHidden = !finishing
+        finishing ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            dot.layer?.backgroundColor = (warning ? NSColor.systemOrange : NSColor.controlAccentColor).cgColor
+        }
+        setPulse(started && !finishing && !warning && hasFrames)
+
+        startButton.isHidden = started
+        doneButton.isHidden = !started
+        doneButton.isEnabled = hasFrames && !finishing
+        doneButton.alphaValue = doneButton.isEnabled ? 1 : 0.45
+        cancelButton.isEnabled = !finishing
+        autoButton.isHidden = finishing
+        autoButton.isEnabled = next.length < next.limit
+        autoButton.symbol = next.axis == .horizontal ? "arrow.right.to.line" : "arrow.down.to.line"
+        autoButton.armedTint = next.phase == .autoScrolling ? .controlAccentColor : nil
+        autoButton.label = next.phase == .autoScrolling ? "Scrolling" : "Auto-scroll"
+        autoButton.toolTip = switch next.phase {
+        case .autoScrolling: "Stop scrolling and carry on by hand"
+        default: next.autoScrollAvailable ? "Scroll the content for you until it ends" : "Needs Accessibility access"
+        }
+        autoButton.setAccessibilityLabel(autoButton.toolTip)
+
+        if next != previous || image != nil { resizeToFit() }
+    }
+
+    private static func lengthText(_ pixels: Int) -> String {
+        "\(pixels.formatted(.number)) px"
+    }
+
+    private func setPulse(_ on: Bool) {
+        guard on != pulsing else { return }
+        pulsing = on
+        dot.layer?.removeAnimation(forKey: "pulse")
+        guard on, !Motion.reduced else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.35
+        pulse.duration = 0.9
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        dot.layer?.add(pulse, forKey: "pulse")
     }
 
     func showAccessibilityHelp() {
@@ -192,20 +289,36 @@ final class ScrollCaptureHUD: NSPanel {
         resizeToFit()
     }
 
+    func present(behind: Bool) {
+        resizeToFit()
+        if behind {
+            orderBack(nil)
+            return
+        }
+        alphaValue = 0
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduced ? 0 : 0.18
+            animator().alphaValue = 1
+        }
+    }
+
     private func resizeToFit() {
         stack.layoutSubtreeIfNeeded()
-        let size = stack.fittingSize
+        let size = NSSize(width: Self.width, height: ceil(stack.fittingSize.height))
         let top = anchorTop ?? NSPoint(x: frame.minX, y: frame.maxY)
         var origin = NSPoint(x: top.x, y: top.y - size.height)
         if let visible = (placementScreen ?? screen ?? NSScreen.main)?.visibleFrame, origin.y < visible.minY + 8 {
             origin.y = visible.minY + 8
         }
-        setFrame(NSRect(origin: origin, size: size), display: true)
+        let target = NSRect(origin: origin, size: size)
+        guard target != frame else { return }
+        setFrame(target, display: true)
         invalidateShadow()
     }
 
     @objc private func primaryPressed() {
-        phase == .ready ? onStart?() : onDone?()
+        state.phase == .ready ? onStart?() : onDone?()
     }
 
     @objc private func cancelPressed() { onCancel?() }
@@ -216,131 +329,205 @@ final class ScrollCaptureHUD: NSPanel {
             NSWorkspace.shared.open(url)
         }
     }
-
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let side = radius * 2 + 1
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        image.resizingMode = .stretch
-        return image
-    }
 }
 
-/// A push button that reacts to the first click, since the panel never becomes key.
-private final class HUDButton: NSButton {
-    init(title: String, symbol: String?) {
-        super.init(frame: .zero)
-        self.title = title
-        bezelStyle = .push
-        controlSize = .regular
-        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            self.image = image.withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-            imagePosition = .imageLeading
-            imageHugsTitle = true
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-/// The accent-filled main action. A regular default button loses its tint in a panel that is
-/// never key, so this one draws its own fill.
-private final class ProminentButton: NSButton {
-    init(title: String) {
-        super.init(frame: .zero)
-        setButtonType(.momentaryPushIn)
+/// A text link that takes the first click, since the panel is rarely key.
+private final class LinkButton: NSButton {
+    convenience init(title: String, target: AnyObject, action: Selector) {
+        self.init(frame: .zero)
+        self.target = target
+        self.action = action
         isBordered = false
-        wantsLayer = true
-        self.title = title
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override var title: String {
-        didSet { updateTitle() }
-    }
-
-    override var isEnabled: Bool {
-        didSet {
-            updateTitle()
-            needsDisplay = true
-        }
-    }
-
-    override var isHighlighted: Bool {
-        didSet { needsDisplay = true }
-    }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            var fill = NSColor.controlAccentColor
-            if isHighlighted { fill = fill.blended(withFraction: 0.2, of: .black) ?? fill }
-            if !isEnabled { fill = fill.withAlphaComponent(0.45) }
-            layer?.backgroundColor = fill.cgColor
-        }
-        layer?.cornerRadius = 6
-        layer?.cornerCurve = .continuous
-    }
-
-    private func updateTitle() {
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
-            .foregroundColor: NSColor.white.withAlphaComponent(isEnabled ? 1 : 0.7),
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.linkColor,
         ])
     }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
 }
 
-/// Shows the stitched result so far, scaled to the panel width and pinned to its newest rows.
-private final class StitchPreviewView: NSView {
-    var image: CGImage? {
-        didSet { needsDisplay = true }
+/// The stitched image so far, filling the card across the scrolling direction. Short captures sit
+/// at the leading edge and grow; long ones keep their newest pixels in view, fade out at the leading
+/// edge, and glide as each frame lands.
+private final class StitchPreview: NSView {
+    private static let verticalHeight: CGFloat = 176
+    private static let horizontalHeight: CGFloat = 112
+    private static let fade: CGFloat = 28
+
+    private let clip = CALayer()
+    private let content = CALayer()
+    private let fadeMask = CAGradientLayer()
+    private let border = CALayer()
+    private var heightConstraint: NSLayoutConstraint?
+    private var axis = ScrollStitcher.Axis.vertical
+    private var shownLength: CGFloat = 0
+    private var shownOrigin = CGPoint.zero
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        heightConstraint = heightAnchor.constraint(equalToConstant: Self.verticalHeight)
+        heightConstraint?.isActive = true
+        // Concentric with the panel: its 14 pt radius less the 8 pt inset.
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        clip.masksToBounds = true
+        content.contentsGravity = .resize
+        content.minificationFilter = .trilinear
+        content.anchorPoint = .zero
+        clip.addSublayer(content)
+        layer?.addSublayer(clip)
+        border.cornerRadius = 6
+        border.cornerCurve = .continuous
+        layer?.addSublayer(border)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Preview of the capture so far")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
     }
 
     override var isFlipped: Bool { false }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-        NSColor.quaternaryLabelColor.withAlphaComponent(0.12).setFill()
-        shape.fill()
+    func show(_ image: CGImage, axis: ScrollStitcher.Axis) {
+        let changedAxis = axis != self.axis
+        self.axis = axis
+        heightConstraint?.constant = axis == .horizontal ? Self.horizontalHeight : Self.verticalHeight
+        superview?.layoutSubtreeIfNeeded()
+        let box = bounds.size
+        guard box.width > 0, box.height > 0, image.width > 0, image.height > 0 else { return }
 
-        if let image, image.width > 0, let context = NSGraphicsContext.current?.cgContext {
-            NSGraphicsContext.saveGraphicsState()
-            shape.addClip()
-            let inner = bounds.insetBy(dx: 6, dy: 6)
-            let scale = inner.width / CGFloat(image.width)
-            let height = CGFloat(image.height) * scale
-            let fits = height <= inner.height
-            let drawRect = NSRect(x: inner.minX, y: fits ? inner.maxY - height : inner.minY, width: inner.width, height: height)
-            context.interpolationQuality = .high
-            context.beginTransparencyLayer(auxiliaryInfo: nil)
-            context.draw(image, in: drawRect)
-            if !fits {
-                context.setBlendMode(.destinationOut)
-                let fade = NSGradient(starting: .black, ending: .clear)
-                fade?.draw(in: NSRect(x: bounds.minX, y: bounds.maxY - 32, width: bounds.width, height: 32), angle: -90)
-            }
-            context.endTransparencyLayer()
-            NSGraphicsContext.restoreGraphicsState()
+        let size: CGSize
+        if axis == .horizontal {
+            size = CGSize(width: CGFloat(image.width) * box.height / CGFloat(image.height), height: box.height)
+        } else {
+            size = CGSize(width: box.width, height: CGFloat(image.height) * box.width / CGFloat(image.width))
         }
+        let length = axis == .horizontal ? size.width : size.height
+        let room = axis == .horizontal ? box.width : box.height
+        let overflow = max(0, length - room)
+        // Newest pixels sit at the bottom (or the right) once the capture is longer than the card.
+        let origin = axis == .horizontal
+            ? CGPoint(x: -overflow, y: 0)
+            : CGPoint(x: 0, y: overflow > 0 ? 0 : box.height - size.height)
+        // Where the new image sits with the pixels already shown left exactly where they were.
+        let start = axis == .horizontal
+            ? CGPoint(x: shownOrigin.x, y: 0)
+            : CGPoint(x: 0, y: shownOrigin.y + shownLength - length)
+        let glides = overflow > 0 && shownLength > 0 && !changedAxis && length > shownLength && !Motion.reduced
+        shownLength = length
+        shownOrigin = origin
 
-        NSColor.separatorColor.setStroke()
-        shape.lineWidth = 1
-        shape.stroke()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        content.contents = image
+        content.bounds = CGRect(origin: .zero, size: size)
+        content.position = glides ? start : origin
+        updateMask(overflowing: overflow > 0)
+        CATransaction.commit()
+
+        if content.position != origin {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.28)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1))
+            content.position = origin
+            CATransaction.commit()
+        }
+    }
+
+    private func updateMask(overflowing: Bool) {
+        guard overflowing else {
+            clip.mask = nil
+            return
+        }
+        fadeMask.frame = bounds
+        let fraction = NSNumber(value: Double(Self.fade / (axis == .horizontal ? bounds.width : bounds.height)))
+        fadeMask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor]
+        fadeMask.locations = [0, fraction]
+        if axis == .horizontal {
+            fadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+            fadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        } else {
+            fadeMask.startPoint = CGPoint(x: 0.5, y: 1)
+            fadeMask.endPoint = CGPoint(x: 0.5, y: 0)
+        }
+        clip.mask = fadeMask
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        clip.frame = bounds
+        border.frame = bounds
+        fadeMask.frame = bounds
+        CATransaction.commit()
+        updateColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        layer?.backgroundColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.06 : 0.04).cgColor
+        border.borderWidth = 1 / (window?.backingScaleFactor ?? 2)
+        border.borderColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.14 : 0.12).cgColor
+    }
+}
+
+/// How close the capture is to its length limit. It only appears past half way, and turns amber near the end.
+private final class LengthGauge: NSView {
+    private let track = CALayer()
+    private let fill = CALayer()
+    private var fraction = 0.0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 4).isActive = true
+        for bar in [track, fill] {
+            bar.cornerRadius = 2
+            layer?.addSublayer(bar)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("Length limit")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func update(fraction: Double) {
+        self.fraction = min(1, max(0, fraction))
+        setAccessibilityValue("\(Int((self.fraction * 100).rounded())) percent")
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Motion.reduced ? 0 : 0.25)
+        track.frame = bounds
+        fill.frame = CGRect(x: 0, y: 0, width: bounds.width * fraction, height: bounds.height)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            track.backgroundColor = NSColor.labelColor.withAlphaComponent(0.1).cgColor
+            fill.backgroundColor = (fraction >= ScrollCaptureController.warningFraction ? NSColor.systemOrange : NSColor.controlAccentColor).cgColor
+        }
+        CATransaction.commit()
     }
 }

@@ -3,6 +3,7 @@ import Annotation
 import AppKit
 import AVFoundation
 import OSLog
+import Stitching
 import Utilities
 
 /// In-process checks run from the -pellicleURL launch argument. Everything is driven by calling the app's own
@@ -995,9 +996,16 @@ enum DebugSelfTest {
         check("control: cancel then clears it", !controller.debugHasGrabber && !controller.isActive, "")
     }
 
-    /// Feeds frames cut from a tall synthetic image through the controller and finishes through the normal path.
+    /// Feeds frames cut from a tall, then a wide, synthetic image through the controller and finishes
+    /// through the normal path, so both directions are stitched back to the original.
     private static func scrollFeed() async {
-        let width = 400, height = 1600
+        await scrollFeed(axis: .vertical)
+        await scrollFeed(axis: .horizontal)
+    }
+
+    private static func scrollFeed(axis: ScrollStitcher.Axis) async {
+        let vertical = axis == .vertical
+        let width = vertical ? 400 : 1600, height = vertical ? 1600 : 400
         var state: UInt32 = 12345
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -1010,25 +1018,29 @@ enum DebugSelfTest {
                 context.fill(CGRect(x: x, y: y, width: 20, height: 6))
             }
         }
-        let tall = context.makeImage()!
-        let frames = [0, 280, 560, 840, 1100].compactMap { top in
-            tall.cropping(to: CGRect(x: 0, y: top, width: width, height: 500))
+        let full = context.makeImage()!
+        let frames = [0, 280, 560, 840, 1100].compactMap { start in
+            full.cropping(to: vertical ? CGRect(x: 0, y: start, width: width, height: 500) : CGRect(x: start, y: 0, width: 500, height: height))
         }
+        let name = vertical ? "down" : "sideways"
         let controller = ScrollCaptureController.shared
-        controller.debugPresent(area: cornerRect(width: 200, height: 250), state: "capturing", frames: frames, appearance: nil)
+        let area = vertical ? cornerRect(width: 200, height: 250) : cornerRect(width: 250, height: 200)
+        controller.debugPresent(area: area, state: "capturing", frames: frames, appearance: nil)
         _ = await waitFor(10) { controller.debugFrameCount == frames.count ? true : nil }
-        info("frames accepted", "\(controller.debugFrameCount) of \(frames.count)")
+        info("frames accepted \(name)", "\(controller.debugFrameCount) of \(frames.count)")
+        check("direction found \(name)", controller.debugAxis == axis, "\(String(describing: controller.debugAxis))")
         controller.debugFinish()
         let panel = await waitFor(10) { quickAccessPanels.first { $0.capture.image != nil } }
         if let image = panel?.capture.image {
-            let same = Bitmap(image).changed(from: Bitmap(tall), in: CGRect(x: 0, y: 0, width: width, height: height))
-            check("stitched result", image.width == width && image.height == height && same == 0,
+            let same = Bitmap(image).changed(from: Bitmap(full), in: CGRect(x: 0, y: 0, width: width, height: height))
+            check("stitched result \(name)", image.width == width && image.height == height && same == 0,
                   "\(image.width)x\(image.height) differing \(String(format: "%.4f", same))")
         } else {
-            check("stitched result", false, "no card")
+            check("stitched result \(name)", false, "no card")
         }
-        check("session ended", !controller.isActive, "")
+        check("session ended \(name)", !controller.isActive, "")
         panel?.dismiss(animated: false)
+        _ = await waitFor(2) { quickAccessPanels.isEmpty ? true : nil }
     }
 
     // MARK: Area selection

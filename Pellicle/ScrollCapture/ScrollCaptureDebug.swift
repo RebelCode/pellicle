@@ -38,7 +38,7 @@ enum ScrollCaptureDebug {
         }
     }
 
-    static func showHUD(x: String?, y: String?, w: String?, h: String?, state: String, directory: URL?, appearance: String?) {
+    static func showHUD(x: String?, y: String?, w: String?, h: String?, state: String, directory: URL?, appearance: String?, limit: String? = nil) {
         guard let x = x.flatMap(Double.init), let y = y.flatMap(Double.init),
               let w = w.flatMap(Double.init), let h = h.flatMap(Double.init), w > 0, h > 0 else {
             Logger.pellicle.error("debug/scroll-hud needs numeric x, y, w and h")
@@ -50,7 +50,9 @@ enum ScrollCaptureDebug {
         case "light": NSAppearance(named: .aqua)
         default: nil
         }
-        ScrollCaptureController.shared.debugPresent(area: CGRect(x: x, y: y, width: w, height: h), state: state, frames: images, appearance: look)
+        ScrollCaptureController.shared.debugPresent(
+            area: CGRect(x: x, y: y, width: w, height: h), state: state, frames: images, appearance: look, limit: limit.flatMap(Int.init)
+        )
     }
 
     private static func frames(in directory: URL) -> (images: [CGImage], names: [String], scale: CGFloat) {

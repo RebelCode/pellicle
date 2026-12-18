@@ -121,7 +121,7 @@ class RecordingBarPanel: NSPanel {
 }
 
 /// Draws a hairline that keeps the bar's edge crisp on backgrounds close to its own colour.
-private final class BarBackground: NSVisualEffectView {
+final class BarBackground: NSVisualEffectView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateBorder()
