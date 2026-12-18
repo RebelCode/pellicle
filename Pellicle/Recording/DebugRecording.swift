@@ -89,9 +89,9 @@ enum DebugRecording {
         return folder.appendingPathComponent(name)
     }
 
-    /// Writes a short moving-gradient mp4 so the video and GIF paths can be tested without screen access.
-    static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30) async throws {
-        let size = CGSize(width: 480, height: 300)
+    /// Writes a short moving-gradient mp4 so the video and GIF paths can be tested without screen access,
+    /// with a quiet 440 Hz tone when audio is on.
+    static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30, size: CGSize = CGSize(width: 480, height: 300), audio: Bool = false) async throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -103,22 +103,84 @@ enum DebugRecording {
             kCVPixelBufferWidthKey as String: Int(size.width), kCVPixelBufferHeightKey as String: Int(size.height),
         ])
         writer.add(input)
+        let sampleRate = 48_000
+        var tone: (input: AVAssetWriterInput, format: CMAudioFormatDescription)?
+        if audio {
+            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
+            ])
+            writer.add(audioInput)
+            tone = (audioInput, try toneFormat(sampleRate: sampleRate))
+        }
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
 
         let frames = Int(seconds * Double(fps))
-        for index in 0..<frames {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
-            var buffer: CVPixelBuffer?
-            guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
-                throw RecordingError.emptyFile
+        let perFrame = sampleRate / fps
+        var videoIndex = 0
+        var audioIndex = tone == nil ? frames : 0
+        // Feed whichever input is ready: the writer interleaves, and holding one back while waiting on the other stalls it.
+        while videoIndex < frames || audioIndex < frames {
+            if let error = writer.error { throw error }
+            var moved = false
+            if videoIndex < frames && input.isReadyForMoreMediaData {
+                var buffer: CVPixelBuffer?
+                guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
+                    throw RecordingError.emptyFile
+                }
+                draw(frame: videoIndex, of: frames, into: buffer, size: size)
+                adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(videoIndex), timescale: CMTimeScale(fps)))
+                videoIndex += 1
+                if videoIndex == frames { input.markAsFinished() }
+                moved = true
             }
-            draw(frame: index, of: frames, into: buffer, size: size)
-            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps)))
+            if let tone, audioIndex < frames && tone.input.isReadyForMoreMediaData {
+                tone.input.append(try toneBuffer(start: audioIndex * perFrame, count: perFrame, sampleRate: sampleRate, format: tone.format))
+                audioIndex += 1
+                // Finish each input as soon as it runs out, or the writer waits on it to interleave the other.
+                if audioIndex == frames { tone.input.markAsFinished() }
+                moved = true
+            }
+            if !moved { try await Task.sleep(for: .milliseconds(2)) }
         }
-        input.markAsFinished()
         await writer.finishWriting()
         if let error = writer.error { throw error }
+    }
+
+    private static func toneFormat(sampleRate: Int) throws -> CMAudioFormatDescription {
+        var description = AudioStreamBasicDescription(
+            mSampleRate: Double(sampleRate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &description, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
+        guard let format else { throw RecordingError.emptyFile }
+        return format
+    }
+
+    private static func toneBuffer(start: Int, count: Int, sampleRate: Int, format: CMAudioFormatDescription) throws -> CMSampleBuffer {
+        let samples = (0..<count).map { offset in
+            Int16(sin(2 * Double.pi * 440 * Double(start + offset) / Double(sampleRate)) * 0.15 * Double(Int16.max))
+        }
+        let length = count * 2
+        var block: CMBlockBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: nil, memoryBlock: nil, blockLength: length, blockAllocator: nil, customBlockSource: nil,
+            offsetToData: 0, dataLength: length, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        )
+        guard let block else { throw RecordingError.emptyFile }
+        samples.withUnsafeBytes { bytes in
+            _ = CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: length)
+        }
+        var sample: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: count,
+            presentationTimeStamp: CMTime(value: CMTimeValue(start), timescale: CMTimeScale(sampleRate)),
+            packetDescriptions: nil, sampleBufferOut: &sample
+        )
+        guard let sample else { throw RecordingError.emptyFile }
+        return sample
     }
 
     private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize) {
@@ -133,12 +195,13 @@ enum DebugRecording {
         context.setFillColor(NSColor(hue: progress * 0.6, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor)
         context.fill(CGRect(origin: .zero, size: size))
         context.setFillColor(NSColor.white.cgColor)
-        let x = 30 + (size.width - 120) * progress
-        context.fillEllipse(in: CGRect(x: x, y: size.height / 2 - 40, width: 80, height: 80))
+        let unit = size.height / 300
+        let x = 30 * unit + (size.width - 120 * unit) * progress
+        context.fillEllipse(in: CGRect(x: x, y: size.height / 2 - 40 * unit, width: 80 * unit, height: 80 * unit))
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        ("frame \(frame)" as NSString).draw(at: NSPoint(x: 16, y: 16), withAttributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .bold), .foregroundColor: NSColor.black,
+        ("frame \(frame)" as NSString).draw(at: NSPoint(x: 16 * unit, y: 16 * unit), withAttributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 22 * unit, weight: .bold), .foregroundColor: NSColor.black,
         ])
         NSGraphicsContext.restoreGraphicsState()
     }

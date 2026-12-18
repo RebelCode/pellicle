@@ -424,8 +424,10 @@ private struct HistoryCell: View {
         case .image:
             guard let capture = store.capture(for: record) else { return }
             AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
-        case .video:
+        case .video where record.isGIF:
             NSWorkspace.shared.open(store.fileURL(for: record))
+        case .video:
+            AppCoordinator.shared.perform(.editVideo(store.fileURL(for: record), createdAt: record.createdAt), userInitiated: true)
         }
     }
 

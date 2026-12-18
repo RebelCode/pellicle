@@ -253,6 +253,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             if !capture.isGIF {
                 cornerButtons.append((QuickAccessButton(badge: "GIF", help: "Convert to GIF") { [weak self] in self?.convertToGIF() }, .topRight))
             }
+            cornerButtons.append((QuickAccessButton(symbol: "scissors", help: "Trim and export") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
         } else {
             cornerButtons.append((QuickAccessButton(symbol: "pin.fill", help: "Pin to screen") { [weak self] in self?.perform(.pin, keepOpen: false) }, .topRight))
             cornerButtons.append((QuickAccessButton(symbol: "pencil", help: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
@@ -342,7 +343,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = convert(event.locationInWindow, from: nil)
         guard event.clickCount == 2 else { return }
-        perform(capture.isVideo ? .quickLook : .annotate, keepOpen: false)
+        perform(.annotate, keepOpen: false)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -385,8 +386,11 @@ final class QuickAccessView: NSView, NSDraggingSource {
         case .saveAs:
             saveAs(keepOpen: keepOpen)
         case .annotate:
-            guard !capture.isVideo else { return NSSound.beep() }
-            AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
+            if case .video(let video, _) = capture.kind {
+                AppCoordinator.shared.perform(.editVideo(video, createdAt: capture.createdAt), userInitiated: true)
+            } else {
+                AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
+            }
             panel?.dismiss(animated: true)
         case .pin:
             guard !capture.isVideo else { return NSSound.beep() }
@@ -496,6 +500,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             if !capture.isGIF {
                 add("Convert to GIF") { [weak self] in self?.convertToGIF() }
             }
+            add("Trim and Export\u{2026}", key: "e") { [weak self] in self?.perform(.annotate, keepOpen: false) }
         } else {
             add("Annotate", key: "e") { [weak self] in self?.perform(.annotate, keepOpen: false) }
             add("Pin to Screen", key: "p") { [weak self] in self?.perform(.pin, keepOpen: false) }
@@ -523,7 +528,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
             NSAccessibilityCustomAction(name: "Copy") { [weak self] in self?.perform(.copy, keepOpen: false); return true },
             NSAccessibilityCustomAction(name: "Save") { [weak self] in self?.perform(.save, keepOpen: false); return true },
         ]
-        if !capture.isVideo {
+        if capture.isVideo {
+            actions.append(NSAccessibilityCustomAction(name: "Trim and Export") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
+        } else {
             actions.append(NSAccessibilityCustomAction(name: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
             actions.append(NSAccessibilityCustomAction(name: "Pin to Screen") { [weak self] in self?.perform(.pin, keepOpen: false); return true })
         }

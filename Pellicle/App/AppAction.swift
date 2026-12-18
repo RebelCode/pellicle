@@ -18,4 +18,5 @@ enum AppAction {
     case togglePins
     case closeAllPins
     case restoreQuickAccess
+    case editVideo(URL, createdAt: Date)
 }
