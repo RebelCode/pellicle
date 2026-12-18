@@ -35,6 +35,14 @@ import Testing
         #expect(!HistorySearch.matches(record(), query: "invoice"))
     }
 
+    @Test func annotatedScreenshotsMatchTheirState() {
+        var edited = record()
+        edited.editedAt = Date()
+        #expect(HistorySearch.matches(edited, query: "annotated"))
+        #expect(HistorySearch.matches(edited, query: "edited screenshot"))
+        #expect(!HistorySearch.matches(record(), query: "annotated"))
+    }
+
     @Test func matchesKindSizeAndDates() {
         #expect(HistorySearch.matches(record(), query: "screenshot 1440x900"))
         #expect(HistorySearch.matches(record(), query: "1440\u{00D7}900"))

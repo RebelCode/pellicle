@@ -216,4 +216,76 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(self)
     }
+
+    /// True when nothing sits on top of the image: no items, no crop and no background.
+    public var isPlain: Bool { items.isEmpty && crop == nil && !style.enabled }
+
+    /// True when the document describes an image of this many pixels, so it can be laid back on top of it.
+    public func fits(pixelWidth: Int, pixelHeight: Int) -> Bool {
+        guard scale.isFinite, scale > 0, scale <= 8, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return false
+        }
+        return abs(size.width * scale - CGFloat(pixelWidth)) < 1.5 && abs(size.height * scale - CGFloat(pixelHeight)) < 1.5
+    }
+}
+
+// Saved documents outlive the build that wrote them: fields added later fall back to their defaults, and items of
+// a kind this build doesn't know are dropped instead of failing the whole document.
+
+extension AnnotationItem {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AnnotationItem(kind: try container.decode(Kind.self, forKey: .kind))
+        self.init(
+            id: try container.decodeIfPresent(UUID.self, forKey: .id) ?? defaults.id,
+            kind: defaults.kind,
+            start: try container.decodeIfPresent(CGPoint.self, forKey: .start) ?? defaults.start,
+            end: try container.decodeIfPresent(CGPoint.self, forKey: .end) ?? defaults.end,
+            points: try container.decodeIfPresent([CGPoint].self, forKey: .points) ?? defaults.points,
+            color: try container.decodeIfPresent(RGBAColor.self, forKey: .color) ?? defaults.color,
+            lineWidth: try container.decodeIfPresent(CGFloat.self, forKey: .lineWidth) ?? defaults.lineWidth,
+            filled: try container.decodeIfPresent(Bool.self, forKey: .filled) ?? defaults.filled,
+            cornerRadius: try container.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? defaults.cornerRadius,
+            text: try container.decodeIfPresent(String.self, forKey: .text) ?? defaults.text,
+            fontSize: try container.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? defaults.fontSize,
+            textBackground: try container.decodeIfPresent(Bool.self, forKey: .textBackground) ?? defaults.textBackground
+        )
+    }
+}
+
+extension BeautifyStyle {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = BeautifyStyle()
+        self.init(
+            enabled: try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled,
+            padding: try container.decodeIfPresent(CGFloat.self, forKey: .padding) ?? defaults.padding,
+            background: (try? container.decodeIfPresent(Background.self, forKey: .background)) ?? defaults.background,
+            cornerRadius: try container.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? defaults.cornerRadius,
+            shadow: try container.decodeIfPresent(Bool.self, forKey: .shadow) ?? defaults.shadow,
+            aspect: (try? container.decodeIfPresent(Aspect.self, forKey: .aspect)) ?? defaults.aspect
+        )
+    }
+}
+
+extension AnnotationDocument {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            size: try container.decode(CGSize.self, forKey: .size),
+            scale: try container.decodeIfPresent(CGFloat.self, forKey: .scale) ?? 1,
+            baseImageURL: try? container.decodeIfPresent(URL.self, forKey: .baseImageURL),
+            items: try container.decodeIfPresent([LossyItem].self, forKey: .items)?.compactMap(\.item) ?? [],
+            crop: try container.decodeIfPresent(CGRect.self, forKey: .crop),
+            style: try container.decodeIfPresent(BeautifyStyle.self, forKey: .style) ?? BeautifyStyle()
+        )
+    }
+
+    private struct LossyItem: Decodable {
+        let item: AnnotationItem?
+
+        init(from decoder: Decoder) throws {
+            item = try? AnnotationItem(from: decoder)
+        }
+    }
 }

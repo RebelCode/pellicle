@@ -50,6 +50,15 @@ struct ImageEncoderTests {
         #expect(loaded.image.width == 4)
     }
 
+    @Test func loadingFromDataKeepsScaleAndRejectsJunk() throws {
+        let image = try solidImage(width: 6, height: 2, red: 0, green: 0, blue: 255, alpha: 255)
+        let loaded = try #require(ImageEncoder.load(data: try ImageEncoder.encode(image, as: .png, scale: 2)))
+        #expect(loaded.scale == 2)
+        #expect(loaded.image.width == 6 && loaded.image.height == 2)
+        #expect(ImageEncoder.load(data: Data("not an image".utf8)) == nil)
+        #expect(ImageEncoder.load(data: Data()) == nil)
+    }
+
     @Test func formatFromExtension() {
         #expect(ImageFormat(fileExtension: "PNG") == .png)
         #expect(ImageFormat(fileExtension: "jpeg") == .jpeg)

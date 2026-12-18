@@ -17,10 +17,12 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
     public var thumbnailName: String
     /// Text recognised in a screenshot, used by search. Nil until History has read it; empty when there is none.
     public var text: String?
+    /// When the annotations saved with a screenshot last changed; nil when it has none.
+    public var editedAt: Date?
 
     public init(
         id: UUID, createdAt: Date, kind: Kind, pixelWidth: Int, pixelHeight: Int, scale: Double,
-        duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil
+        duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil, editedAt: Date? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -32,6 +34,7 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         self.fileName = fileName
         self.thumbnailName = thumbnailName
         self.text = text
+        self.editedAt = editedAt
     }
 
     /// True when the file names are the ones History writes, "<id>.<ext>" and "<id>-thumb.png", so a
