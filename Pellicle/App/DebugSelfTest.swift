@@ -22,6 +22,7 @@ enum DebugSelfTest {
             case "colour": await colourPanel()
             case "undo": await undoRuns()
             case "editor": await editorTools()
+            case "editor-edit": await editorEditing()
             case "pin": await pins()
             case "scroll-cancel": await scrollCancel()
             case "scroll-feed": await scrollFeed()
@@ -502,6 +503,162 @@ enum DebugSelfTest {
         } else {
             check("save writes the annotated image", false, "added \(added)")
         }
+        editor.window?.close()
+    }
+
+    // MARK: Editing
+
+    private static func event(_ type: NSEvent.EventType, _ editor: EditorWindowController, _ point: CGPoint, flags: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: type, location: editor.canvas.debugWindowPoint(forDocument: point), modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: editor.window?.windowNumber ?? 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        )!
+    }
+
+    private static func drag(_ editor: EditorWindowController, from start: CGPoint, to end: CGPoint, flags: NSEvent.ModifierFlags) {
+        editor.canvas.mouseDown(with: event(.leftMouseDown, editor, start, flags: flags))
+        for step in 1...6 {
+            let t = CGFloat(step) / 6
+            editor.canvas.mouseDragged(with: event(.leftMouseDragged, editor, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t), flags: flags))
+        }
+        editor.canvas.mouseUp(with: event(.leftMouseUp, editor, end, flags: flags))
+    }
+
+    private static func keyEvent(_ editor: EditorWindowController, code: UInt16, characters: String, flags: NSEvent.ModifierFlags = [], repeating: Bool = false) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: editor.window?.windowNumber ?? 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: repeating, keyCode: code
+        )!
+    }
+
+    private static func scroll(_ editor: EditorWindowController, at point: CGPoint, dx: Int32, dy: Int32, command: Bool) -> NSEvent? {
+        guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return nil }
+        // A windowless event reports its screen location as its window location, so place it where the window point would read back.
+        let window = editor.canvas.debugWindowPoint(forDocument: point)
+        cg.location = CGPoint(x: window.x, y: (NSScreen.screens.first?.frame.height ?? 0) - window.y)
+        if command { cg.flags = .maskCommand }
+        return NSEvent(cgEvent: cg)
+    }
+
+    /// Clipboard, duplicate, Option-drag, nudge, marquee, arrange, inspector edits and zoom on a live editor.
+    private static func editorEditing() async {
+        guard let editor = await openEditor() else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("pellicle-selftest-\(UUID().uuidString)"))
+        model.pasteboard = pasteboard
+        defer { pasteboard.releaseGlobally() }
+
+        model.tool = .rectangle
+        drag(editor, from: CGPoint(x: 40, y: 40), to: CGPoint(x: 120, y: 100))
+        drag(editor, from: CGPoint(x: 200, y: 150), to: CGPoint(x: 300, y: 230))
+        let first = model.document.items[0]
+        model.tool = .select
+        model.selectedID = first.id
+
+        model.copySelection()
+        model.paste()
+        model.paste()
+        let pasted = model.document.items.suffix(2)
+        check("paste cascades copies", model.document.items.count == 4 && pasted.map(\.start) == [CGPoint(x: 52, y: 52), CGPoint(x: 64, y: 64)],
+              "\(pasted.map(\.start))")
+        check("pasted items are new", Set(pasted.map(\.id)).isDisjoint(with: [first.id]) && model.selectedIDs == [pasted.last!.id], "")
+        model.undo()
+        model.undo()
+        check("each paste is one undo step", model.document.items.count == 2, "items \(model.document.items.count)")
+
+        model.selectedID = first.id
+        let handled = editor.window?.performKeyEquivalent(with: keyEvent(editor, code: 2, characters: "d", flags: .command)) ?? false
+        check("⌘D duplicates the selection", handled && model.document.items.count == 3 && model.selectedItem?.start == CGPoint(x: 52, y: 52), "handled \(handled)")
+        model.undo()
+
+        model.selectedIDs = []
+        let depth = model.history.undoStack.count
+        drag(editor, from: CGPoint(x: 80, y: 70), to: CGPoint(x: 130, y: 90), flags: .option)
+        let copy = model.document.items.last
+        check("Option-drag leaves the original and moves a copy",
+              model.document.items.count == 3 && model.document.items[0] == first && copy?.start == CGPoint(x: 90, y: 60) && model.history.undoStack.count == depth + 1,
+              "items \(model.document.items.count) copy \(String(describing: copy?.start))")
+        model.undo()
+        model.selectedIDs = []
+        editor.canvas.mouseDown(with: event(.leftMouseDown, editor, CGPoint(x: 80, y: 70), flags: .option))
+        editor.canvas.mouseUp(with: event(.leftMouseUp, editor, CGPoint(x: 80, y: 70), flags: .option))
+        check("Option-click without moving adds nothing", model.document.items.count == 2 && model.history.undoStack.count == depth && model.selectedIDs == [first.id],
+              "items \(model.document.items.count) steps \(model.history.undoStack.count - depth)")
+
+        model.selectedID = first.id
+        let before = model.history.undoStack.count
+        editor.canvas.keyDown(with: keyEvent(editor, code: 124, characters: "\u{F703}"))
+        for _ in 0..<5 { editor.canvas.keyDown(with: keyEvent(editor, code: 124, characters: "\u{F703}", repeating: true)) }
+        editor.canvas.keyDown(with: keyEvent(editor, code: 125, characters: "\u{F701}", flags: .shift))
+        let moved = model.selectedItem?.start ?? .zero
+        check("arrow keys nudge by 1 and Shift by 10", moved == CGPoint(x: 46, y: 50), "\(moved)")
+        check("a held arrow key is one undo step", model.history.undoStack.count == before + 2, "steps \(model.history.undoStack.count - before)")
+        model.undo()
+        model.undo()
+        check("undo puts nudged items back", model.document.items[0].start == first.start, "\(model.document.items[0].start)")
+
+        model.selectedIDs = []
+        drag(editor, from: CGPoint(x: 10, y: 10), to: CGPoint(x: 350, y: 280), flags: [])
+        check("marquee selects what it touches", model.selectedIDs.count == 2, "selected \(model.selectedIDs.count)")
+        editor.canvas.keyDown(with: keyEvent(editor, code: 51, characters: "\u{7F}"))
+        check("Delete removes the whole selection", model.document.items.isEmpty, "items \(model.document.items.count)")
+        model.undo()
+        click(editor, at: CGPoint(x: 80, y: 70))
+        editor.canvas.mouseDown(with: event(.leftMouseDown, editor, CGPoint(x: 250, y: 190), flags: .shift))
+        editor.canvas.mouseUp(with: event(.leftMouseUp, editor, CGPoint(x: 250, y: 190), flags: .shift))
+        check("Shift-click adds to the selection", model.selectedIDs.count == 2, "selected \(model.selectedIDs.count)")
+        editor.canvas.mouseDown(with: event(.leftMouseDown, editor, CGPoint(x: 250, y: 190), flags: .shift))
+        editor.canvas.mouseUp(with: event(.leftMouseUp, editor, CGPoint(x: 250, y: 190), flags: .shift))
+        check("Shift-click again removes it", model.selectedIDs == [first.id], "selected \(model.selectedIDs.count)")
+
+        model.selectedIDs = Set(model.document.items.map(\.id))
+        model.setOpacity(0.5)
+        check("opacity applies to every selected item", model.document.items.allSatisfy { $0.color.alpha == 0.5 }, "")
+        model.undo()
+        model.selectedID = first.id
+        model.setFrame(of: first.id, to: CGRect(x: 10, y: 20, width: 50, height: 40))
+        check("typed position and size apply", model.selectedItem?.rect == CGRect(x: 10, y: 20, width: 50, height: 40), "\(String(describing: model.selectedItem?.rect))")
+        model.undo()
+        check("undo restores the frame", model.document.items[0].rect == first.rect, "")
+        model.arrangeSelection(.front)
+        check("bring to front restacks", model.document.items.last?.id == first.id, "")
+        model.undo()
+
+        check("edits count as unsaved", model.hasUnexportedChanges, "")
+        _ = model.exportCapture()
+        check("an export clears unsaved", !model.hasUnexportedChanges, "")
+
+        let canvas = editor.canvas
+        let fitZoom = model.zoom
+        canvas.perform(.zoomIn)
+        await pause(0.4)
+        check("⌘+ zooms in a step", !model.zoomsToFit && model.zoom > fitZoom, "fit \(fitZoom) now \(model.zoom)")
+        canvas.perform(.level(3))
+        await pause(0.4)
+        let anchor = CGPoint(x: 100, y: 80)
+        let anchorBefore = canvas.debugWindowPoint(forDocument: anchor)
+        if let zoomEvent = scroll(editor, at: anchor, dx: 0, dy: 40, command: true) {
+            canvas.scrollWheel(with: zoomEvent)
+            let anchorAfter = canvas.debugWindowPoint(forDocument: anchor)
+            check("⌘-scroll zooms around the pointer", model.zoom > 4 && hypot(anchorAfter.x - anchorBefore.x, anchorAfter.y - anchorBefore.y) < 1.5,
+                  "zoom \(model.zoom) drift \(NSStringFromPoint(anchorBefore)) -> \(NSStringFromPoint(anchorAfter))")
+        } else {
+            check("⌘-scroll zooms around the pointer", false, "no scroll event")
+        }
+        if let panEvent = scroll(editor, at: anchor, dx: -30, dy: -20, command: false) {
+            let start = canvas.debugWindowPoint(forDocument: anchor)
+            canvas.scrollWheel(with: panEvent)
+            let end = canvas.debugWindowPoint(forDocument: anchor)
+            check("scrolling pans the zoomed canvas", abs(end.x - start.x + 30) < 1 && abs(end.y - start.y) > 0, "\(NSStringFromPoint(start)) -> \(NSStringFromPoint(end))")
+        }
+        canvas.perform(.fit)
+        await pause(0.4)
+        check("⌘0 returns to fit", model.zoomsToFit && abs(model.zoom - fitZoom) < 0.001, "zoom \(model.zoom)")
         editor.window?.close()
     }
 
