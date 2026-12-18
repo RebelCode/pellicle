@@ -53,7 +53,11 @@ final class QuickAccessController {
         Task {
             do {
                 try await GIFConverter.convert(video: video, to: target, fps: fps, maxWidth: maxWidth) { value in
-                    Task { @MainActor in QuickAccessController.shared.panel(for: id)?.showProgress(value) }
+                    Task { @MainActor in
+                        let controller = QuickAccessController.shared
+                        guard controller.converting.contains(id) else { return }
+                        controller.panel(for: id)?.showProgress(value)
+                    }
                 }
                 var result = panel(for: id)?.capture ?? capture
                 result.kind = .video(video, gifURL: target)
