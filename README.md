@@ -23,7 +23,7 @@
 - Beautify a capture with an original wallpaper, a gradient, a colour or your own picture, or let Auto Balance match the capture's edges. Set padding, inset, border, corners and shadow, pick one of eight aspect ratios or your own, and place the capture in any of nine positions. Save a look as a preset and apply your default automatically to window captures or to every capture.
 - Record the screen to MP4 (H.264 or HEVC, 30 or 60 fps) with optional system audio, microphone and click highlights, or record straight to GIF.
 - Trim a recording on a filmstrip with frame-accurate in and out points, set its volume or mute it, and export it as MP4 (H.264 or HEVC, in three quality levels and smaller sizes) or as a GIF.
-- Scrolling capture that stitches a long page into one image, with sticky headers and footers kept once.
+- Scrolling capture that stitches a long page, scrolled down or sideways, into one image, with sticky headers and footers kept once, and can scroll it for you.
 - Capture text from anything on screen with on-device OCR. QR codes and barcodes are read too.
 - Pin any capture as an always-on-top window: scale or fade it with the trackpad, nudge it with the arrow keys, copy its text, lock it in place, and hide or close every pin with one shortcut.
 - History of recent captures grouped by day, with search that reads the text inside your screenshots, filters for screenshots, recordings and GIFs, and undo for deletes. The menu bar menu lists the latest ones.

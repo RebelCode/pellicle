@@ -1,13 +1,26 @@
 import AppKit
 
-/// A thin outline drawn just outside the scrolling area. It ignores the mouse, so scrolling
-/// passes straight through to the content, and it is never in the captured frames.
+/// Marks the scrolling area, drawn like the recording frame: before capturing it dims the rest of
+/// the screen behind a fine white edge; while capturing it is a solid outline just outside the area,
+/// amber when something needs attention. It ignores the mouse, so scrolling passes straight through,
+/// and it belongs to Pellicle, so it is never in the captured frames.
 final class ScrollAreaOutline: NSPanel {
-    private static let margin: CGFloat = 4
+    enum Style {
+        case ready
+        case capturing
+        case warning
+    }
 
-    init(around area: NSRect) {
-        let frame = area.insetBy(dx: -Self.margin, dy: -Self.margin)
-        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private let dim = CAShapeLayer()
+    private let halo = CAShapeLayer()
+    private let edge = CAShapeLayer()
+    private var area: NSRect = .zero
+    private(set) var style = Style.ready
+
+    init(around globalArea: CGRect) {
+        let appKitArea = Displays.appKitRect(fromGlobal: globalArea)
+        let screen = Displays.screen(mostlyContaining: appKitArea) ?? NSScreen.main ?? NSScreen.screens[0]
+        super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .statusBar
         isOpaque = false
         backgroundColor = .clear
@@ -16,35 +29,56 @@ final class ScrollAreaOutline: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        setFrame(frame, display: false)
-        contentView = OutlineView(frame: NSRect(origin: .zero, size: frame.size), margin: Self.margin)
+        setFrame(screen.frame, display: false)
+
+        let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        for layer in [dim, halo, edge] {
+            layer.frame = view.bounds
+            layer.contentsScale = screen.backingScaleFactor
+            view.layer?.addSublayer(layer)
+        }
+        dim.fillRule = .evenOdd
+        dim.fillColor = NSColor.black.withAlphaComponent(0.3).cgColor
+        halo.fillColor = nil
+        halo.strokeColor = NSColor.black.withAlphaComponent(0.22).cgColor
+        halo.lineWidth = 1
+        edge.fillColor = nil
+        contentView = view
+        area = convertFromScreen(appKitArea).integral
+        apply(.ready, animated: false)
     }
 
     override var canBecomeKey: Bool { false }
-}
 
-private final class OutlineView: NSView {
-    private let margin: CGFloat
-
-    init(frame: NSRect, margin: CGFloat) {
-        self.margin = margin
-        super.init(frame: frame)
+    func apply(_ style: Style, animated: Bool = true) {
+        guard style != self.style || edge.path == nil else { return }
+        self.style = style
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || Motion.reduced)
+        CATransaction.setAnimationDuration(0.25)
+        dim.opacity = style == .ready ? 1 : 0
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            edge.strokeColor = switch style {
+            case .ready: NSColor.white.withAlphaComponent(0.9).cgColor
+            case .capturing: NSColor.controlAccentColor.cgColor
+            case .warning: NSColor.systemOrange.cgColor
+            }
+        }
+        updatePaths()
+        CATransaction.commit()
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let ring = bounds.insetBy(dx: margin / 2, dy: margin / 2)
-        let halo = NSBezierPath(roundedRect: ring, xRadius: 4, yRadius: 4)
-        halo.lineWidth = 3.5
-        NSColor(white: 0, alpha: 0.28).setStroke()
-        halo.stroke()
-        let line = NSBezierPath(roundedRect: ring, xRadius: 4, yRadius: 4)
-        line.lineWidth = 2
-        NSColor.controlAccentColor.setStroke()
-        line.stroke()
+    /// The edge sits fully outside the area so it can't bleed into the edge pixels of the frames.
+    private func updatePaths() {
+        guard let bounds = contentView?.bounds else { return }
+        let width: CGFloat = style == .ready ? 1 : 2
+        edge.lineWidth = width
+        edge.path = CGPath(rect: area.insetBy(dx: -width / 2, dy: -width / 2), transform: nil)
+        halo.path = CGPath(rect: area.insetBy(dx: -width - 0.5, dy: -width - 0.5), transform: nil)
+        let hole = CGMutablePath()
+        hole.addRect(bounds)
+        hole.addRect(area)
+        dim.path = hole
     }
 }

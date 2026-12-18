@@ -3,11 +3,13 @@ import ApplicationServices
 import OSLog
 import Stitching
 
-/// Scrolling capture: pick an area, then frames of it are grabbed while the person scrolls
-/// (or while Pellicle auto-scrolls) and stitched into one tall image.
+/// Scrolling capture: pick an area, then frames of it are grabbed while the person scrolls down or
+/// sideways (or while Pellicle scrolls for them) and stitched into one long image.
 final class ScrollCaptureController {
     static let shared = ScrollCaptureController()
-    static let maxHeight = 20_000
+    static let maxLength = 20_000
+    /// Share of the length limit past which the capture warns that it's nearly full.
+    static let warningFraction = 0.85
     private static let pointsPerWheelLine = 10.0
 
     private enum Phase {
@@ -29,20 +31,24 @@ final class ScrollCaptureController {
     private var isGrabbing = false
     private var wantsGrab = false
     /// Scroll distance in points since the last accepted frame, from the scroll-wheel events.
-    private var pendingScroll = 0.0
+    private var pending = (right: 0.0, down: 0.0)
     private var lastGrab = Date.distantPast
     private var throttleTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
     private var autoTask: Task<Void, Never>?
     private var latest: StitchUpdate?
-    private var notice: String?
+    private var freshPreview: CGImage?
+    private var notice: ScrollCaptureHUD.Message?
+    private var limit = ScrollCaptureController.maxLength
     private var isDebugPresentation = false
     /// Bumped on every present and teardown so work that outlives its session can tell it's stale.
     private var session = 0
 
     var isActive: Bool { phase != .idle }
 
-    private var limitReached: Bool { (latest?.height ?? 0) >= Self.maxHeight }
+    private var limitReached: Bool { (latest?.length ?? 0) >= limit }
+
+    private var limitText: String { "\(limit.formatted(.number)) px" }
 
     /// Opens the area picker, or goes straight to the capture bar for an area already picked (global points).
     func start(userInitiated: Bool = false, area: CGRect? = nil, screen: NSScreen? = nil) {
@@ -72,16 +78,17 @@ final class ScrollCaptureController {
         phase = .ready
         worker = StitchWorker()
         latest = nil
+        freshPreview = nil
         notice = nil
-        pendingScroll = 0
+        pending = (0, 0)
 
         let appKitArea = Displays.appKitRect(fromGlobal: area)
-        let outline = ScrollAreaOutline(around: appKitArea)
+        let outline = ScrollAreaOutline(around: area)
         let hud = ScrollCaptureHUD()
         hud.onStart = { [weak self] in self?.beginCapturing() }
         hud.onDone = { [weak self] in self?.finish() }
         hud.onCancel = { [weak self] in self?.cancel() }
-        hud.onAutoScroll = { [weak self] in self?.autoScroll() }
+        hud.onAutoScroll = { [weak self] in self?.toggleAutoScroll() }
         for panel in [outline, hud] as [NSPanel] {
             panel.appearance = appearance
             if isDebugPresentation {
@@ -94,11 +101,10 @@ final class ScrollCaptureController {
         render()
         if isDebugPresentation {
             outline.orderBack(nil)
-            hud.orderBack(nil)
         } else {
             outline.orderFrontRegardless()
-            hud.orderFrontRegardless()
         }
+        hud.present(behind: isDebugPresentation)
     }
 
     // MARK: Capturing
@@ -145,10 +151,12 @@ final class ScrollCaptureController {
     }
 
     private func installScrollMonitor() {
-        guard scrollMonitor == nil else { return }
+        guard scrollMonitor == nil, !limitReached else { return }
         scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            let points = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * Self.pointsPerWheelLine
-            MainActor.assumeIsolated { self?.scrolled(downBy: -points) }
+            let scale = event.hasPreciseScrollingDeltas ? 1 : Self.pointsPerWheelLine
+            let right = -event.scrollingDeltaX * scale
+            let down = -event.scrollingDeltaY * scale
+            MainActor.assumeIsolated { self?.scrolled(right: right, down: down) }
         }
     }
 
@@ -157,9 +165,10 @@ final class ScrollCaptureController {
         scrollMonitor = nil
     }
 
-    private func scrolled(downBy points: Double) {
+    private func scrolled(right: Double, down: Double) {
         guard phase == .capturing, NSMouseInRect(NSEvent.mouseLocation, Displays.appKitRect(fromGlobal: area), false) else { return }
-        pendingScroll = max(0, pendingScroll + points)
+        pending.right = max(0, pending.right + right)
+        pending.down = max(0, pending.down + down)
         requestGrab()
         settleTask?.cancel()
         settleTask = Task { [weak self] in
@@ -205,11 +214,16 @@ final class ScrollCaptureController {
         do {
             let frame = try await grabber.grab()
             guard session == id else { return nil }
-            let hint = Int((pendingScroll * Double(grabber.scale)).rounded())
-            let consumed = pendingScroll
-            let update = await worker.add(frame, previewWidth: hud.previewPixelWidth, scrollHint: hint > 0 ? hint : nil)
+            let consumed = pending
+            let axis = latest?.axis ?? (consumed.right > consumed.down ? .horizontal : .vertical)
+            let hint = Int(((axis == .horizontal ? consumed.right : consumed.down) * Double(grabber.scale)).rounded())
+            let update = await worker.add(
+                frame, previewBreadth: hud.previewPixelBreadth, scrollHint: hint > 0 ? hint : nil, hintAxis: axis
+            )
             guard session == id else { return nil }
-            if update.outcome.isAccepted { pendingScroll = max(0, pendingScroll - consumed) }
+            if update.outcome.isAccepted {
+                pending = (max(0, pending.right - consumed.right), max(0, pending.down - consumed.down))
+            }
             apply(update)
             return update
         } catch {
@@ -221,8 +235,8 @@ final class ScrollCaptureController {
     private func apply(_ update: StitchUpdate) {
         guard phase != .idle else { return }
         switch update.outcome {
-        case .noMatch:
-            notice = "Lost track of the content. Scroll back up a little, then go on more slowly."
+        case .noMatch where phase == .capturing:
+            notice = .init(text: "Lost track of the content. Scroll back a little, then go on more slowly.", tone: .warning)
         case .appended, .started:
             notice = nil
         default:
@@ -230,50 +244,99 @@ final class ScrollCaptureController {
         }
         if update.outcome.isAccepted || latest == nil {
             latest = update
+            freshPreview = update.preview ?? freshPreview
+        }
+        if limitReached {
+            // Stop listening at the limit; the frames so far are kept and Done saves them.
+            removeScrollMonitor()
+            settleTask?.cancel()
+            throttleTask?.cancel()
+            throttleTask = nil
         }
         render()
     }
 
     // MARK: Auto-scroll
 
-    private func autoScroll() {
+    private func toggleAutoScroll() {
+        if phase == .autoScrolling {
+            endAutoScroll(notice: nil)
+            return
+        }
         guard AXIsProcessTrusted() else {
             hud?.showAccessibilityHelp()
             return
         }
-        guard phase == .ready || phase == .capturing else { return }
+        guard phase == .ready || phase == .capturing, !limitReached else { return }
         phase = .autoScrolling
         removeScrollMonitor()
+        notice = nil
         render()
+        let id = session
         autoTask = Task { [weak self] in
             guard let self, await prepare() else { return }
-            var step = max(40, Int(area.height * 0.6))
-            var unchanged = 0
-            for _ in 0..<500 {
-                guard !Task.isCancelled, phase == .autoScrolling, !limitReached else { break }
-                postScroll(points: step)
-                pendingScroll += Double(step)
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled, let update = await grab() else { break }
-                switch update.outcome {
-                case .duplicate:
-                    unchanged += 1
-                case .noMatch, .ambiguous:
-                    unchanged = 0
-                    step = max(40, step / 2)
-                default:
-                    unchanged = 0
+            var planner = AutoScrollPlanner(viewport: area.width, area.height, axis: latest?.axis)
+            var step = planner.start()
+            while case .scroll(let axis, let points, let settle) = step {
+                await glide(axis: axis, points: points)
+                if axis == .horizontal { pending.right = max(0, pending.right + points) } else { pending.down = max(0, pending.down + points) }
+                try? await Task.sleep(for: .seconds(settle))
+                guard !Task.isCancelled, session == id, phase == .autoScrolling else { return }
+                guard let update = await grab() else {
+                    step = .stop(.lostTrack)
+                    break
                 }
-                if unchanged >= 2 { break }
+                guard !Task.isCancelled, phase == .autoScrolling else { return }
+                step = planner.next(after: update.outcome, length: update.length, limit: limit, stitcherAxis: update.axis)
             }
-            if !Task.isCancelled, phase == .autoScrolling {
+            guard !Task.isCancelled, session == id, phase == .autoScrolling, case .stop(let reason) = step else { return }
+            switch reason {
+            case .reachedEnd:
                 finish()
+            case .limit:
+                endAutoScroll(notice: nil)
+            case .noProgress:
+                endAutoScroll(notice: .init(text: "Auto-scroll couldn't move this content. Scroll it by hand instead.", tone: .warning))
+            case .lostTrack:
+                endAutoScroll(notice: .init(text: "Auto-scroll lost its place and stopped. Scroll back a little, then carry on by hand.", tone: .warning))
             }
         }
     }
 
-    private func postScroll(points: Int) {
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-points), wheel2: 0, wheel3: 0) else { return }
+    /// Back to scrolling by hand, keeping every frame stitched so far.
+    private func endAutoScroll(notice: ScrollCaptureHUD.Message?) {
+        guard phase == .autoScrolling else { return }
+        autoTask?.cancel()
+        autoTask = nil
+        phase = .capturing
+        self.notice = notice
+        if latest != nil { installScrollMonitor() }
+        render()
+    }
+
+    /// Scrolls the content by `points` in small eased steps, so it glides like a trackpad scroll
+    /// instead of jumping, and the person can follow what's being captured.
+    private func glide(axis: ScrollStitcher.Axis, points: Double) async {
+        let duration = min(0.36, max(0.18, abs(points) / 2400))
+        let ticks = max(1, Int((duration * 60).rounded()))
+        var sent = 0.0
+        for tick in 1...ticks {
+            guard !Task.isCancelled, phase == .autoScrolling else { return }
+            let t = Double(tick) / Double(ticks)
+            let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+            let delta = (points * eased - sent).rounded()
+            if delta != 0 {
+                postScroll(axis: axis, points: Int(delta))
+                sent += delta
+            }
+            if tick < ticks { try? await Task.sleep(for: .milliseconds(16)) }
+        }
+    }
+
+    private func postScroll(axis: ScrollStitcher.Axis, points: Int) {
+        let vertical = axis == .vertical ? Int32(-points) : 0
+        let horizontal = axis == .horizontal ? Int32(-points) : 0
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: vertical, wheel2: horizontal, wheel3: 0) else { return }
         event.location = CGPoint(x: area.midX, y: area.midY)
         event.post(tap: .cghidEventTap)
     }
@@ -319,62 +382,76 @@ final class ScrollCaptureController {
         outline = nil
         grabber = nil
         latest = nil
+        freshPreview = nil
         notice = nil
         wantsGrab = false
-        pendingScroll = 0
+        pending = (0, 0)
+        limit = Self.maxLength
         isDebugPresentation = false
         phase = .idle
     }
 
     private func render() {
         guard let hud else { return }
-        let hudPhase: ScrollCaptureHUD.Phase
-        let status: String
+        var state = ScrollCaptureHUD.State()
+        state.frames = latest?.frames ?? 0
+        state.length = latest?.length ?? 0
+        state.limit = limit
+        state.axis = latest?.axis
+        state.autoScrollAvailable = AXIsProcessTrusted()
+        state.areaSize = area.size
+        let nearlyFull = Double(state.length) >= Double(limit) * Self.warningFraction
         switch phase {
         case .idle, .selecting, .ready:
-            hudPhase = .ready
-            status = "Click Start, then scroll down through the content at a steady pace."
+            state.phase = .ready
+            state.message = .init(text: "Click Start, then scroll steadily down or sideways.")
         case .capturing:
-            hudPhase = .capturing
+            state.phase = .capturing
             if limitReached {
-                status = "That's as tall as a capture can get. Click Done to finish."
-            } else if latest == nil {
-                status = "Getting ready…"
-            } else {
-                status = notice ?? "Scroll down slowly. Click Done when you reach the end."
+                state.message = .init(text: "Reached the \(limitText) limit, so capturing stopped. Click Done to save.", tone: .warning)
+            } else if let notice {
+                state.message = notice
+            } else if nearlyFull {
+                state.message = .init(text: "Nearly at the \(limitText) limit. Click Done soon.", tone: .warning)
+            } else if latest != nil {
+                state.message = .init(text: "Scroll at a steady pace. Click Done at the end.")
             }
         case .autoScrolling:
-            hudPhase = .autoScrolling
-            status = "Scrolling for you. Click Done to stop early."
+            state.phase = .autoScrolling
+            state.message = nearlyFull
+                ? .init(text: "Nearly at the \(limitText) limit.", tone: .warning)
+                : .init(text: "Scrolling for you. Click Done to stop and save.")
         case .finishing:
-            hudPhase = .finishing
-            status = "Stitching…"
+            state.phase = .finishing
         }
-        hud.update(
-            phase: hudPhase, status: status, frames: latest?.frames ?? 0, height: latest?.height ?? 0,
-            preview: latest?.preview, autoScrollAvailable: AXIsProcessTrusted()
-        )
+        hud.apply(state, preview: freshPreview)
+        freshPreview = nil
+        outline?.apply(phase == .ready ? .ready : state.message?.tone == .warning ? .warning : .capturing)
     }
 
     #if DEBUG
     var debugHasGrabber: Bool { grabber != nil }
     var debugFrameCount: Int { latest?.frames ?? 0 }
+    var debugLength: Int { latest?.length ?? 0 }
+    var debugAxis: ScrollStitcher.Axis? { latest?.axis }
+    var debugIsListening: Bool { scrollMonitor != nil }
     func debugBegin() { beginCapturing() }
     func debugCancel() { cancel() }
     func debugFinish() { finish() }
 
     /// Shows the outline and controls for a given rect without the selection overlay, feeding
     /// frames from files instead of the screen. Windows sit at normal level, behind other apps.
-    func debugPresent(area: CGRect, state: String, frames: [CGImage], appearance: NSAppearance?) {
+    func debugPresent(area: CGRect, state: String, frames: [CGImage], appearance: NSAppearance?, limit: Int? = nil) {
         if phase != .idle { teardown() }
         isDebugPresentation = true
         let screen = Displays.screen(mostlyContaining: Displays.appKitRect(fromGlobal: area)) ?? Displays.screenUnderMouse()
         present(area: area, screen: screen, appearance: appearance)
+        if let limit { self.limit = limit }
         Task {
             if !frames.isEmpty {
                 phase = .capturing
                 for frame in frames {
-                    let update = await worker.add(frame, previewWidth: hud?.previewPixelWidth ?? 448)
+                    let update = await worker.add(frame, previewBreadth: hud?.previewPixelBreadth ?? 608)
                     apply(update)
                 }
             }
@@ -385,11 +462,12 @@ final class ScrollCaptureController {
                 phase = .autoScrolling
             case "finishing":
                 phase = .finishing
-            case "help":
-                hud?.showAccessibilityHelp()
             case "nomatch":
                 phase = .capturing
-                notice = "Lost track of the content. Scroll back up a little, then go on more slowly."
+                notice = .init(text: "Lost track of the content. Scroll back a little, then go on more slowly.", tone: .warning)
+            case "noprogress":
+                phase = .capturing
+                notice = .init(text: "Auto-scroll couldn't move this content. Scroll it by hand instead.", tone: .warning)
             default:
                 break
             }

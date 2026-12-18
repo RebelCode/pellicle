@@ -217,7 +217,8 @@ enum URLRouter {
         case "debug/scroll-hud":
             ScrollCaptureDebug.showHUD(
                 x: value("x"), y: value("y"), w: value("w"), h: value("h"),
-                state: value("state") ?? "capturing", directory: fileURL("dir"), appearance: value("appearance")
+                state: value("state") ?? "capturing", directory: fileURL("dir"), appearance: value("appearance"),
+                limit: value("limit")
             )
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")

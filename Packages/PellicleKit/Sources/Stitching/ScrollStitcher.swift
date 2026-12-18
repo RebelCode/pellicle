@@ -1,9 +1,15 @@
 import CoreGraphics
 
-/// Builds one tall image from frames of a vertically scrolled area, one frame at a time.
-/// Each accepted frame keeps only the rows it adds plus its bottom band, so memory grows with
-/// the stitched height rather than with the number of frames.
+/// Builds one long image from frames of a scrolled area, one frame at a time. The content may
+/// scroll down or to the right; the direction is found from the first frames that move.
+/// Each accepted frame keeps only the pixels it adds plus its trailing band, so memory grows with
+/// the stitched length rather than with the number of frames.
 public struct ScrollStitcher: Sendable {
+    public enum Axis: Sendable, Equatable {
+        case vertical
+        case horizontal
+    }
+
     public enum Outcome: Sendable, Equatable {
         case started
         case appended(offset: Int)
@@ -29,6 +35,8 @@ public struct ScrollStitcher: Sendable {
         public init() {}
     }
 
+    /// Horizontal frames are stored transposed, so the leading edge is on top and the content
+    /// that scrolls in arrives at the bottom, exactly like a vertical capture.
     private struct Piece: Sendable {
         let image: CGImage
         let firstRow: Int
@@ -36,107 +44,170 @@ public struct ScrollStitcher: Sendable {
     }
 
     public let options: Options
+    /// Size of each frame as captured.
     public private(set) var frameWidth = 0
     public private(set) var frameHeight = 0
+    /// Unknown until a frame has moved; frames of another direction are then left out.
+    public private(set) var axis: Axis?
     private var pieces: [Piece] = []
+    private var first: CGImage?
     private var bottomBand: Int?
     private var topBand: Int?
-    private var lastSignature: FrameSignature?
+    private var signatures: [Axis: FrameSignature] = [:]
 
     public init(options: Options = Options()) {
         self.options = options
     }
 
-    public var frameCount: Int { pieces.count }
+    public var frameCount: Int { first == nil ? 0 : max(1, pieces.count) }
 
     public var offsets: [Int] { pieces.map(\.offset) }
 
-    /// Height in pixels of the image `compose()` would return.
-    public var height: Int {
-        pieces.isEmpty ? 0 : frameHeight + pieces.reduce(0) { $0 + $1.offset }
+    /// Pixels along the scrolling direction (down when it isn't known yet).
+    public var length: Int {
+        guard first != nil else { return 0 }
+        return frameLength + pieces.reduce(0) { $0 + $1.offset }
     }
 
-    /// `scrollHint` is the scroll distance in pixels since the last accepted frame, used when the
-    /// images alone can't tell where the new frame belongs.
-    public mutating func add(_ image: CGImage, scrollHint: Int? = nil) -> Outcome {
-        guard let signature = FrameSignature(
-            image: image, columns: options.signatureColumns, ignoredTrailingFraction: options.ignoredTrailingFraction
-        ) else { return .unreadable }
+    /// Size in pixels of the image `compose()` would return.
+    public var width: Int { axis == .horizontal ? length : (first == nil ? 0 : frameWidth) }
+    public var height: Int { axis == .horizontal ? frameHeight : length }
 
-        guard let lastSignature else {
+    private var frameLength: Int { axis == .horizontal ? frameWidth : frameHeight }
+    private var frameBreadth: Int { axis == .horizontal ? frameHeight : frameWidth }
+
+    /// `scrollHint` is the scroll distance in pixels along `hintAxis` since the last accepted frame,
+    /// used when the images alone can't tell where the new frame belongs. Before the direction is
+    /// known, the hinted one is tried first.
+    public mutating func add(_ image: CGImage, scrollHint: Int? = nil, hintAxis: Axis = .vertical) -> Outcome {
+        guard let first else {
+            guard let vertical = signature(of: image), let transposed = Self.transpose(image), let horizontal = signature(of: transposed) else {
+                return .unreadable
+            }
             frameWidth = image.width
             frameHeight = image.height
-            pieces = [Piece(image: image, firstRow: 0, offset: 0)]
-            self.lastSignature = signature
+            self.first = image
+            signatures = [.vertical: vertical, .horizontal: horizontal]
             return .started
         }
         guard image.width == frameWidth, image.height == frameHeight else { return .sizeMismatch }
 
-        let known = topBand.flatMap { top in bottomBand.map { (top: top, bottom: $0) } }
-        let match = FrameMatcher.match(lastSignature, signature, knownBands: known, scrollHint: scrollHint, options: options.matcher)
-        switch match.result {
-        case .offset(let offset):
-            let firstRow = frameHeight - match.bottomBand - offset
-            guard let rows = Self.copyRows(of: image, from: firstRow, to: frameHeight) else { return .unreadable }
+        let candidates: [Axis] = axis.map { [$0] } ?? (hintAxis == .horizontal ? [.horizontal, .vertical] : [.vertical, .horizontal])
+        var results: [FrameMatcher.Result] = []
+        for candidate in candidates {
+            guard let oriented = candidate == .vertical ? image : Self.transpose(image),
+                  let signature = signature(of: oriented), let previous = signatures[candidate] else { return .unreadable }
+            let known = axis == nil ? nil : topBand.flatMap { top in bottomBand.map { (top: top, bottom: $0) } }
+            let match = FrameMatcher.match(
+                previous, signature, knownBands: known, scrollHint: candidate == hintAxis ? scrollHint : nil, options: options.matcher
+            )
+            guard case .offset(let offset) = match.result else {
+                results.append(match.result)
+                continue
+            }
+            if axis == nil {
+                guard lock(candidate, first: first) else { return .unreadable }
+            }
+            let length = oriented.height
+            let firstRow = length - match.bottomBand - offset
+            guard let rows = Self.copyRows(of: oriented, from: firstRow, to: length) else { return .unreadable }
             pieces.append(Piece(image: rows, firstRow: firstRow, offset: offset))
             bottomBand = min(bottomBand ?? match.bottomBand, match.bottomBand)
             topBand = min(topBand ?? match.topBand, match.topBand)
-            self.lastSignature = signature
+            signatures = [candidate: signature]
             return .appended(offset: offset)
-        case .duplicate:
-            return .duplicate
-        case .noMatch:
-            return .noMatch
-        case .ambiguous:
-            return .ambiguous
+        }
+        if results.contains(.duplicate) { return .duplicate }
+        switch results.first {
+        case .ambiguous: return .ambiguous
+        default: return .noMatch
         }
     }
 
-    /// The first frame's top band once, the moving content stacked, the last frame's bottom band once.
+    private mutating func lock(_ axis: Axis, first: CGImage) -> Bool {
+        guard let oriented = axis == .vertical ? first : Self.transpose(first) else { return false }
+        self.axis = axis
+        pieces = [Piece(image: oriented, firstRow: 0, offset: 0)]
+        return true
+    }
+
+    private func signature(of image: CGImage) -> FrameSignature? {
+        FrameSignature(image: image, columns: options.signatureColumns, ignoredTrailingFraction: options.ignoredTrailingFraction)
+    }
+
+    /// The first frame's leading band once, the moving content in order, the last frame's trailing band once.
     /// A scale below 1 gives a cheap preview.
     public func compose(scale: CGFloat = 1, maxPixels: Int = 1 << 28) -> CGImage? {
-        guard let first = pieces.first else { return nil }
+        guard let firstImage = first else { return nil }
+        guard let firstPiece = pieces.first else {
+            return scale == 1 ? firstImage : Self.scaled(firstImage, by: scale)
+        }
         let band = bottomBand ?? 0
-        let total = height
-        let outputWidth = max(1, Int((CGFloat(frameWidth) * scale).rounded()))
-        let outputHeight = max(1, Int((CGFloat(total) * scale).rounded()))
-        guard outputWidth * outputHeight <= maxPixels,
-              let context = Self.context(width: outputWidth, height: outputHeight, like: first.image) else { return nil }
+        let total = length
+        let frameLength = frameLength
+        let breadth = frameBreadth
+        let outputBreadth = max(1, Int((CGFloat(breadth) * scale).rounded()))
+        let outputLength = max(1, Int((CGFloat(total) * scale).rounded()))
+        guard outputBreadth * outputLength <= maxPixels,
+              let context = Self.context(width: outputBreadth, height: outputLength, like: firstPiece.image) else { return nil }
         context.interpolationQuality = scale == 1 ? .none : .medium
 
         func draw(_ piece: Piece, rows: Range<Int>, at top: Int) {
             guard !rows.isEmpty,
-                  let slice = piece.image.cropping(to: CGRect(x: 0, y: rows.lowerBound - piece.firstRow, width: frameWidth, height: rows.count))
+                  let slice = piece.image.cropping(to: CGRect(x: 0, y: rows.lowerBound - piece.firstRow, width: breadth, height: rows.count))
             else { return }
             // Whole output pixels on both edges, so scaled slices meet without a seam.
             let upper = (CGFloat(total - top) * scale).rounded()
             let lower = (CGFloat(total - top - rows.count) * scale).rounded()
-            let destination = CGRect(x: 0, y: lower, width: CGFloat(outputWidth), height: upper - lower)
+            let destination = CGRect(x: 0, y: lower, width: CGFloat(outputBreadth), height: upper - lower)
             context.draw(slice, in: destination)
         }
 
-        draw(first, rows: 0..<(frameHeight - band), at: 0)
-        var top = frameHeight - band
+        draw(firstPiece, rows: 0..<(frameLength - band), at: 0)
+        var top = frameLength - band
         for piece in pieces.dropFirst() {
-            draw(piece, rows: (frameHeight - band - piece.offset)..<(frameHeight - band), at: top)
+            draw(piece, rows: (frameLength - band - piece.offset)..<(frameLength - band), at: top)
             top += piece.offset
         }
         if let last = pieces.last {
-            draw(last, rows: (frameHeight - band)..<frameHeight, at: top)
+            draw(last, rows: (frameLength - band)..<frameLength, at: top)
         }
-        return context.makeImage()
+        guard let image = context.makeImage() else { return nil }
+        return axis == .horizontal ? Self.transpose(image) : image
     }
 
     public struct Result: Sendable {
         public let image: CGImage
         public let outcomes: [Outcome]
+        public let axis: Axis?
     }
 
-    public static func stitch(_ frames: [CGImage], scrollHints: [Int?] = [], options: Options = Options()) -> Result? {
+    public static func stitch(_ frames: [CGImage], scrollHints: [Int?] = [], hintAxis: Axis = .vertical, options: Options = Options()) -> Result? {
         var stitcher = ScrollStitcher(options: options)
-        let outcomes = frames.enumerated().map { stitcher.add($1, scrollHint: scrollHints.indices.contains($0) ? scrollHints[$0] : nil) }
+        let outcomes = frames.enumerated().map {
+            stitcher.add($1, scrollHint: scrollHints.indices.contains($0) ? scrollHints[$0] : nil, hintAxis: hintAxis)
+        }
         guard let image = stitcher.compose() else { return nil }
-        return Result(image: image, outcomes: outcomes)
+        return Result(image: image, outcomes: outcomes, axis: stitcher.axis)
+    }
+
+    /// Swaps rows and columns: pixel (x, y) moves to (y, x), so a right edge becomes a bottom edge.
+    static func transpose(_ image: CGImage) -> CGImage? {
+        let width = image.width, height = image.height
+        guard let context = context(width: height, height: width, like: image) else { return nil }
+        context.interpolationQuality = .none
+        context.concatenate(CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: CGFloat(height), ty: CGFloat(width)))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    private static func scaled(_ image: CGImage, by scale: CGFloat) -> CGImage? {
+        let width = max(1, Int((CGFloat(image.width) * scale).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        guard let context = context(width: width, height: height, like: image) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     private static func copyRows(of image: CGImage, from: Int, to: Int) -> CGImage? {
