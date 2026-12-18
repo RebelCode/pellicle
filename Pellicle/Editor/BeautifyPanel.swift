@@ -127,6 +127,7 @@ struct BeautifyPanel: View {
 
     private func removePicture(_ url: URL) {
         if style.background == .image(url) { setBackground(BeautifyStyle.gradients[0]) }
+        if backgroundBeforeBalance == .image(url) { backgroundBeforeBalance = nil }
         BeautifyImages.remove(url)
         pictures = BeautifyImages.recent()
     }
@@ -271,7 +272,7 @@ private struct BeautifyPresetList: View {
                     }
                 }
             }
-            if let undo = model.presetUndo {
+            if let undo = model.presetUndo, undo.after == library {
                 HStack(spacing: 6) {
                     Text("Deleted “\(undo.name)”")
                         .font(.system(size: 11))
@@ -280,7 +281,7 @@ private struct BeautifyPresetList: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
                     Button("Undo") {
-                        settings.beautifyPresets = undo.library
+                        settings.beautifyPresets = undo.before
                         model.presetUndo = nil
                     }
                     .buttonStyle(.link)
@@ -398,8 +399,9 @@ private struct PresetRow: View {
         Divider()
         Button("Delete", role: .destructive) {
             if model.renamingPresetID == preset.id { model.renamingPresetID = nil }
-            model.presetUndo = EditorModel.PresetUndo(name: preset.name, library: settings.beautifyPresets)
+            let before = settings.beautifyPresets
             settings.beautifyPresets.delete(preset.id)
+            model.presetUndo = EditorModel.PresetUndo(name: preset.name, before: before, after: settings.beautifyPresets)
         }
     }
 

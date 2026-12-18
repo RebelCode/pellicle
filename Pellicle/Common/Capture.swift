@@ -23,6 +23,7 @@ struct Capture: Identifiable {
     struct Unstyled {
         let image: CGImage
         let style: BeautifyStyle
+        let sourceRect: CGRect?
     }
 
     init(kind: Kind, fileURL: URL? = nil, sourceRect: CGRect? = nil, createdAt: Date = Date()) {
@@ -40,14 +41,16 @@ struct Capture: Identifiable {
 
     /// Renders the style into the image, keeping the original so the editor can still change or remove it.
     mutating func applyStyle(_ style: BeautifyStyle) {
-        guard case .image(let image, let scale) = kind else { return }
+        guard case .image(let current, let scale) = kind else { return }
+        let image = unstyled?.image ?? current
+        let source = unstyled.map { $0.sourceRect } ?? sourceRect
         var document = AnnotationDocument(image: image, scale: scale)
         document.style = style
         document.style.enabled = true
         guard let styled = AnnotationRenderer.render(document, baseImage: image) else { return }
-        unstyled = Unstyled(image: image, style: document.style)
+        unstyled = Unstyled(image: image, style: document.style, sourceRect: source)
         kind = .image(styled, scale: scale)
-        if let source = sourceRect {
+        if let source {
             // A pin of the framed capture still lines the capture up with where it was taken.
             let layout = AnnotationRenderer.layout(for: document)
             sourceRect = CGRect(origin: CGPoint(x: source.minX - layout.imageRect.minX, y: source.minY - layout.imageRect.minY), size: layout.canvasSize)

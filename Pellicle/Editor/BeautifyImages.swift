@@ -17,7 +17,8 @@ enum BeautifyImages {
         return Array(files.sorted { created($0) > created($1) }.prefix(limit))
     }
 
-    static func importImage(from url: URL) -> URL? {
+    static func importImage(from picked: URL) -> URL? {
+        let url = picked.resolvingSymlinksInPath()
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0 else { return nil }
         let destination = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(url.pathExtension.lowercased())
         do {

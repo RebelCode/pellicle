@@ -145,9 +145,11 @@ struct CapturePane: View {
             } header: {
                 Text("Beautify")
             } footer: {
-                Text(settings.beautifyAutoApplyOutside
+                Text(settings.beautifyAutoApply == .never || settings.beautifyPresets.defaultPreset == nil
+                    ? "Save presets in the editor's Beautify panel, then choose which captures start with your default."
+                    : settings.beautifyAutoApplyOutside
                     ? "Copies, saves and the thumbnail get the background straight away. The editor still opens with it as a style you can change or remove."
-                    : "The editor opens with the preset applied, ready to change or remove. Save presets in the editor's Beautify panel.")
+                    : "The editor opens with the preset applied, ready to change or remove.")
             }
             Section {
                 LabeledContent("Save folder") {

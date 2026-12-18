@@ -160,7 +160,8 @@ final class EditorModel {
     struct PresetUndo {
         let id = UUID()
         let name: String
-        let library: BeautifyPresetLibrary
+        let before: BeautifyPresetLibrary
+        let after: BeautifyPresetLibrary
     }
     #if DEBUG
     /// Opens the beautify panel scrolled to its end, for screenshots.

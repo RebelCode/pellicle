@@ -22,6 +22,14 @@ public struct BeautifyPresetLibrary: Codable, Sendable, Equatable {
         self.defaultID = defaultID.flatMap { id in presets.contains { $0.id == id } ? id : nil }
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            presets: try container.decode([BeautifyPreset].self, forKey: .presets),
+            defaultID: try container.decodeIfPresent(UUID.self, forKey: .defaultID)
+        )
+    }
+
     public var defaultPreset: BeautifyPreset? {
         presets.first { $0.id == defaultID }
     }

@@ -102,6 +102,14 @@ struct BeautifyTests {
         #expect(try Canvas.pixel(render(document, base), 100, 146)[0] > 250)
     }
 
+    @Test func decodedLibraryDropsADefaultThatNoLongerExists() throws {
+        let json = #"{"presets":[],"defaultID":"\#(UUID().uuidString)"}"#
+        var library = try JSONDecoder().decode(BeautifyPresetLibrary.self, from: Data(json.utf8))
+        #expect(library.defaultID == nil)
+        let saved = library.save(BeautifyStyle(padding: 30))
+        #expect(library.defaultID == saved.id)
+    }
+
     @Test func balancedBackgroundTakesTheEdgeColour() throws {
         let base = try image(width: 80, height: 60) { _, _ in [30, 160, 90, 255] }
         var document = AnnotationDocument(image: base, scale: 1)

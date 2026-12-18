@@ -375,7 +375,7 @@ enum URLRouter {
         }
         if let raw = value("bg") {
             let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
-            let background: BeautifyStyle.Background? = switch parts[0] {
+            let background: BeautifyStyle.Background? = switch parts.first ?? "" {
             case "none": BeautifyStyle.Background.none
             case "balanced": .balanced
             case "wallpaper" where parts.count == 2: .wallpaper(parts[1])
@@ -399,8 +399,9 @@ enum URLRouter {
         if let alignment = value("align").flatMap(BeautifyStyle.Alignment.init) { model.updateStyle { $0.alignment = alignment } }
         if value("rename") == "1" { model.renamingPresetID = settings.beautifyPresets.presets.first?.id }
         if let name = value("delete"), let preset = settings.beautifyPresets.presets.first(where: { $0.name == name }) {
-            model.presetUndo = EditorModel.PresetUndo(name: preset.name, library: settings.beautifyPresets)
+            let before = settings.beautifyPresets
             settings.beautifyPresets.delete(preset.id)
+            model.presetUndo = EditorModel.PresetUndo(name: preset.name, before: before, after: settings.beautifyPresets)
         }
         if value("scroll") == "end" { model.debugScrollsBeautifyToEnd = true }
     }

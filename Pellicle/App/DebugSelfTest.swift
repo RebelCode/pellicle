@@ -992,6 +992,10 @@ enum DebugSelfTest {
         let padding = Int(preset.style.padding * 2) * 2
         check("windows only: window capture framed", freshWindow.unstyled != nil && size(freshWindow) == "\(400 + padding)x\(300 + padding)", size(freshWindow))
 
+        var twice = freshWindow
+        twice.applyStyle(preset.style)
+        check("applying again doesn't frame twice", size(twice) == size(freshWindow) && twice.unstyled?.image.width == 400 && twice.sourceRect == freshWindow.sourceRect, size(twice))
+
         if let model = EditorModel(capture: freshWindow) {
             let pixels = "\(Int(model.pixelSize.width))x\(Int(model.pixelSize.height))"
             check("styled capture reopens on the original", model.baseImage.width == 400 && model.document.style == preset.style, "base \(model.baseImage.width), style matches \(model.document.style == preset.style)")
