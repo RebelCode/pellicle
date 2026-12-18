@@ -123,6 +123,9 @@ enum URLRouter {
             DebugRecording.showCountdown(rect: CGRect(x: x, y: y, width: w, height: h), number: value("n").flatMap(Int.init) ?? 3)
         case "debug/synthetic-video":
             syntheticVideo(seconds: value("seconds").flatMap(Double.init) ?? 2, gif: value("gif") == "1", hover: value("hover") == "1", progress: value("progress").flatMap(Double.init), out: fileURL("out"))
+        case "debug/video-editor":
+            let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
+            VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
         case "debug/selftest":
             let options = ["gif", "seconds", "cancelAt", "quit"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))

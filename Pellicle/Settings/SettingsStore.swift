@@ -69,6 +69,13 @@ final class SettingsStore {
     var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
     var gifMaxWidth: Int { didSet { defaults.set(gifMaxWidth, forKey: "gifMaxWidth") } }
 
+    // Video editor export
+    var videoExportFormat: String { didSet { defaults.set(videoExportFormat, forKey: "videoExportFormat") } }
+    var videoExportCodec: RecordingCodec { didSet { defaults.set(videoExportCodec.rawValue, forKey: "videoExportCodec") } }
+    var videoExportQuality: String { didSet { defaults.set(videoExportQuality, forKey: "videoExportQuality") } }
+    /// Shorter side in pixels of an exported video; 0 keeps the recording's size.
+    var videoExportShortSide: Int { didSet { defaults.set(videoExportShortSide, forKey: "videoExportShortSide") } }
+
     // History
     /// Number of captures kept; 0 turns history off.
     var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
@@ -102,6 +109,10 @@ final class SettingsStore {
         recordingMicrophone = bool("recordingMicrophone", false)
         gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
         gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
+        videoExportFormat = defaults.string(forKey: "videoExportFormat") ?? "mp4"
+        videoExportCodec = defaults.string(forKey: "videoExportCodec").flatMap(RecordingCodec.init) ?? .h264
+        videoExportQuality = defaults.string(forKey: "videoExportQuality") ?? "high"
+        videoExportShortSide = defaults.object(forKey: "videoExportShortSide") as? Int ?? 0
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
             lastArea = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])

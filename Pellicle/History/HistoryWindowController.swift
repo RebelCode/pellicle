@@ -190,7 +190,7 @@ private struct HistoryCell: View {
             guard let capture = store.capture(for: record) else { return }
             AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
         case .video:
-            NSWorkspace.shared.open(store.fileURL(for: record))
+            AppCoordinator.shared.perform(.editVideo(store.fileURL(for: record), createdAt: record.createdAt), userInitiated: true)
         }
     }
 

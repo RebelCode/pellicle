@@ -235,6 +235,9 @@ private final class QuickAccessView: NSView, NSDraggingSource {
                   x: bounds.maxX - inset - iconSize, y: bounds.maxY - inset - iconSize)
             place(OverlayButton(symbol: "pencil", size: iconSize, help: "Annotate") { [weak self] in self?.annotate() },
                   x: bounds.maxX - inset - iconSize, y: inset)
+        } else {
+            place(OverlayButton(symbol: "scissors", size: iconSize, help: "Trim and export") { [weak self] in self?.editVideo() },
+                  x: bounds.maxX - inset - iconSize, y: inset)
         }
 
         var pills = [
@@ -278,7 +281,7 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = convert(event.locationInWindow, from: nil)
-        if event.clickCount == 2 && !capture.isVideo { annotate() }
+        if event.clickCount == 2 { capture.isVideo ? editVideo() : annotate() }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -412,6 +415,12 @@ private final class QuickAccessView: NSView, NSDraggingSource {
 
     private func annotate() {
         AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
+        panel?.dismiss(animated: true)
+    }
+
+    private func editVideo() {
+        guard case .video(let video, _) = capture.kind else { return }
+        AppCoordinator.shared.perform(.editVideo(video, createdAt: capture.createdAt), userInitiated: true)
         panel?.dismiss(animated: true)
     }
 

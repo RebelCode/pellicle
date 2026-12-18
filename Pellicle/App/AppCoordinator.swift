@@ -53,6 +53,9 @@ final class AppCoordinator {
             EditorWindowController.open(capture: capture, focus: userInitiated)
         case .pin(let capture):
             PinController.shared.pin(capture: capture)
+        case .editVideo(let url, let createdAt):
+            activate(if: userInitiated)
+            Task { await VideoEditorWindowController.open(url: url, createdAt: createdAt, focus: userInitiated) }
         }
     }
 
@@ -181,14 +184,18 @@ final class AppCoordinator {
             guard userInitiated else { return }
             NSApp.activate()
             let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.image]
+            panel.allowedContentTypes = [.image, .movie]
             panel.allowsMultipleSelection = false
             guard panel.runModal() == .OK, let picked = panel.url else { return }
             openFile(picked, userInitiated: true)
             return
         }
-        guard (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true,
-              let capture = Capture(contentsOf: url) else {
+        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+        if type?.conforms(to: .movie) == true {
+            perform(.editVideo(url, createdAt: Date()), userInitiated: userInitiated)
+            return
+        }
+        guard type?.conforms(to: .image) == true, let capture = Capture(contentsOf: url) else {
             HUD.show("Couldn't open that image", symbol: "exclamationmark.triangle")
             return
         }
