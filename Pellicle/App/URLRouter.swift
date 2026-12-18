@@ -1,6 +1,7 @@
 import AppKit
 #if DEBUG
 import Annotation
+import Recording
 #endif
 import Imaging
 import Naming
@@ -94,6 +95,8 @@ enum URLRouter {
         case "debug/render-editor":
             renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
+            if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
+            if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
         case "debug/menu":
             let seed = fileURL("seed")
@@ -169,6 +172,10 @@ enum URLRouter {
                 seconds: value("seconds").flatMap(Int.init) ?? 75, rect: rect(value), paused: value("paused") == "1",
                 armed: value("armed"), microphone: value("mic"), systemAudio: value("audio") == "1"
             )
+            if let rect = rect(value) {
+                if value("camera") == "test" { DebugRecording.showBubble(rect: rect, hover: false, frame: false) }
+                if let keys = value("keys") { DebugRecording.showKeystrokes(rect: rect, spec: keys, mode: .allKeys) }
+            }
         case "debug/countdown":
             guard let rect = rect(value) else { return }
             applyAppearance(value("appearance"))
@@ -195,7 +202,27 @@ enum URLRouter {
             if let clicks = value("clicks") { settings.recordingHighlightClicks = clicks == "1" }
             if let cursor = value("cursor") { settings.recordingShowCursor = cursor == "1" }
             if let countdown = value("countdown").flatMap(Int.init) { settings.recordingCountdown = countdown }
-            DebugRecording.showSetup(rect: rect, gif: value("gif") == "1")
+            if let keys = value("keys") { settings.recordingKeystrokes = keys == "1" }
+            let camera = value("camera") == "test"
+            if camera { settings.recordingCamera = true }
+            let notice: RecordingSetupPanel.Notice? = switch value("notice") {
+            case "keys": .keystrokes
+            case "camera": .camera
+            default: nil
+            }
+            DebugRecording.showSetup(rect: rect, gif: value("gif") == "1", camera: camera, notice: notice)
+        case "debug/camera-bubble":
+            guard let rect = rect(value) else { return }
+            applyAppearance(value("appearance"))
+            let settings = SettingsStore.shared
+            if let shape = value("shape").flatMap(CameraShape.init) { settings.recordingCameraShape = shape }
+            if let size = value("size").flatMap(CameraSize.init) { settings.recordingCameraSize = size }
+            if let mirror = value("mirror") { settings.recordingCameraMirror = mirror == "1" }
+            DebugRecording.showBubble(rect: rect, hover: value("hover") == "1")
+        case "debug/keystrokes":
+            guard let rect = rect(value) else { return }
+            applyAppearance(value("appearance"))
+            DebugRecording.showKeystrokes(rect: rect, spec: value("keys") ?? "cmd+shift+4", mode: value("mode").flatMap(KeystrokeFeed.Mode.init) ?? .allKeys)
         case "debug/record-frame":
             guard let rect = rect(value) else { return }
             let style: RecordingFrameWindow.Style = switch value("style") {
@@ -210,7 +237,7 @@ enum URLRouter {
             let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
             VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
         case "debug/selftest":
-            let options = ["gif", "seconds", "cancelAt", "quit", "audio"].reduce(into: [String: String]()) { $0[$1] = value($1) }
+            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))
         case "debug/stitch":
             ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))

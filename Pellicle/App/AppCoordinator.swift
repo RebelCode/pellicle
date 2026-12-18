@@ -47,6 +47,8 @@ final class AppCoordinator {
             }
         case .stopRecording:
             RecordingController.shared.stop()
+        case .togglePauseRecording:
+            RecordingController.shared.togglePause()
         case .openHistory:
             activate(if: userInitiated)
             HistoryWindowController.show()

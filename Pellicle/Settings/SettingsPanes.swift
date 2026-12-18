@@ -1,8 +1,10 @@
 import Annotation
 import AppKit
+import AVFoundation
 import Imaging
 import KeyboardShortcuts
 import Naming
+import Recording
 import SwiftUI
 import Utilities
 
@@ -276,6 +278,10 @@ struct QuickAccessPane: View {
 
 struct RecordingPane: View {
     @Bindable private var settings = SettingsStore.shared
+    @State private var microphones: [Microphones.Device] = []
+    @State private var cameras: [Cameras.Device] = []
+    @State private var cameraAccess = Cameras.access
+    @State private var keystrokeAccess = KeystrokeAccess.isGranted
 
     var body: some View {
         Form {
@@ -287,12 +293,68 @@ struct RecordingPane: View {
                 Picker("Frame rate", selection: $settings.recordingFPS) {
                     ForEach(withCurrent([30, 60], settings.recordingFPS), id: \.self) { Text("\($0) fps").tag($0) }
                 }
-                Toggle("Show cursor", isOn: $settings.recordingShowCursor)
-                Toggle("Highlight clicks", isOn: $settings.recordingHighlightClicks)
+                Picker("Countdown", selection: $settings.recordingCountdown) {
+                    Text("Off").tag(0)
+                    ForEach(withCurrent([3, 5, 10], settings.recordingCountdown).filter { $0 > 0 }, id: \.self) { Text("\($0) seconds").tag($0) }
+                }
+                Toggle(isOn: $settings.recordingHideNotifications) {
+                    Text("Leave notifications out")
+                    Text("Keeps banners out of the file. A Focus also hides them on screen.")
+                }
             }
             Section("Audio") {
+                Picker("Microphone", selection: microphone) {
+                    Text("None").tag("")
+                    Divider()
+                    Text("System Default").tag(Self.systemDefault)
+                    ForEach(microphones, id: \.id) { Text($0.name).tag($0.id) }
+                }
                 Toggle("Record system audio", isOn: $settings.recordingSystemAudio)
-                Toggle("Record microphone", isOn: $settings.recordingMicrophone)
+            }
+            Section("On screen") {
+                Toggle("Show cursor", isOn: $settings.recordingShowCursor)
+                Toggle("Highlight clicks", isOn: $settings.recordingHighlightClicks)
+                Toggle("Show keystrokes", isOn: $settings.recordingKeystrokes)
+                if settings.recordingKeystrokes {
+                    Picker("Keys shown", selection: $settings.recordingKeystrokeMode) {
+                        Text("Shortcuts only").tag(KeystrokeFeed.Mode.shortcuts)
+                        Text("All keys").tag(KeystrokeFeed.Mode.allKeys)
+                    }
+                    if !keystrokeAccess {
+                        AccessRow(title: "Input Monitoring", detail: "Lets Pellicle see which keys you press.", action: "Allow\u{2026}") {
+                            KeystrokeAccess.requestOrOpenSettings()
+                        }
+                    }
+                }
+                Picker("Camera", selection: camera) {
+                    Text("None").tag("")
+                    Divider()
+                    ForEach(cameras, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                if cameraAccess == .denied {
+                    AccessRow(title: "Camera access", detail: "Turned off for Pellicle in Privacy & Security.", action: "Open Settings\u{2026}") {
+                        NSWorkspace.shared.open(Cameras.settingsURL)
+                    }
+                }
+                if settings.recordingCamera {
+                    LabeledContent("Camera style") {
+                        HStack(spacing: 10) {
+                            Picker("Shape", selection: $settings.recordingCameraShape) {
+                                Image(systemName: "circle").accessibilityLabel("Circle").tag(CameraShape.circle)
+                                Image(systemName: "rectangle").accessibilityLabel("Rounded rectangle").tag(CameraShape.roundedRect)
+                            }
+                            Picker("Size", selection: $settings.recordingCameraSize) {
+                                Text("S").accessibilityLabel("Small").tag(CameraSize.small)
+                                Text("M").accessibilityLabel("Medium").tag(CameraSize.medium)
+                                Text("L").accessibilityLabel("Large").tag(CameraSize.large)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    Toggle("Mirror camera", isOn: $settings.recordingCameraMirror)
+                }
             }
             Section("GIF") {
                 Picker("Frame rate", selection: $settings.gifFPS) {
@@ -304,6 +366,74 @@ struct RecordingPane: View {
             }
         }
         .paneStyle()
+        .task {
+            microphones = Microphones.all
+            cameras = Cameras.all
+            while !Task.isCancelled {
+                cameraAccess = Cameras.access
+                keystrokeAccess = KeystrokeAccess.isGranted
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private static let systemDefault = "default"
+
+    /// "" is no microphone, "default" follows the system, anything else is a device ID.
+    private var microphone: Binding<String> {
+        Binding {
+            guard settings.recordingMicrophone else { return "" }
+            guard let id = settings.recordingMicrophoneID, microphones.contains(where: { $0.id == id }) else { return Self.systemDefault }
+            return id
+        } set: { choice in
+            settings.recordingMicrophone = !choice.isEmpty
+            if !choice.isEmpty { settings.recordingMicrophoneID = choice == Self.systemDefault ? nil : choice }
+        }
+    }
+
+    private var camera: Binding<String> {
+        Binding {
+            guard settings.recordingCamera, let device = Cameras.resolve(settings.recordingCameraID) else { return "" }
+            return device.id
+        } set: { choice in
+            guard !choice.isEmpty else {
+                settings.recordingCamera = false
+                return
+            }
+            settings.recordingCameraID = choice
+            switch Cameras.access {
+            case .granted:
+                settings.recordingCamera = true
+            case .undetermined:
+                Task {
+                    settings.recordingCamera = await AVCaptureDevice.requestAccess(for: .video)
+                    cameraAccess = Cameras.access
+                }
+            case .denied:
+                cameraAccess = .denied
+            }
+        }
+    }
+}
+
+private struct AccessRow: View {
+    let title: String
+    let detail: String
+    let action: String
+    let perform: () -> Void
+
+    var body: some View {
+        LabeledContent {
+            Button(action, action: perform)
+        } label: {
+            Label {
+                Text(title)
+                Text(detail)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
     }
 }
 

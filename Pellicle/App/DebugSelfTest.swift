@@ -4,6 +4,8 @@ import AppKit
 import AVFoundation
 import Imaging
 import OSLog
+import Recording
+import ScreenCaptureKit
 import Stitching
 import Utilities
 
@@ -22,6 +24,7 @@ enum DebugSelfTest {
             case "record-pause": await recordPause(systemAudio: options["audio"] == "1")
             case "record-restart": await recordRestart()
             case "record-discard": await recordDiscard()
+            case "record-extras": await recordExtras(frames: options["frames"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "qao-save": await quickAccessSave()
             case "qao-stack": await quickAccessStack()
             case "colour": await colourPanel()
@@ -153,6 +156,129 @@ enum DebugSelfTest {
             if CMSampleBufferGetNumSamples(sample) > 0 { times.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds) }
         }
         return times.sorted()
+    }
+
+    /// Records with the camera bubble on its test pattern and the keystroke overlay fed ⌘⇧4 twice, then reads frames
+    /// back from the file: the bubble's colour and the keycaps must be in the video, where the windows sat on screen.
+    private static func recordExtras(frames: URL?) async {
+        let controller = RecordingController.shared
+        let settings = SettingsStore.shared
+        info("access", "screen \(Permissions.hasScreenRecording), camera \(Cameras.access), input monitoring \(CGPreflightListenEventAccess()), accessibility \(AXIsProcessTrusted())")
+        info("cameras", Cameras.all.map(\.name).joined(separator: ", "))
+        if let notifications = await controller.debugNotificationCenter {
+            let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let layers = content?.windows.filter { $0.owningApplication?.processID == notifications.processID }.map(\.windowLayer) ?? []
+            check("notification process found", true, "pid \(notifications.processID), window layers \(Array(Set(layers)).sorted())")
+        } else {
+            check("notification process found", false, "no com.apple.notificationcenterui in shareable content")
+        }
+
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        guard !locked else {
+            check("screen unlocked", false, "the lock screen covers every window, so nothing Pellicle shows can reach a recording; run again once unlocked")
+            return
+        }
+
+        settings.recordingCountdown = 0
+        settings.recordingCamera = true
+        settings.recordingCameraShape = .circle
+        settings.recordingCameraSize = .medium
+        settings.recordingCameraMirror = true
+        settings.recordingCameraAnchor = nil
+        settings.recordingKeystrokes = true
+        settings.recordingKeystrokeMode = .allKeys
+        controller.debugCameraTestPattern = true
+        controller.debugKeystrokesWithoutAccess = true
+        controller.debugOnlyKeptWindows = QuietMode.isOn
+        defer { info("included windows", controller.debugIncludedWindows.joined(separator: "; ")) }
+        info("filter", QuietMode.isOn ? "quiet mode sends windows to the back, so only the windows kept in recordings are captured" : "whole display")
+        defer {
+            controller.debugCameraTestPattern = false
+            controller.debugKeystrokesWithoutAccess = false
+            controller.debugOnlyKeptWindows = false
+        }
+
+        let rect = cornerRect(width: 560, height: 360)
+        let area = Displays.appKitRect(fromGlobal: rect)
+        controller.debugRecord(rect: rect, seconds: 600, gif: false, out: nil)
+        guard await waitUntilRecording() else {
+            check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+            controller.stop()
+            return
+        }
+        guard let bubble = controller.debugBubble, let overlay = controller.debugKeystrokeOverlay else {
+            check("bubble and overlay shown", false, "bubble \(controller.debugBubble != nil) overlay \(controller.debugKeystrokeOverlay != nil)")
+            controller.stop()
+            return
+        }
+        let started = Date()
+        let listed = (try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true))?.windows ?? []
+        for (name, window) in [("bubble", bubble as NSWindow), ("overlay", overlay)] {
+            let match = listed.first { $0.windowID == CGWindowID(window.windowNumber) }
+            info("\(name) window", "number \(window.windowNumber) visible \(window.isVisible) level \(window.level.rawValue) alpha \(window.alphaValue) listed \(match != nil) on screen \(match?.isOnScreen ?? false) layer \(match?.windowLayer ?? -1)")
+        }
+        await pause(1.0)
+        let shortcut = Keystroke(keyCode: 21, base: "4", typed: "$", modifiers: [.command, .shift])
+        controller.debugKeystroke(shortcut)
+        await pause(0.3)
+        controller.debugKeystroke(shortcut)
+        overlay.debugHold()
+        await pause(1.2)
+        let bubbleFrame = bubble.frame
+        let pillFrame = overlay.debugPillFrame
+        let keysShownAt = 1.3
+        let elapsed = Date().timeIntervalSince(started)
+        controller.stop()
+        guard let video = await recordedVideo(within: 30), let size = await videoSize(video) else {
+            check("recording delivered", false, "no card")
+            return
+        }
+        info("video", "\(video.lastPathComponent) \(Int(size.width))x\(Int(size.height)), recorded \(String(format: "%.1f", elapsed))s")
+        check("bubble inside the area", area.contains(bubbleFrame), "bubble \(NSStringFromRect(bubbleFrame)) area \(NSStringFromRect(area))")
+
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
+        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
+        generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+        guard let before = try? await generator.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image,
+              let after = try? await generator.image(at: CMTime(seconds: min(elapsed - 0.2, keysShownAt + 0.8), preferredTimescale: 600)).image else {
+            check("frames read", false, "couldn't decode frames")
+            return
+        }
+        if let frames {
+            try? FileManager.default.createDirectory(at: frames, withIntermediateDirectories: true)
+            for (name, image) in [("before-keys", before), ("with-keys", after)] {
+                let url = frames.appendingPathComponent("record-extras-\(name).png")
+                if let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(destination, image, nil)
+                    CGImageDestinationFinalize(destination)
+                    info("frame", url.path)
+                }
+            }
+        }
+        let scale = CGFloat(after.width) / area.width
+        /// Screen rect in AppKit points to a pixel rect in the frame, top-left origin.
+        func pixels(_ rect: NSRect) -> CGRect {
+            CGRect(x: (rect.minX - area.minX) * scale, y: (area.maxY - rect.maxY) * scale, width: rect.width * scale, height: rect.height * scale)
+        }
+        func isBubbleColour(_ colour: (r: Double, g: Double, b: Double)) -> Bool {
+            colour.r > 170 && colour.g < 130 && colour.b < 150 && colour.r - colour.g > 90
+        }
+        let withKeys = Bitmap(after)
+        let centre = NSRect(x: bubbleFrame.midX - 8, y: bubbleFrame.midY - 8, width: 16, height: 16)
+        let bubbleColour = withKeys.average(in: pixels(centre))
+        check("camera bubble in the video", isBubbleColour(bubbleColour), "centre rgb \(bubbleColour)")
+        let elsewhere = withKeys.average(in: pixels(NSRect(x: area.minX + 20, y: area.maxY - 36, width: 16, height: 16)))
+        check("control: top-left of the area isn't the bubble", !isBubbleColour(elsewhere), "rgb \(elsewhere)")
+
+        let pill = pixels(pillFrame.insetBy(dx: 6, dy: 6))
+        let shownKeys = withKeys.keycapScore(in: pill)
+        let beforeKeys = Bitmap(before).keycapScore(in: pill)
+        check("keycaps in the video", shownKeys.dark && shownKeys.text > 0.02 && shownKeys.text < 0.4,
+              "pill \(NSStringFromRect(pillFrame)) mean \(Int(shownKeys.mean)) text share \(String(format: "%.3f", shownKeys.text))")
+        check("control: no keycaps before the first press", !(beforeKeys.dark && beforeKeys.text > 0.02 && beforeKeys.text < 0.4),
+              "before mean \(Int(beforeKeys.mean)) text share \(String(format: "%.3f", beforeKeys.text))")
+        check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
+        check("bubble and overlay closed", controller.debugBubble == nil && controller.debugKeystrokeOverlay == nil, "")
     }
 
     /// Records 1.5 s, pauses 2.5 s, records 1.5 s more: the file must hold about 3 s, with no sample
@@ -462,6 +588,38 @@ enum DebugSelfTest {
                 }
             }
             return Double(count) / Double(area.width * area.height)
+        }
+
+        func average(in rect: CGRect) -> (r: Double, g: Double, b: Double) {
+            let area = rect.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard area.width > 0, area.height > 0 else { return (0, 0, 0) }
+            var totals = [0, 0, 0]
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) {
+                    for channel in 0..<3 { totals[channel] += Int(bytes[(y * width + x) * 4 + channel]) }
+                }
+            }
+            let count = Double(area.width * area.height)
+            return (Double(totals[0]) / count, Double(totals[1]) / count, Double(totals[2]) / count)
+        }
+
+        /// How a keystroke pill reads: a dark background with a small share of near-white glyph pixels.
+        func keycapScore(in rect: CGRect) -> (mean: Double, dark: Bool, text: Double) {
+            let area = rect.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard area.width > 0, area.height > 0 else { return (0, false, 0) }
+            var total = 0
+            var bright = 0
+            for y in Int(area.minY)..<Int(area.maxY) {
+                for x in Int(area.minX)..<Int(area.maxX) {
+                    let i = (y * width + x) * 4
+                    let luma = (Int(bytes[i]) * 3 + Int(bytes[i + 1]) * 6 + Int(bytes[i + 2])) / 10
+                    total += luma
+                    if luma > 200 { bright += 1 }
+                }
+            }
+            let count = Double(area.width * area.height)
+            let mean = Double(total) / count
+            return (mean, mean < 120, Double(bright) / count)
         }
 
         func mean(in rect: CGRect) -> Double {

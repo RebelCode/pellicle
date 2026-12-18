@@ -96,6 +96,8 @@
 	<string>Copyright © 2026 RebelCode LTD. MIT License.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Pellicle shows your camera in screen recordings only when you turn it on.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pellicle records your microphone only when you turn it on for a screen recording.</string>
 </dict>
