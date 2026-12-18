@@ -1128,7 +1128,7 @@ private final class ModeButton: NSView {
     }
 
     private var glyphColor: NSColor {
-        if !isEnabled { return .tertiaryLabelColor }
+        if !isEnabled { return .labelColor.withAlphaComponent(0.32) }
         if isActive { return .controlAccentColor }
         return isSelected || hovered ? .labelColor : .labelColor.withAlphaComponent(0.7)
     }
