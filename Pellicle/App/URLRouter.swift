@@ -1,7 +1,6 @@
 import AppKit
 #if DEBUG
 import Annotation
-import Utilities
 #endif
 import Imaging
 import Utilities
