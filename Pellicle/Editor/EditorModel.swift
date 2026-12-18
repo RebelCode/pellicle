@@ -55,7 +55,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .counter: "1.circle"
         case .pixelate: "checkerboard.rectangle"
         case .blur: "drop.halffull"
-        case .spotlight: "flashlight.on.fill"
+        case .spotlight: "camera.metering.spot"
         case .crop: "crop"
         }
     }
@@ -101,9 +101,18 @@ struct PaletteColor: Identifiable {
     ]
 }
 
+enum EditorSidebar {
+    case inspector, beautify
+}
+
+enum ZoomCommand {
+    case zoomIn, zoomOut, fit, actualSize, level(CGFloat)
+}
+
 @Observable
 final class EditorModel {
     static let strokeWidths: [CGFloat] = [2, 4, 7, 11]
+    static let pasteboardType = NSPasteboard.PasteboardType((Bundle.main.bundleIdentifier ?? "Pellicle") + ".annotations")
 
     let capture: Capture
     let baseImage: CGImage
@@ -112,9 +121,8 @@ final class EditorModel {
         didSet {
             guard document != oldValue else { return }
             renderedImage = nil
-            if let selectedID, !document.items.contains(where: { $0.id == selectedID }) {
-                self.selectedID = nil
-            }
+            let existing = selectedIDs.filter { id in document.items.contains { $0.id == id } }
+            if existing != selectedIDs { selectedIDs = existing }
             onCanvasChange?()
         }
     }
@@ -122,7 +130,7 @@ final class EditorModel {
     var tool: EditorTool = .arrow {
         didSet {
             guard tool != oldValue else { return }
-            if tool != .select && tool != .crop { selectedID = nil }
+            if tool != .select && tool != .crop { selectedIDs = [] }
             onToolChange?(oldValue)
             onCanvasChange?()
         }
@@ -130,24 +138,35 @@ final class EditorModel {
 
     var color = PaletteColor.presets[0].color
     var strokeWidth: CGFloat = 4
+    var fontSize: CGFloat = 24
     var filled = false
     var roundedCorners = true
     var textBackground = false
-    var selectedID: UUID? {
+    var selectedIDs: Set<UUID> = [] {
         didSet {
-            guard selectedID != oldValue else { return }
+            guard selectedIDs != oldValue else { return }
             history.endCoalescing()
+            if let item = selectedItem { adoptStyle(of: item) }
             onCanvasChange?()
         }
     }
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
-    var showsBeautify = false {
-        didSet { if !showsBeautify && colorPanelTarget == .background { colorPanelTarget = nil } }
+    var sidebar: EditorSidebar? {
+        didSet { if sidebar != .beautify && colorPanelTarget == .background { colorPanelTarget = nil } }
     }
     /// What the shared colour panel edits while this editor is in front; nil leaves it disconnected.
     @ObservationIgnored var colorPanelTarget: ColorPanelTarget?
+    /// The zoom the canvas is drawn at, for display; the canvas owns the viewport.
     var zoom: CGFloat = 1
+    var zoomsToFit = true
+    /// The document as last copied, saved or dragged out; edits after it count as unsaved.
+    @ObservationIgnored var exportedDocument: AnnotationDocument
+    @ObservationIgnored private var pasteCount = 0
+    @ObservationIgnored var pasteboard = NSPasteboard.general
+    #if DEBUG
+    @ObservationIgnored var debugShowsColorPopover = false
+    #endif
 
     @ObservationIgnored var onCanvasChange: (() -> Void)?
     @ObservationIgnored var onToolChange: ((EditorTool) -> Void)?
@@ -160,7 +179,20 @@ final class EditorModel {
         guard let image = capture.image else { return nil }
         self.capture = capture
         baseImage = image
-        document = AnnotationDocument(image: image, scale: capture.scale, baseImageURL: capture.fileURL)
+        let document = AnnotationDocument(image: image, scale: capture.scale, baseImageURL: capture.fileURL)
+        self.document = document
+        exportedDocument = document
+    }
+
+    var showsBeautify: Bool {
+        get { sidebar == .beautify }
+        set { sidebar = newValue ? .beautify : (sidebar == .beautify ? nil : sidebar) }
+    }
+
+    /// The one selected item; nil when nothing or several are selected.
+    var selectedID: UUID? {
+        get { selectedIDs.count == 1 ? selectedIDs.first : nil }
+        set { selectedIDs = newValue.map { [$0] } ?? [] }
     }
 
     var selectedItem: AnnotationItem? {
@@ -168,8 +200,23 @@ final class EditorModel {
         return document.items.first { $0.id == selectedID }
     }
 
+    var selectedItems: [AnnotationItem] { document.items(withIDs: selectedIDs) }
+
+    /// The kind the style controls describe: the selection's when it shares one kind, else the tool's.
+    var styleKind: AnnotationItem.Kind? {
+        let kinds = Set(selectedItems.map(\.kind))
+        if kinds.count == 1 { return kinds.first }
+        return selectedIDs.isEmpty ? tool.kind : nil
+    }
+
     var canUndo: Bool { history.canUndo }
     var canRedo: Bool { history.canRedo }
+    var hasUnexportedChanges: Bool { document != exportedDocument }
+
+    var pixelSize: CGSize {
+        let size = AnnotationRenderer.layout(for: document).canvasSize
+        return CGSize(width: (size.width * document.scale).rounded(), height: (size.height * document.scale).rounded())
+    }
 
     // MARK: Undo
 
@@ -204,17 +251,111 @@ final class EditorModel {
     }
 
     func deleteSelected() {
-        guard let selectedID, let index = index(of: selectedID) else { return }
+        guard !selectedIDs.isEmpty else { return }
         checkpoint()
-        document.items.remove(at: index)
+        document.remove(selectedIDs)
+    }
+
+    func selectAll() {
+        if tool != .select { tool = .select }
+        selectedIDs = Set(document.items.map(\.id))
+    }
+
+    func duplicateSelection() {
+        guard !selectedIDs.isEmpty else { return }
+        checkpoint()
+        let step = CGVector(dx: 12, dy: 12)
+        let offset = document.pasteOffset(for: selectedItems, step: step)
+        selectedIDs = Set(document.duplicate(selectedIDs, offsetBy: offset))
+    }
+
+    /// Copies sit in place on top of their originals, for an Option-drag to carry away.
+    func duplicateSelectionInPlace() {
+        selectedIDs = Set(document.duplicate(selectedIDs, offsetBy: .zero))
+    }
+
+    /// Held arrow keys repeat; a run of repeats is one undo step.
+    func nudgeSelection(by delta: CGVector, continuing: Bool) {
+        guard !selectedIDs.isEmpty else { return }
+        if continuing, history.coalescingKey == "nudge" {
+            document.move(selectedIDs, by: delta)
+            return
+        }
+        checkpoint()
+        document.move(selectedIDs, by: delta)
+        history.beginCoalescing("nudge")
+    }
+
+    func arrangeSelection(_ arrangement: Arrangement) {
+        guard !selectedIDs.isEmpty else { return }
+        var arranged = document
+        arranged.arrange(selectedIDs, arrangement)
+        guard arranged != document else { return }
+        checkpoint()
+        document = arranged
+    }
+
+    func canArrange(_ arrangement: Arrangement) -> Bool {
+        guard !selectedIDs.isEmpty else { return false }
+        var arranged = document
+        arranged.arrange(selectedIDs, arrangement)
+        return arranged != document
+    }
+
+    // MARK: Clipboard
+
+    var canPaste: Bool {
+        pasteboard.availableType(from: [Self.pasteboardType]) != nil
+    }
+
+    func copySelection() {
+        let items = selectedItems
+        guard !items.isEmpty, let data = try? JSONEncoder().encode(items) else { return }
+        pasteboard.clearContents()
+        pasteboard.setData(data, forType: Self.pasteboardType)
+        pasteCount = 0
+    }
+
+    func cutSelection() {
+        copySelection()
+        deleteSelected()
+        pasteCount = -1
+    }
+
+    @discardableResult
+    func paste() -> Bool {
+        guard let data = pasteboard.data(forType: Self.pasteboardType),
+              let items = try? JSONDecoder().decode([AnnotationItem].self, from: data), !items.isEmpty else { return false }
+        pasteCount += 1
+        let step = CGFloat(pasteCount) * 12
+        let offset = document.pasteOffset(for: items, step: CGVector(dx: step, dy: step))
+        checkpoint()
+        if tool != .select { tool = .select }
+        selectedIDs = Set(document.insertCopies(of: items, offsetBy: offset))
+        return true
+    }
+
+    // MARK: Style
+
+    private func adoptStyle(of item: AnnotationItem) {
+        guard item.kind != .pixelate && item.kind != .blur && item.kind != .spotlight else { return }
+        color = item.color
+        if item.kind == .text {
+            fontSize = item.fontSize
+        } else {
+            strokeWidth = item.lineWidth
+        }
+        if item.kind == .rectangle || item.kind == .ellipse { filled = item.filled }
+        if item.kind == .rectangle { roundedCorners = item.cornerRadius > 0 }
+        if item.kind == .text { textBackground = item.textBackground }
     }
 
     /// Coalescing keeps a run of live colour-panel changes to one undo step.
     func setColor(_ newColor: RGBAColor, coalescing: Bool = false) {
         color = newColor
-        let key = selectedID.map { "color-\($0)" }
-        if coalescing, let key, key == history.coalescingKey, let selectedID {
-            updateItem(selectedID) { $0.color = newColor }
+        let key = selectedIDs.isEmpty ? nil : "color-" + selectedIDs.map(\.uuidString).sorted().joined()
+        if coalescing, let key, key == history.coalescingKey {
+            applyToSelection(checkpointFirst: false) { $0.color = newColor }
             return
         }
         if applyToSelection({ $0.color = newColor }), coalescing, let key {
@@ -222,20 +363,32 @@ final class EditorModel {
         }
     }
 
-    /// Live colour-panel changes to the beautify background, one undo step per run.
-    func setBackgroundColor(_ newColor: RGBAColor) {
-        let continuing = history.coalescingKey == "background"
-        if updateStyle(checkpointFirst: !continuing, { $0.background = .solid(newColor) }), !continuing {
-            history.beginCoalescing("background")
+    /// A palette pick changes the hue and keeps the current opacity.
+    func pickPreset(_ preset: RGBAColor) {
+        setColor(preset.withAlpha(color.alpha))
+    }
+
+    func setOpacity(_ alpha: Double, live: Bool = false) {
+        color = color.withAlpha(alpha)
+        applyToSelection(checkpointFirst: !live) { $0.color = $0.color.withAlpha(alpha) }
+    }
+
+    /// Live slider changes skip the checkpoint, which the slider takes when the drag starts.
+    func setStrokeWidth(_ width: CGFloat, live: Bool = false) {
+        strokeWidth = width
+        fontSize = Self.fontSize(forStrokeWidth: width)
+        applyToSelection(checkpointFirst: !live) {
+            if $0.kind == .text {
+                $0.fontSize = Self.fontSize(forStrokeWidth: width)
+            } else {
+                $0.lineWidth = width
+            }
         }
     }
 
-    func setStrokeWidth(_ width: CGFloat) {
-        strokeWidth = width
-        applyToSelection {
-            $0.lineWidth = width
-            $0.fontSize = Self.fontSize(forStrokeWidth: width)
-        }
+    func setFontSize(_ size: CGFloat, live: Bool = false) {
+        fontSize = size
+        applyToSelection(checkpointFirst: !live) { if $0.kind == .text { $0.fontSize = size } }
     }
 
     func setFilled(_ value: Bool) {
@@ -253,14 +406,37 @@ final class EditorModel {
         applyToSelection { if $0.kind == .text { $0.textBackground = value } }
     }
 
-    @discardableResult
-    private func applyToSelection(_ change: (inout AnnotationItem) -> Void) -> Bool {
-        guard let selectedID, let index = index(of: selectedID) else { return false }
+    /// Moves or resizes the single selected item so its bounds become rect, in points.
+    func setFrame(of id: UUID, to rect: CGRect) {
+        guard let index = index(of: id) else { return }
         var item = document.items[index]
-        change(&item)
-        guard item != document.items[index] else { return false }
+        let current = AnnotationRenderer.bounds(of: item)
+        if item.kind.isBox && rect.size != current.size {
+            item.start = rect.origin
+            item.end = CGPoint(x: rect.maxX, y: rect.maxY)
+        } else {
+            item.offset(by: CGVector(dx: rect.minX - current.minX, dy: rect.minY - current.minY))
+        }
+        guard item != document.items[index] else { return }
         checkpoint()
         document.items[index] = item
+    }
+
+    @discardableResult
+    private func applyToSelection(checkpointFirst: Bool = true, _ change: (inout AnnotationItem) -> Void) -> Bool {
+        var items = document.items
+        var changed = false
+        for index in items.indices where selectedIDs.contains(items[index].id) {
+            var item = items[index]
+            change(&item)
+            if item != items[index] {
+                items[index] = item
+                changed = true
+            }
+        }
+        guard changed else { return false }
+        if checkpointFirst { checkpoint() }
+        document.items = items
         return true
     }
 
@@ -270,7 +446,7 @@ final class EditorModel {
             kind: kind, start: point, end: point, points: kind.isFreehand ? [point] : [],
             color: color, lineWidth: strokeWidth, filled: filled && (kind == .rectangle || kind == .ellipse),
             cornerRadius: kind == .rectangle && roundedCorners ? Self.cornerRadius : (kind.isBox && kind != .rectangle ? 6 : 0),
-            fontSize: Self.fontSize(forStrokeWidth: strokeWidth), textBackground: textBackground
+            fontSize: fontSize, textBackground: textBackground
         )
     }
 
@@ -285,7 +461,7 @@ final class EditorModel {
         }
     }
 
-    // MARK: Style
+    // MARK: Beautify
 
     @discardableResult
     func updateStyle(checkpointFirst: Bool = true, _ change: (inout BeautifyStyle) -> Void) -> Bool {
@@ -296,6 +472,14 @@ final class EditorModel {
         style.enabled = true
         document.style = style
         return true
+    }
+
+    /// Live colour-panel changes to the beautify background, one undo step per run.
+    func setBackgroundColor(_ newColor: RGBAColor) {
+        let continuing = history.coalescingKey == "background"
+        if updateStyle(checkpointFirst: !continuing, { $0.background = .solid(newColor) }), !continuing {
+            history.beginCoalescing("background")
+        }
     }
 
     // MARK: Rendering
@@ -325,6 +509,7 @@ final class EditorModel {
 
     func exportCapture() -> Capture? {
         guard let image = exportImage() else { return nil }
+        exportedDocument = document
         return Capture(kind: .image(image, scale: document.scale))
     }
 }

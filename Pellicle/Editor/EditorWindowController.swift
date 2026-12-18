@@ -41,12 +41,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     private init(model: EditorModel) {
         self.model = model
         canvas = EditorCanvasView(model: model)
+        let name = model.capture.fileURL?.deletingPathExtension().lastPathComponent ?? OutputService.shared.baseName(for: model.capture)
         let window = EditorWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        window.title = "Annotate"
+        window.title = name
+        window.subtitle = Self.subtitle(for: model)
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
@@ -70,9 +72,30 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             save: { [weak self] in self?.save() },
             saveAs: { [weak self] in self?.saveAs() },
             done: { [weak self] in self?.done() },
-            fileForDragging: { [weak self] in self?.fileForDragging() }
+            fileForDragging: { [weak self] in self?.fileForDragging() },
+            zoom: { [weak self] command in self?.canvas.perform(command) }
         )
-        window.contentView = NSHostingView(rootView: EditorContentView(model: model, canvas: canvas, actions: actions))
+        window.contentView = NSHostingView(rootView: EditorContentView(model: model, canvas: canvas, name: name, actions: actions))
+        observeDocument()
+    }
+
+    private static func subtitle(for model: EditorModel) -> String {
+        let size = model.pixelSize
+        return "\(Int(size.width)) × \(Int(size.height)) px"
+    }
+
+    /// Keeps the subtitle's pixel size and the close button's unsaved dot in step with the document.
+    private func observeDocument() {
+        withObservationTracking {
+            _ = model.document
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.window?.subtitle = Self.subtitle(for: self.model)
+                self.window?.isDocumentEdited = self.model.hasUnexportedChanges
+                self.observeDocument()
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -83,9 +106,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     private func present(focus: Bool) {
         guard let window else { return }
         let visible = Displays.screenUnderMouse().visibleFrame
-        let size = model.document.size
-        let width = min(max(size.width + 80, window.minSize.width), visible.width * 0.85)
-        let height = min(max(size.height + 220, window.minSize.height), visible.height * 0.85)
+        let size = AnnotationRenderer.layout(for: model.document).canvasSize
+        let width = min(max(size.width + 48, window.minSize.width), visible.width * 0.85)
+        let height = min(max(size.height + 200, window.minSize.height), visible.height * 0.85)
         window.setFrame(NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height).integral, display: false)
         if focus {
             window.makeKeyAndOrderFront(nil)
@@ -146,6 +169,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             }
         }
 
+        if window?.firstResponder is NSText, ["d", "[", "]", "{", "}"].contains(key) { return false }
+
         switch (flags, key) {
         case ([.command], "z"):
             canvas.endTextEditing()
@@ -157,8 +182,36 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             save()
         case ([.command, .shift], "s"):
             saveAs()
-        case ([.command, .shift], "c"), ([.command], "c"):
+        case ([.command], "c"):
+            if model.selectedIDs.isEmpty { copyImage() } else { model.copySelection() }
+        case ([.command, .shift], "c"):
             copyImage()
+        case ([.command], "x"):
+            model.cutSelection()
+        case ([.command], "v"):
+            model.paste()
+        case ([.command], "d"):
+            model.duplicateSelection()
+        case ([.command], "a"):
+            model.selectAll()
+        case ([.command], "]"):
+            model.arrangeSelection(.forward)
+        case ([.command], "["):
+            model.arrangeSelection(.backward)
+        case ([.command, .shift], "]"), ([.command, .shift], "}"):
+            model.arrangeSelection(.front)
+        case ([.command, .shift], "["), ([.command, .shift], "{"):
+            model.arrangeSelection(.back)
+        case ([.command], "="), ([.command], "+"), ([.command, .shift], "="), ([.command, .shift], "+"):
+            canvas.perform(.zoomIn)
+        case ([.command], "-"):
+            canvas.perform(.zoomOut)
+        case ([.command], "0"):
+            canvas.perform(.fit)
+        case ([.command], "1"):
+            canvas.perform(.actualSize)
+        case ([.command, .option], "i"):
+            withAnimation(.snappy(duration: 0.22)) { model.sidebar = model.sidebar == .inspector ? nil : .inspector }
         case ([.command], "w"):
             window?.performClose(nil)
         case ([.command], "\r"):
@@ -234,6 +287,31 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         }
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        canvas.endTextEditing()
+        guard model.hasUnexportedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save the annotated image?"
+        alert.informativeText = "Your changes haven't been copied, saved or dragged out yet."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let discard = alert.addButton(withTitle: "Don't Save")
+        discard.hasDestructiveAction = true
+        alert.beginSheetModal(for: sender) { [weak self] response in
+            guard let self else { return }
+            switch response {
+            case .alertFirstButtonReturn:
+                self.save()
+                sender.close()
+            case .alertThirdButtonReturn:
+                sender.close()
+            default:
+                break
+            }
+        }
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
         canvas.endTextEditing()
         model.colorPanelTarget = nil
@@ -253,9 +331,9 @@ final class EditorWindow: NSWindow {
 
     /// Plain keys drive the canvas (tool letters, Delete, Return, Esc) even when a toolbar control holds focus.
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, let canvas, firstResponder !== canvas, !(firstResponder is NSTextView),
-           event.modifierFlags.intersection([.command, .control]).isEmpty {
-            canvas.keyDown(with: event)
+        if event.type == .keyDown || (event.type == .keyUp && event.keyCode == 49), let canvas, firstResponder !== canvas,
+           !(firstResponder is NSTextView), event.modifierFlags.intersection([.command, .control]).isEmpty {
+            if event.type == .keyDown { canvas.keyDown(with: event) } else { canvas.keyUp(with: event) }
             return
         }
         super.sendEvent(event)

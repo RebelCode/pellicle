@@ -15,7 +15,7 @@
 
 - Capture an area, a window, the full screen or the previous area. The area picker has a magnifier, live dimensions, Space to move the selection and arrow keys to nudge it.
 - A floating thumbnail after each capture: copy, save, annotate, pin or drag the file straight into another app.
-- Annotate with arrows, lines, shapes, text, highlighter, pen, numbered steps, pixelate, blur, spotlight and crop. Everything stays editable until you export.
+- Annotate with arrows, lines, shapes, text, highlighter, pen, numbered steps, pixelate, blur, spotlight and crop. Zoom and pan the canvas, select several items at once, copy, paste or Option-drag to duplicate, and fine-tune colour, opacity, size and position in the inspector. Everything stays editable until you export.
 - Beautify a capture with padding, a gradient or solid background, rounded corners, a shadow and fixed aspect ratios.
 - Record the screen to MP4 (H.264 or HEVC, 30 or 60 fps) with optional system audio, microphone and click highlights, or record straight to GIF.
 - Scrolling capture that stitches a long page into one image, with sticky headers and footers kept once.

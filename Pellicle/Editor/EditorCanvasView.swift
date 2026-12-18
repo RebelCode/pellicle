@@ -1,7 +1,8 @@
 import Annotation
 import AppKit
+import Utilities
 
-final class EditorCanvasView: NSView, NSTextViewDelegate {
+final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private struct Geometry {
         var zoom: CGFloat
         /// Whole rendered canvas in view coordinates.
@@ -21,9 +22,12 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
 
     private enum Drag {
         case create(UUID)
-        case move(UUID, last: CGPoint, moved: Bool)
+        /// originals are the items as they were when the drag began; duplicatedFrom holds the selection an Option-drag copied.
+        case move(origin: CGPoint, originals: [AnnotationItem], moved: Bool, duplicatedFrom: Set<UUID>?)
         case resize(UUID, Handle, original: AnnotationItem)
         case crop(Handle?, origin: CGPoint, original: CGRect)
+        case marquee(origin: CGPoint, current: CGPoint, base: Set<UUID>)
+        case pan(origin: CGPoint, offset: CGPoint)
     }
 
     let model: EditorModel
@@ -33,12 +37,19 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
     private var textContainer: NSView?
     private var textView: NSTextView?
     private var editingIsNew = false
+    private var hoveredID: UUID?
+    private var isSpaceDown = false
+    private var customZoom: CGFloat = 1
+    private var panOffset: CGPoint = .zero
+    private var zoomAnimation: (from: (zoom: CGFloat, offset: CGPoint), to: (zoom: CGFloat, offset: CGPoint), fit: Bool, start: CFTimeInterval)?
+    private var displayLink: CADisplayLink?
     private let handleRadius: CGFloat = 5
-    private let canvasMargin: CGFloat = 28
+    private let canvasMargin: CGFloat = 24
 
     init(model: EditorModel) {
         self.model = model
         super.init(frame: .zero)
+        clipsToBounds = true
         model.onCanvasChange = { [weak self] in self?.needsDisplay = true }
         model.onToolChange = { [weak self] old in self?.toolChanged(from: old) }
     }
@@ -52,13 +63,22 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func resetCursorRects() {
-        let cursor: NSCursor = switch model.tool {
+    private var toolCursor: NSCursor {
+        switch model.tool {
         case .select: .arrow
         case .text: .iBeam
         default: .crosshair
         }
-        addCursorRect(bounds, cursor: cursor)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: isSpaceDown ? .openHand : toolCursor)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -68,29 +88,28 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
 
     // MARK: Geometry
 
-    private var geometry: Geometry {
+    private var content: (size: CGSize, imageOffset: CGPoint, visibleOrigin: CGPoint) {
         let document = model.document
-        let contentSize: CGSize
-        let imageOffset: CGPoint
-        let visibleOrigin: CGPoint
-        if model.tool == .crop {
-            contentSize = document.size
-            imageOffset = .zero
-            visibleOrigin = .zero
-        } else {
-            let layout = AnnotationRenderer.layout(for: document)
-            contentSize = layout.canvasSize
-            imageOffset = layout.imageRect.origin
-            visibleOrigin = document.visibleRect.origin
-        }
-        let available = bounds.insetBy(dx: canvasMargin, dy: canvasMargin)
-        var zoom: CGFloat = 1
-        if contentSize.width > 0, contentSize.height > 0, available.width > 0, available.height > 0 {
-            zoom = min(1, available.width / contentSize.width, available.height / contentSize.height)
-        }
-        let size = CGSize(width: contentSize.width * zoom, height: contentSize.height * zoom)
-        let origin = CGPoint(x: (bounds.midX - size.width / 2).rounded(), y: (bounds.midY - size.height / 2).rounded())
-        return Geometry(zoom: zoom, contentRect: CGRect(origin: origin, size: size), imageOffset: imageOffset, visibleOrigin: visibleOrigin)
+        if model.tool == .crop { return (document.size, .zero, .zero) }
+        let layout = AnnotationRenderer.layout(for: document)
+        return (layout.canvasSize, layout.imageRect.origin, document.visibleRect.origin)
+    }
+
+    private var fitZoom: CGFloat {
+        let available = bounds.insetBy(dx: canvasMargin, dy: canvasMargin).size
+        return CanvasViewport.fitZoom(content: content.size, available: available)
+    }
+
+    private var geometry: Geometry {
+        let content = content
+        let zoom = model.zoomsToFit ? fitZoom : customZoom
+        let offset = model.zoomsToFit ? .zero : CanvasViewport.clampedOffset(panOffset, content: content.size, zoom: zoom, view: bounds.size, margin: canvasMargin)
+        let origin = CanvasViewport.origin(content: content.size, zoom: zoom, view: bounds, offset: offset)
+        let size = CGSize(width: content.size.width * zoom, height: content.size.height * zoom)
+        return Geometry(
+            zoom: zoom, contentRect: CGRect(origin: CGPoint(x: origin.x.rounded(), y: origin.y.rounded()), size: size),
+            imageOffset: content.imageOffset, visibleOrigin: content.visibleOrigin
+        )
     }
 
     private func viewPoint(_ point: CGPoint, _ g: Geometry) -> CGPoint {
@@ -112,6 +131,126 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
         )
     }
 
+    // MARK: Zoom and pan
+
+    func perform(_ command: ZoomCommand) {
+        let zoom = geometry.zoom
+        switch command {
+        case .zoomIn: setZoom(CanvasViewport.zoomIn(from: zoom), animated: true)
+        case .zoomOut: setZoom(CanvasViewport.zoomOut(from: zoom), animated: true)
+        case .actualSize: setZoom(1, animated: true)
+        case .level(let level): setZoom(level, animated: true)
+        case .fit:
+            guard !model.zoomsToFit else { return }
+            animate(to: (fitZoom, .zero), fit: true)
+        }
+    }
+
+    private var currentOffset: CGPoint {
+        model.zoomsToFit ? .zero : CanvasViewport.clampedOffset(panOffset, content: content.size, zoom: customZoom, view: bounds.size, margin: canvasMargin)
+    }
+
+    /// Zooms around anchor, a view point, keeping the content under it still; the view centre by default.
+    private func setZoom(_ newZoom: CGFloat, anchor: CGPoint? = nil, animated: Bool) {
+        let g = geometry
+        let target = CanvasViewport.clamped(newZoom)
+        let size = content.size
+        let anchor = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        var offset = CanvasViewport.offset(keeping: anchor, from: g.zoom, to: target, offset: currentOffset, content: size, view: bounds)
+        offset = CanvasViewport.clampedOffset(offset, content: size, zoom: target, view: bounds.size, margin: canvasMargin)
+        if animated {
+            animate(to: (target, offset), fit: false)
+        } else {
+            stopZoomAnimation()
+            applyViewport(zoom: target, offset: offset, fit: false)
+        }
+    }
+
+    private func applyViewport(zoom: CGFloat, offset: CGPoint, fit: Bool) {
+        customZoom = zoom
+        panOffset = offset
+        if model.zoomsToFit != fit { model.zoomsToFit = fit }
+        model.zoom = fit ? fitZoom : zoom
+        viewportChanged()
+    }
+
+    private func viewportChanged() {
+        needsDisplay = true
+        if textView != nil { styleTextEditor() }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func animate(to target: (zoom: CGFloat, offset: CGPoint), fit: Bool) {
+        let g = geometry
+        let from = (zoom: g.zoom, offset: currentOffset)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, window != nil else {
+            applyViewport(zoom: target.zoom, offset: target.offset, fit: fit)
+            return
+        }
+        zoomAnimation = (from, target, fit, CACurrentMediaTime())
+        if displayLink == nil {
+            let link = displayLink(target: self, selector: #selector(stepZoomAnimation(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+    }
+
+    @objc private func stepZoomAnimation(_ link: CADisplayLink) {
+        guard let animation = zoomAnimation else { return stopZoomAnimation() }
+        let duration = 0.22
+        let t = min(1, (CACurrentMediaTime() - animation.start) / duration)
+        let eased = 1 - pow(1 - t, 3)
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
+        if t >= 1 {
+            stopZoomAnimation()
+            applyViewport(zoom: animation.to.zoom, offset: animation.to.offset, fit: animation.fit)
+            return
+        }
+        let zoom = exp(mix(log(animation.from.zoom), log(animation.to.zoom)))
+        let offset = CGPoint(x: mix(animation.from.offset.x, animation.to.offset.x), y: mix(animation.from.offset.y, animation.to.offset.y))
+        applyViewport(zoom: zoom, offset: offset, fit: false)
+    }
+
+    private func stopZoomAnimation() {
+        zoomAnimation = nil
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func pan(by delta: CGPoint) {
+        guard !model.zoomsToFit else { return }
+        stopZoomAnimation()
+        let offset = CanvasViewport.clampedOffset(
+            CGPoint(x: currentOffset.x + delta.x, y: currentOffset.y + delta.y),
+            content: content.size, zoom: customZoom, view: bounds.size, margin: canvasMargin
+        )
+        guard offset != panOffset else { return }
+        applyViewport(zoom: customZoom, offset: offset, fit: false)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+        if event.modifierFlags.contains(.command) {
+            let factor = exp(event.scrollingDeltaY * scale * 0.01)
+            setZoom(geometry.zoom * factor, anchor: convert(event.locationInWindow, from: nil), animated: false)
+            return
+        }
+        pan(by: CGPoint(x: event.scrollingDeltaX * scale, y: event.scrollingDeltaY * scale))
+    }
+
+    override func magnify(with event: NSEvent) {
+        setZoom(geometry.zoom * (1 + event.magnification), anchor: convert(event.locationInWindow, from: nil), animated: false)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        if model.zoomsToFit {
+            let fit = fitZoom
+            setZoom(fit < 0.99 ? 1 : 2, anchor: convert(event.locationInWindow, from: nil), animated: true)
+        } else {
+            perform(.fit)
+        }
+    }
+
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -125,21 +264,41 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
 
         NSGraphicsContext.saveGraphicsState()
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
-        shadow.shadowBlurRadius = 10
-        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.22)
+        shadow.shadowBlurRadius = 12
+        shadow.shadowOffset = NSSize(width: 0, height: -3)
         if !model.document.style.enabled || model.tool == .crop { shadow.set() }
         drawCheckerboard(in: g.contentRect)
         NSGraphicsContext.restoreGraphicsState()
 
         if let image = currentImage() {
-            image.draw(in: g.contentRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+            let interpolation: NSImageInterpolation = g.zoom * model.document.scale >= 3.9 ? .none : .high
+            image.draw(in: g.contentRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: interpolation.rawValue])
         }
 
         if model.tool == .crop {
             drawCropOverlay(g)
-        } else if let item = model.selectedItem, model.editingID == nil {
-            drawSelection(item, g)
+            return
+        }
+        if model.editingID == nil {
+            if let hoveredID, !model.selectedIDs.contains(hoveredID), drag == nil,
+               let item = model.document.items.first(where: { $0.id == hoveredID }) {
+                drawOutline(of: item, g, alpha: 0.55)
+            }
+            let selected = model.selectedItems
+            for item in selected { drawOutline(of: item, g, alpha: 1) }
+            if selected.count == 1, let item = selected.first {
+                for (_, point) in handles(for: item) { drawHandle(at: viewPoint(point, g)) }
+            }
+        }
+        if case .marquee(let origin, let current, _) = drag {
+            let rect = viewRect(CGRect(x: min(origin.x, current.x), y: min(origin.y, current.y), width: abs(current.x - origin.x), height: abs(current.y - origin.y)), g)
+            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+            rect.fill()
+            let border = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
+            border.lineWidth = 1
+            NSColor.controlAccentColor.withAlphaComponent(0.8).setStroke()
+            border.stroke()
         }
     }
 
@@ -172,26 +331,31 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    private func drawSelection(_ item: AnnotationItem, _ g: Geometry) {
-        let accent = NSColor.controlAccentColor
-        if !item.kind.isSegment {
-            let outline = NSBezierPath(rect: viewRect(AnnotationRenderer.bounds(of: item), g).insetBy(dx: -3, dy: -3))
-            outline.lineWidth = 1
-            outline.setLineDash([4, 3], count: 2, phase: 0)
-            accent.withAlphaComponent(0.9).setStroke()
-            outline.stroke()
+    private func drawOutline(of item: AnnotationItem, _ g: Geometry, alpha: CGFloat) {
+        let accent = NSColor.controlAccentColor.withAlphaComponent(alpha)
+        if item.kind.isSegment {
+            let path = NSBezierPath()
+            path.move(to: viewPoint(item.start, g))
+            path.line(to: viewPoint(item.end, g))
+            path.lineWidth = 1
+            accent.setStroke()
+            path.stroke()
+            return
         }
-        for (_, point) in handles(for: item) {
-            drawHandle(at: viewPoint(point, g))
-        }
+        let rect = viewRect(AnnotationRenderer.bounds(of: item), g).insetBy(dx: -3, dy: -3)
+        let outline = NSBezierPath(roundedRect: rect.integral.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
+        outline.lineWidth = 1
+        accent.setStroke()
+        outline.stroke()
     }
 
     private func drawHandle(at point: CGPoint) {
         let rect = CGRect(x: point.x - handleRadius, y: point.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
         NSGraphicsContext.saveGraphicsState()
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
         shadow.shadowBlurRadius = 2
+        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
         shadow.set()
         NSColor.white.setFill()
         NSBezierPath(ovalIn: rect).fill()
@@ -300,15 +464,54 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
 
     // MARK: Mouse
 
+    override func mouseMoved(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil), modifiers: event.modifierFlags)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredID != nil {
+            hoveredID = nil
+            needsDisplay = true
+        }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard let window else { return }
+        updateHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), modifiers: event.modifierFlags)
+    }
+
+    private func updateHover(at location: CGPoint, modifiers: NSEvent.ModifierFlags) {
+        let g = geometry
+        let hit = model.tool == .select && drag == nil && textView == nil ? item(at: documentPoint(location, g), g) : nil
+        if hit?.id != hoveredID {
+            hoveredID = hit?.id
+            needsDisplay = true
+        }
+        guard bounds.contains(location), drag == nil else { return }
+        if isSpaceDown {
+            NSCursor.openHand.set()
+        } else if hit != nil, modifiers.contains(.option) {
+            NSCursor.dragCopy.set()
+        } else {
+            toolCursor.set()
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         if textView != nil {
             endTextEditing()
             return
         }
         window?.makeFirstResponder(self)
+        stopZoomAnimation()
         let g = geometry
         let location = convert(event.locationInWindow, from: nil)
         let point = documentPoint(location, g)
+
+        if isSpaceDown {
+            beginPan(at: location)
+            return
+        }
 
         if model.tool == .crop {
             let crop = cropDraft ?? model.document.bounds
@@ -331,16 +534,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
 
         switch model.tool {
         case .select:
-            if let hit = item(at: point, g) {
-                model.selectedID = hit.id
-                if event.clickCount == 2, hit.kind == .text {
-                    beginTextEditing(hit.id, isNew: false)
-                    return
-                }
-                drag = .move(hit.id, last: point, moved: false)
-            } else {
-                model.selectedID = nil
-            }
+            selectMouseDown(event, point: point, g)
         case .text:
             if let hit = item(at: point, g), hit.kind == .text {
                 beginTextEditing(hit.id, isNew: false)
@@ -357,7 +551,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
             let item = model.makeItem(.counter, at: point)
             model.document.items.append(item)
             model.selectedID = item.id
-            drag = .move(item.id, last: point, moved: true)
+            drag = .move(origin: point, originals: [item], moved: true, duplicatedFrom: nil)
         default:
             guard let kind = model.tool.kind else { return }
             model.checkpoint()
@@ -368,10 +562,61 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
+    private func selectMouseDown(_ event: NSEvent, point: CGPoint, _ g: Geometry) {
+        let flags = event.modifierFlags
+        let extending = flags.contains(.shift) || flags.contains(.command)
+        guard let hit = item(at: point, g) else {
+            if !extending { model.selectedIDs = [] }
+            drag = .marquee(origin: point, current: point, base: model.selectedIDs)
+            return
+        }
+        if event.clickCount == 2, hit.kind == .text {
+            beginTextEditing(hit.id, isNew: false)
+            return
+        }
+        if extending {
+            if model.selectedIDs.contains(hit.id) {
+                model.selectedIDs.remove(hit.id)
+                return
+            }
+            model.selectedIDs.insert(hit.id)
+        } else if !model.selectedIDs.contains(hit.id) {
+            model.selectedIDs = [hit.id]
+        }
+        if flags.contains(.option) {
+            let original = model.selectedIDs
+            model.checkpoint()
+            model.duplicateSelectionInPlace()
+            drag = .move(origin: point, originals: model.selectedItems, moved: true, duplicatedFrom: original)
+            return
+        }
+        drag = .move(origin: point, originals: model.selectedItems, moved: false, duplicatedFrom: nil)
+    }
+
+    private func beginPan(at location: CGPoint) {
+        drag = .pan(origin: location, offset: currentOffset)
+        NSCursor.closedHand.set()
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard textView == nil else { return }
+        stopZoomAnimation()
+        beginPan(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        mouseDragged(with: event)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        mouseUp(with: event)
+    }
+
     override func mouseDragged(with event: NSEvent) {
         guard let drag else { return }
         let g = geometry
-        let point = documentPoint(convert(event.locationInWindow, from: nil), g)
+        let location = convert(event.locationInWindow, from: nil)
+        let point = documentPoint(location, g)
         let shift = event.modifierFlags.contains(.shift)
 
         switch drag {
@@ -394,10 +639,24 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
                     item.end = shift ? constrainSquare(from: item.start, to: point) : point
                 }
             }
-        case .move(let id, let last, let moved):
-            if !moved { model.checkpoint() }
-            model.updateItem(id) { $0.offset(by: CGVector(dx: point.x - last.x, dy: point.y - last.y)) }
-            self.drag = .move(id, last: point, moved: true)
+        case .move(let origin, let originals, let moved, let duplicatedFrom):
+            var delta = CGVector(dx: point.x - origin.x, dy: point.y - origin.y)
+            if shift {
+                if abs(delta.dx) > abs(delta.dy) { delta.dy = 0 } else { delta.dx = 0 }
+            }
+            if !moved {
+                guard hypot(delta.dx, delta.dy) * g.zoom >= 2 else { return }
+                model.checkpoint()
+            }
+            var document = model.document
+            for original in originals {
+                guard let index = document.items.firstIndex(where: { $0.id == original.id }) else { continue }
+                var item = original
+                item.offset(by: delta)
+                document.items[index] = item
+            }
+            model.document = document
+            self.drag = .move(origin: origin, originals: originals, moved: true, duplicatedFrom: duplicatedFrom)
         case .resize(let id, let handle, let original):
             model.updateItem(id) { item in
                 item = resized(original, handle: handle, to: point, shift: shift)
@@ -414,11 +673,24 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
             }
             cropDraft = rect.intersection(bounds)
             needsDisplay = true
+        case .marquee(let origin, _, let base):
+            let rect = CGRect(x: min(origin.x, point.x), y: min(origin.y, point.y), width: abs(point.x - origin.x), height: abs(point.y - origin.y))
+            model.selectedIDs = base.union(model.document.ids(intersecting: rect))
+            self.drag = .marquee(origin: origin, current: point, base: base)
+            needsDisplay = true
+        case .pan(let origin, let offset):
+            guard !model.zoomsToFit else { return }
+            let target = CGPoint(x: offset.x + location.x - origin.x, y: offset.y + location.y - origin.y)
+            panOffset = CanvasViewport.clampedOffset(target, content: content.size, zoom: customZoom, view: bounds.size, margin: canvasMargin)
+            viewportChanged()
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { drag = nil }
+        defer {
+            drag = nil
+            updateHover(at: convert(event.locationInWindow, from: nil), modifiers: event.modifierFlags)
+        }
         guard let drag else { return }
         switch drag {
         case .create(let id):
@@ -439,10 +711,70 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
                 cropDraft = model.document.crop ?? model.document.bounds
                 needsDisplay = true
             }
-        case .move:
+        case .move(_, let originals, _, let duplicatedFrom):
+            if let duplicatedFrom, model.selectedItems == originals {
+                model.document.remove(model.selectedIDs)
+                model.selectedIDs = duplicatedFrom
+                model.discardCheckpointIfUnchanged()
+            }
+        case .marquee:
+            needsDisplay = true
+        case .pan:
             break
         }
     }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard model.tool != .crop, textView == nil else { return nil }
+        let g = geometry
+        if let hit = item(at: documentPoint(convert(event.locationInWindow, from: nil), g), g) {
+            if model.tool != .select { model.tool = .select }
+            if !model.selectedIDs.contains(hit.id) { model.selectedIDs = [hit.id] }
+        }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = self
+            menu.addItem(item)
+        }
+        add("Cut", #selector(cut(_:)), "x")
+        add("Copy", #selector(copy(_:)), "c")
+        add("Paste", #selector(paste(_:)), "v")
+        add("Duplicate", #selector(duplicate(_:)), "d")
+        add("Delete", #selector(delete(_:)), "\u{8}", [])
+        menu.addItem(.separator())
+        add("Bring to Front", #selector(bringToFront(_:)), "]", [.command, .shift])
+        add("Bring Forward", #selector(bringForward(_:)), "]")
+        add("Send Backward", #selector(sendBackward(_:)), "[")
+        add("Send to Back", #selector(sendToBack(_:)), "[", [.command, .shift])
+        menu.addItem(.separator())
+        add("Select All", #selector(selectAll(_:)), "a")
+        return menu
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(paste(_:)): model.canPaste
+        case #selector(selectAll(_:)): !model.document.items.isEmpty
+        case #selector(bringToFront(_:)): model.canArrange(.front)
+        case #selector(bringForward(_:)): model.canArrange(.forward)
+        case #selector(sendBackward(_:)): model.canArrange(.backward)
+        case #selector(sendToBack(_:)): model.canArrange(.back)
+        default: !model.selectedIDs.isEmpty
+        }
+    }
+
+    @objc func cut(_ sender: Any?) { model.cutSelection() }
+    @objc func copy(_ sender: Any?) { model.copySelection() }
+    @objc func paste(_ sender: Any?) { model.paste() }
+    @objc func duplicate(_ sender: Any?) { model.duplicateSelection() }
+    @objc func delete(_ sender: Any?) { model.deleteSelected() }
+    @objc override func selectAll(_ sender: Any?) { model.selectAll() }
+    @objc func bringToFront(_ sender: Any?) { model.arrangeSelection(.front) }
+    @objc func bringForward(_ sender: Any?) { model.arrangeSelection(.forward) }
+    @objc func sendBackward(_ sender: Any?) { model.arrangeSelection(.backward) }
+    @objc func sendToBack(_ sender: Any?) { model.arrangeSelection(.back) }
 
     private func resized(_ original: AnnotationItem, handle: Handle, to point: CGPoint, shift: Bool) -> AnnotationItem {
         var item = original
@@ -508,18 +840,32 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
         switch event.keyCode {
+        case 49:
+            if !isSpaceDown {
+                isSpaceDown = true
+                window?.invalidateCursorRects(for: self)
+                if drag == nil { NSCursor.openHand.set() }
+            }
+            return
         case 51, 117:
             model.deleteSelected()
             return
         case 36, 76:
-            if model.tool == .crop { applyCrop() }
+            if model.tool == .crop {
+                applyCrop()
+            } else if let item = model.selectedItem, item.kind == .text {
+                beginTextEditing(item.id, isNew: false)
+            }
             return
         case 53:
             if model.tool == .crop {
                 model.tool = .select
             } else {
-                model.selectedID = nil
+                model.selectedIDs = []
             }
+            return
+        case 48:
+            cycleSelection(backwards: event.modifierFlags.contains(.shift))
             return
         case 123, 124, 125, 126:
             nudge(event)
@@ -535,8 +881,15 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
         super.keyDown(with: event)
     }
 
+    override func keyUp(with event: NSEvent) {
+        guard event.keyCode == 49 else { return super.keyUp(with: event) }
+        isSpaceDown = false
+        window?.invalidateCursorRects(for: self)
+        if drag == nil, let window { updateHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), modifiers: event.modifierFlags) }
+    }
+
     private func nudge(_ event: NSEvent) {
-        guard let id = model.selectedID else { return }
+        guard !model.selectedIDs.isEmpty else { return }
         let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
         let delta: CGVector = switch event.keyCode {
         case 123: CGVector(dx: -step, dy: 0)
@@ -544,8 +897,19 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
         case 125: CGVector(dx: 0, dy: step)
         default: CGVector(dx: 0, dy: -step)
         }
-        model.checkpoint()
-        model.updateItem(id) { $0.offset(by: delta) }
+        model.nudgeSelection(by: delta, continuing: event.isARepeat)
+    }
+
+    private func cycleSelection(backwards: Bool) {
+        let items = model.document.items
+        guard !items.isEmpty else { return }
+        if model.tool != .select { model.tool = .select }
+        let current = model.selectedID.flatMap { id in items.firstIndex { $0.id == id } }
+        let next: Int = switch current {
+        case nil: backwards ? items.count - 1 : 0
+        case let index?: (index + (backwards ? items.count - 1 : 1)) % items.count
+        }
+        model.selectedID = items[next].id
     }
 
     // MARK: Crop
@@ -557,6 +921,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
         } else if old == .crop {
             cropDraft = nil
         }
+        hoveredID = nil
         window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
@@ -688,6 +1053,21 @@ final class EditorCanvasView: NSView, NSTextViewDelegate {
 
     func debugWindowPoint(forDocument point: CGPoint) -> NSPoint {
         convert(viewPoint(point, geometry), to: nil)
+    }
+
+    func debugSetViewport(zoom: CGFloat, offset: CGPoint) {
+        applyViewport(zoom: zoom, offset: offset, fit: false)
+    }
+
+    func debugMarquee(from start: CGPoint, to end: CGPoint) {
+        drag = .marquee(origin: start, current: end, base: [])
+        model.selectedIDs = Set(model.document.ids(intersecting: CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))))
+        needsDisplay = true
+    }
+
+    func debugHover(_ id: UUID?) {
+        hoveredID = id
+        needsDisplay = true
     }
     #endif
 }
