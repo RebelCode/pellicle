@@ -180,12 +180,27 @@ final class RecordingController {
         recording.outputFileType = .mp4
         recording.videoCodecType = settings.recordingCodec == .hevc && recording.availableVideoCodecTypes.contains(.hevc) ? .hevc : .h264
 
-        let session = RecordingSession(url: url)
-        session.onUnexpectedStop = { [weak self] in
-            guard let self, attempt == id else { return }
-            stop()
+        func makeSession() -> RecordingSession {
+            let session = RecordingSession(url: url)
+            session.onUnexpectedStop = { [weak self] in
+                guard let self, attempt == id else { return }
+                stop()
+            }
+            return session
         }
-        try await session.start(filter: filter, configuration: configuration, recording: recording)
+        var session = makeSession()
+        do {
+            try await session.start(filter: filter, configuration: configuration, recording: recording)
+        } catch {
+            // ScreenCaptureKit sometimes refuses a stream that starts right after another one stopped; one retry clears it.
+            guard isCurrent(id) else { throw error }
+            Logger.pellicle.info("Recording start failed, retrying: \(error.localizedDescription, privacy: .public)")
+            try await Task.sleep(for: .milliseconds(400))
+            guard isCurrent(id) else { return }
+            try? FileManager.default.removeItem(at: url)
+            session = makeSession()
+            try await session.start(filter: filter, configuration: configuration, recording: recording)
+        }
         guard isCurrent(id) else {
             _ = try? await session.stop()
             try? FileManager.default.removeItem(at: url)
