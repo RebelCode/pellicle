@@ -164,9 +164,6 @@ final class EditorModel {
     @ObservationIgnored var exportedDocument: AnnotationDocument
     @ObservationIgnored private var pasteCount = 0
     @ObservationIgnored var pasteboard = NSPasteboard.general
-    #if DEBUG
-    @ObservationIgnored var debugShowsColorPopover = false
-    #endif
 
     @ObservationIgnored var onCanvasChange: (() -> Void)?
     @ObservationIgnored var onToolChange: ((EditorTool) -> Void)?

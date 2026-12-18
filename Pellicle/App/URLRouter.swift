@@ -210,7 +210,6 @@ enum URLRouter {
         }
         if value("beautify") == "1" { model.showsBeautify = true }
         if value("sidebar") == "inspector" { model.sidebar = .inspector }
-        if value("colors") == "1" { model.debugShowsColorPopover = true }
         if let tool = value("tool").flatMap(EditorTool.init(rawValue:)) { model.tool = tool }
         if let kind = value("select").flatMap(AnnotationItem.Kind.init(rawValue:)) {
             model.selectedID = model.document.items.last { $0.kind == kind }?.id

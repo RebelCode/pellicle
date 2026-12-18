@@ -331,7 +331,7 @@ private struct ColorRow: View {
                     model.pickPreset(preset.color)
                 }
             }
-            CustomColorWell(model: model, size: 18, isPrimary: true)
+            CustomColorWell(model: model, size: 18)
         }
     }
 }
@@ -368,7 +368,6 @@ private struct Swatch: View {
 private struct CustomColorWell: View {
     @Bindable var model: EditorModel
     let size: CGFloat
-    var isPrimary = false
     @State private var showsPopover = false
 
     private var isCustom: Bool { !PaletteColor.presets.contains { $0.color.sameHue(as: model.color) } }
@@ -394,15 +393,7 @@ private struct CustomColorWell: View {
         .accessibilityLabel("More colours and opacity")
         .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
             ColorPopover(model: model)
-        }
-        #if DEBUG
-        .task {
-            guard isPrimary, model.debugShowsColorPopover else { return }
-            try? await Task.sleep(for: .milliseconds(500))
-            showsPopover = true
-        }
-        #endif
-    }
+        }    }
 }
 
 private struct ColorPopover: View {
