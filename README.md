@@ -44,6 +44,8 @@ open build/Pellicle.app
 
 `scripts/build.sh` produces a Release build in `build/Pellicle.app`. Set `CONFIGURATION=Debug` for a debug build. `NOTARY_PROFILE=<profile> scripts/release.sh` builds a signed, notarised DMG with a Developer ID certificate.
 
+`scripts/shot.sh <app-path> <out-dir> <name> <pellicle-url> [wait-seconds] [app arguments]` screenshots the windows a debug route opens in a Debug build, for example `scripts/shot.sh build/Pellicle.app shots settings pellicle://debug/settings 2 -appearance dark`. It runs that copy with `-pellicleQuiet YES`, which keeps it behind other windows and never active, skips the hotkeys and menu bar icon, and keeps its settings, history and caches in a temporary folder, so it runs beside an installed Pellicle without touching it.
+
 macOS ties the Screen Recording permission to the app's signature. An ad-hoc signed build asks again after every rebuild, so for day-to-day use sign with your own certificate by creating `Config/Local.xcconfig`:
 
 ```

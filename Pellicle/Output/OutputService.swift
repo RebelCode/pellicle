@@ -13,7 +13,7 @@ final class OutputService {
     }()
 
     var cacheDirectory: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Pellicle", isDirectory: true)
+        QuietMode.directory("Caches") ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Pellicle", isDirectory: true)
     }
 
     /// Recordings and drag or export copies older than a week, run once at launch.

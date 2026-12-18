@@ -22,6 +22,10 @@ final class HistoryStore {
             return
         }
         #endif
+        if let quiet = QuietMode.directory("History") {
+            directory = quiet
+            return
+        }
         directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Pellicle/History", isDirectory: true)
     }

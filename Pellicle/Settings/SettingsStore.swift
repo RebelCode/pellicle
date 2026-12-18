@@ -20,7 +20,7 @@ enum QuickAccessCorner: String, CaseIterable {
 
 @Observable
 final class SettingsStore {
-    static let shared = SettingsStore()
+    static let shared = SettingsStore(defaults: QuietMode.settingsDefaults)
 
     @ObservationIgnored private let defaults: UserDefaults
 

@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.isHidden {
             NSApp.unhideWithoutActivation()
         }
+        guard !QuietMode.isOn else { return }
         statusItem = StatusItemController()
         Hotkeys.register()
         OutputService.shared.deleteOldCacheFiles()
