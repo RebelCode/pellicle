@@ -3,6 +3,7 @@ import AppKit
 import Annotation
 #endif
 import Imaging
+import Naming
 import Utilities
 import OSLog
 
@@ -24,7 +25,7 @@ enum URLRouter {
         case "open-history": coordinator.perform(.openHistory, userInitiated: activate)
         case "open-settings": coordinator.perform(.openSettings, userInitiated: activate)
         default:
-            if let action = automationAction(for: route, file: fileURL("file")) {
+            if let action = automationAction(for: route, value: value, file: fileURL("file")) {
                 guard automationAllowed else {
                     Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
                     return
@@ -45,9 +46,11 @@ enum URLRouter {
     }
 
     /// Routes that capture, record or open a file. Links from other apps only reach these with URL automation on.
-    private static func automationAction(for route: String, file: URL?) -> AppAction? {
+    private static func automationAction(for route: String, value: (String) -> String?, file: URL?) -> AppAction? {
         switch route {
-        case "capture-area": .captureArea
+        case "capture-area": value("action").flatMap(AfterCaptureAction.init(rawValue:)).map { .captureAreaThen($0) } ?? .captureArea
+        case "all-in-one": .allInOne
+        case "self-timer": .selfTimer(seconds: value("seconds").flatMap(Int.init).map { min(max($0, 1), 99) })
         case "capture-window": .captureWindow
         case "capture-fullscreen": .captureFullscreen
         case "capture-previous": .capturePreviousArea
@@ -152,7 +155,20 @@ enum URLRouter {
         case "debug/countdown":
             guard let rect = rect(value) else { return }
             applyAppearance(value("appearance"))
-            DebugRecording.showCountdown(rect: rect, number: value("n").flatMap(Int.init) ?? 3, total: value("of").flatMap(Int.init) ?? 3)
+            DebugRecording.showCountdown(
+                rect: rect, number: value("n").flatMap(Int.init) ?? 3, total: value("of").flatMap(Int.init) ?? 3,
+                kind: value("kind") == "screenshot" ? .screenshot : .recording
+            )
+        case "debug/name-prompt":
+            applyAppearance(value("appearance"))
+            let image = loadCapture(fileURL("file"))?.image
+            let out = fileURL("out")
+            let defaultName = value("name") ?? FilenameTemplate(SettingsStore.shared.filenameTemplate).expand()
+            let fileExtension = value("ext") ?? "png"
+            Task {
+                let name = await NamePromptPanel.ask(defaultName: defaultName, fileExtension: fileExtension, thumbnail: image, on: NSScreen.screens[0])
+                if let out { try? (name ?? "(skipped)").write(to: out, atomically: true, encoding: .utf8) }
+            }
         case "debug/record-setup":
             guard let rect = rect(value) else { return }
             applyAppearance(value("appearance"))
@@ -210,6 +226,7 @@ enum URLRouter {
 
     /// pellicle://debug/selection?bg=<png>&state=idle|drawing|adjust|edit|moving|resizing&sel=x,y,w,h&mouse=x,y
     ///   &win=x,y,w,h&app=<bundle id>&aspect=16:9&purpose=screenshot&copied=1&appearance=dark
+    ///   &mode=area|window|fullscreen|scrolling|text|video|gif (All-In-One)&timer=5&control=1
     private static func showSelection(value: (String) -> String?, fileURL: (String) -> URL?) {
         guard let image = loadCapture(fileURL("bg"))?.image else { return }
         func rect(_ name: String) -> CGRect? {
@@ -227,6 +244,8 @@ enum URLRouter {
         case "text": .text
         case "recording": .recording
         case "scrolling": .scrolling
+        case "fullscreen": .fullscreen
+        case "self-timer": .selfTimer
         default: .screenshot
         }
         scene.phase = value("state") ?? "idle"
@@ -241,6 +260,9 @@ enum URLRouter {
         }
         scene.copied = value("copied") == "1"
         scene.releaseAfter = value("release").flatMap(Double.init)
+        scene.mode = value("mode").flatMap(CaptureMode.init(rawValue:))
+        scene.timer = value("timer").flatMap(Int.init) ?? 0
+        scene.control = value("control") == "1"
         AreaSelectionOverlay.present(scene)
     }
 

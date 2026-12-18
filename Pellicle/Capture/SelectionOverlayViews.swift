@@ -32,18 +32,22 @@ final class OverlayView: NSView {
     private let hint: HintView
     private let bar: SelectionBar
     private let loupe = LoupeView()
+    private let modeBar: ModeBar?
     private var shownWindow: CGWindowID?
+    private var shownPurpose: SelectionPurpose?
 
     init(screen: NSScreen, overlay: AreaSelectionOverlay) {
         self.screen = screen
         self.overlay = overlay
         let bounds = NSRect(origin: .zero, size: screen.frame.size)
         canvas = SelectionCanvas(frame: bounds, scale: screen.backingScaleFactor)
-        hint = HintView(text: overlay.purpose.hint, keys: overlay.purpose.keyHints)
+        hint = HintView()
         bar = SelectionBar(overlay: overlay)
+        modeBar = overlay.isAllInOne && overlay.homeScreen == screen ? ModeBar(overlay: overlay) : nil
         super.init(frame: bounds)
         wantsLayer = true
         [canvas, windowLabel, hint, bar, loupe].forEach(addSubview)
+        if let modeBar { addSubview(modeBar, positioned: .below, relativeTo: loupe) }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
     }
 
@@ -84,7 +88,7 @@ final class OverlayView: NSView {
     private func updateCursor() {
         guard overlay.managesCursor else { return }
         let point = convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
-        if !bar.isHidden, bar.frame.contains(point) {
+        if !bar.isHidden && bar.frame.contains(point) || modeBar?.frame.contains(point) == true {
             NSCursor.arrow.set()
         } else {
             overlay.cursor(at: NSEvent.mouseLocation).set()
@@ -94,6 +98,7 @@ final class OverlayView: NSView {
     /// The dim fades in over the frozen frame, which matches the screen, so opening never flickers.
     func fadeIn() {
         canvas.fadeIn()
+        modeBar?.present()
         for view in [hint, windowLabel] {
             view.alphaValue = 0
             NSAnimationContext.runAnimationGroup { context in
@@ -113,11 +118,13 @@ final class OverlayView: NSView {
         let window = overlay.hoveredWindow
         let windowChanged = window?.id != shownWindow
         let hoverMorph = windowChanged && shownWindow != nil && window != nil
+        let purpose = overlay.purpose
+        let wholeScreen = purpose == .fullscreen && mouseHere ? bounds : nil
 
         canvas.render(
             frozen: overlay.isFrozen ? overlay.snapshots[screen.displayID] : nil,
             selection: selection,
-            window: selection == nil ? window.map { local($0.frame) } : nil,
+            window: selection == nil ? wholeScreen ?? window.map { local($0.frame) } : nil,
             crosshair: mouseHere && overlay.purpose.allowsDrag && selection == nil && phase != .adjusting ? point : nil,
             handles: selection != nil && phase != .drawing,
             duration: animated ? 0.2 : hoverMorph ? 0.12 : 0
@@ -132,6 +139,13 @@ final class OverlayView: NSView {
             windowLabel.isHidden = true
         }
 
+        if purpose != shownPurpose {
+            shownPurpose = purpose
+            let size = "\(Int(screen.frame.width)) × \(Int(screen.frame.height))"
+            let text = purpose == .fullscreen ? "Click to capture \(screen.localizedName), \(size)" : purpose.hint
+            hint.configure(text: text, keys: purpose.keyHints)
+            hint.needsLayout = true
+        }
         hint.isHidden = !(mouseHere && phase == .idle && selection == nil)
         if !hint.isHidden {
             let size = hint.fittingSize
@@ -139,8 +153,20 @@ final class OverlayView: NSView {
             hint.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: (top - size.height - 28).rounded(), width: size.width, height: size.height)
         }
 
+        layoutModeBar(phase: phase)
         layoutBar(selection: selection, phase: phase, animated: animated)
-        layoutLoupe(at: point, visible: mouseHere && overlay.showsLoupe && !(bar.isHidden == false && bar.frame.contains(point)))
+        let overControls = !bar.isHidden && bar.frame.contains(point) || modeBar?.frame.contains(point) == true
+        layoutLoupe(at: point, visible: mouseHere && overlay.showsLoupe && !overControls)
+    }
+
+    /// Centred above the Dock; it steps aside while an area is being drawn, moved or resized.
+    private func layoutModeBar(phase: SelectionPhase) {
+        guard let modeBar else { return }
+        modeBar.update()
+        let size = modeBar.preferredSize
+        let floor = screen.visibleFrame.minY - screen.frame.minY
+        modeBar.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: (floor + 28).rounded(), width: size.width, height: size.height)
+        modeBar.setTucked([.drawing, .moving, .resizing].contains(phase))
     }
 
     private func layoutBar(selection: NSRect?, phase: SelectionPhase, animated: Bool) {
@@ -154,11 +180,13 @@ final class OverlayView: NSView {
         let size = bar.preferredSize
         let gap: CGFloat = 10, margin: CGFloat = 8
         var origin = NSPoint(x: selection.minX, y: selection.minY - gap - size.height)
-        if origin.y < margin {
+        origin.x = min(max(origin.x, margin), bounds.maxX - size.width - margin)
+        let modeBarFrame = modeBar.flatMap { $0.isTucked ? nil : $0.frame.insetBy(dx: -margin, dy: -margin) }
+        let hitsModeBar = modeBarFrame?.intersects(NSRect(origin: origin, size: size)) ?? false
+        if origin.y < margin || hitsModeBar {
             origin.y = selection.maxY + gap
             if origin.y + size.height > bounds.maxY - margin { origin.y = selection.minY + gap }
         }
-        origin.x = min(max(origin.x, margin), bounds.maxX - size.width - margin)
         let frame = NSRect(origin: NSPoint(x: origin.x.rounded(), y: origin.y.rounded()), size: size)
         let oldWidth = bar.frame.width
         bar.frame = frame
@@ -452,9 +480,19 @@ private final class WindowLabel: HUDSurface {
 
 /// What to do, at the top of the screen until the first drag.
 private final class HintView: HUDSurface {
-    private let stack: NSStackView
+    private let stack = NSStackView()
 
-    init(text: String, keys: [(key: String, label: String)]) {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        stack.spacing = 14
+        stack.alignment = .centerY
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        isHidden = true
+        cornerRadius = 18
+        content.addSubview(stack)
+    }
+
+    func configure(text: String, keys: [(key: String, label: String)]) {
         var views: [NSView] = [label(text, font: .systemFont(ofSize: 13, weight: .medium))]
         for (index, hint) in keys.enumerated() {
             let pair = NSStackView(views: [KeyCap(hint.key), label(hint.label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)])
@@ -462,14 +500,7 @@ private final class HintView: HUDSurface {
             if index == 0 { views.append(Separator()) }
             views.append(pair)
         }
-        stack = NSStackView(views: views)
-        stack.spacing = 14
-        stack.alignment = .centerY
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-        super.init(frame: .zero)
-        isHidden = true
-        cornerRadius = 18
-        content.addSubview(stack)
+        stack.setViews(views, in: .leading)
     }
 
     override var fittingSize: NSSize {
@@ -563,7 +594,6 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
         cancelButton.symbol = "xmark"
         cancelButton.toolTip = "Cancel (esc)"
         cancelButton.action = { [unowned overlay] in overlay.cancel() }
-        confirmButton.title = overlay.purpose.confirmTitle
         confirmButton.trailingGlyph = "↩"
         confirmButton.action = { [unowned overlay] in overlay.confirm() }
         for field in [widthField, heightField] {
@@ -606,6 +636,7 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
         for (ratio, button) in ratios {
             button.isSelected = ratio == overlay.aspect
         }
+        confirmButton.title = overlay.confirmTitle
         self.expanded = expanded
         self.editing = editing && expanded
         layoutItems()
@@ -882,6 +913,297 @@ private extension NSImage {
             return true
         }
         return image
+    }
+}
+
+/// The All-In-One picker: cancel, the capture modes in three groups, and the self-timer.
+private final class ModeBar: HUDSurface {
+    private unowned let overlay: AreaSelectionOverlay
+    private let cancelButton = ModeButton()
+    private let modeButtons: [(CaptureMode, ModeButton)]
+    private let timerButton = ModeButton()
+    private let separators = [Separator(), Separator(), Separator(), Separator()]
+    private let pill = SelectionPill()
+    private var shownMode: CaptureMode?
+    private(set) var isTucked = false
+    private(set) var preferredSize = NSSize(width: 300, height: ModeBar.height)
+
+    private static let height: CGFloat = 46
+    private static let inset: CGFloat = 7
+
+    init(overlay: AreaSelectionOverlay) {
+        self.overlay = overlay
+        modeButtons = CaptureMode.allCases.map { mode in
+            let button = ModeButton()
+            switch mode {
+            case .gif: button.badge = "GIF"
+            default: button.symbol = mode.symbol
+            }
+            button.toolTip = "\(mode.title)  \(String(mode.key).uppercased())"
+            button.setAccessibilityLabel(mode.title)
+            return (mode, button)
+        }
+        super.init(frame: .zero)
+        cornerRadius = 13
+        cancelButton.symbol = "xmark"
+        cancelButton.symbolSize = 12
+        cancelButton.toolTip = "Cancel  esc"
+        cancelButton.setAccessibilityLabel("Cancel")
+        cancelButton.action = { [unowned overlay] in overlay.cancel() }
+        for (mode, button) in modeButtons {
+            button.action = { [unowned overlay] in overlay.setMode(mode) }
+        }
+        timerButton.symbol = "timer"
+        timerButton.symbolSize = 13
+        timerButton.action = { [unowned overlay] in overlay.cycleTimer() }
+        content.addSubview(pill)
+        ([cancelButton, timerButton] + modeButtons.map(\.1) + separators).forEach(content.addSubview)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.toolbar)
+        setAccessibilityLabel("Capture mode")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isTucked else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        for view in content.subviews.reversed() where view is ModeButton && !view.isHidden {
+            if let hit = view.hitTest(convert(local, to: content)) { return hit }
+        }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    /// Rises into place as the overlay fades in.
+    func present() {
+        guard !Motion.reduced, let layer else { return }
+        let rise = CABasicAnimation(keyPath: "transform.translation.y")
+        rise.fromValue = -10
+        rise.toValue = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        let group = CAAnimationGroup()
+        group.animations = [rise, fade]
+        group.duration = 0.26
+        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+        layer.add(group, forKey: "present")
+    }
+
+    func setTucked(_ tucked: Bool) {
+        guard tucked != isTucked else { return }
+        isTucked = tucked
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduced ? 0 : tucked ? 0.12 : 0.2
+            animator().alphaValue = tucked ? 0 : 1
+        }
+    }
+
+    func update() {
+        let mode = overlay.mode
+        for (candidate, button) in modeButtons {
+            button.isSelected = candidate == mode
+        }
+        let timer = overlay.timer
+        timerButton.isEnabled = mode.supportsTimer
+        timerButton.caption = timer == 0 || !mode.supportsTimer ? "Off" : "\(timer)s"
+        timerButton.isSelected = false
+        timerButton.isActive = timer > 0 && mode.supportsTimer
+        timerButton.toolTip = mode.supportsTimer ? "Self-timer: click to change" : "Recordings and scrolling captures start when you're ready"
+        timerButton.setAccessibilityLabel(timer == 0 ? "Self-timer off" : "Self-timer \(timer) seconds")
+        layoutItems()
+        guard let selected = modeButtons.first(where: { $0.0 == mode })?.1 else { return }
+        let target = selected.frame
+        if shownMode == nil || Motion.reduced {
+            pill.frame = target
+        } else if shownMode != mode {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+                pill.animator().frame = target
+            }
+        }
+        shownMode = mode
+    }
+
+    private func layoutItems() {
+        let height = Self.height, inset = Self.inset
+        let item = height - inset * 2
+        var x = inset
+        func place(_ view: NSView, width: CGFloat, height itemHeight: CGFloat = item) {
+            view.frame = NSRect(x: x, y: ((height - itemHeight) / 2).rounded(), width: width, height: itemHeight)
+            x += width
+        }
+        func divider(_ index: Int) {
+            x += 7
+            place(separators[index], width: 1, height: 20)
+            x += 7
+        }
+        place(cancelButton, width: item)
+        divider(0)
+        var previous: CaptureMode?
+        for (mode, button) in modeButtons {
+            switch previous {
+            case .fullscreen: divider(1)
+            case .text: divider(2)
+            case nil: break
+            default: x += 2
+            }
+            place(button, width: 38)
+            previous = mode
+        }
+        divider(3)
+        place(timerButton, width: timerButton.preferredWidth)
+        preferredSize = NSSize(width: x + inset, height: height)
+    }
+}
+
+/// The rounded tile behind the selected mode; it slides from mode to mode.
+private final class SelectionPill: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateLayer() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        layer?.backgroundColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.16 : 0.1).cgColor
+    }
+}
+
+private final class ModeButton: NSView {
+    var symbol: String? { didSet { needsDisplay = true } }
+    var symbolSize: CGFloat = 15
+    /// Text drawn as the glyph, in a small outlined tag, for modes no symbol names well.
+    var badge: String?
+    var caption: String? { didSet { if caption != oldValue { needsDisplay = true } } }
+    var isSelected = false { didSet { if isSelected != oldValue { needsDisplay = true } } }
+    /// Tints the glyph with the accent colour, for a control that's switched on.
+    var isActive = false { didSet { if isActive != oldValue { needsDisplay = true } } }
+    var isEnabled = true { didSet { if isEnabled != oldValue { hovered = false; needsDisplay = true } } }
+    var action: (() -> Void)?
+
+    private var hovered = false { didSet { if hovered != oldValue { needsDisplay = true } } }
+    private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+    override func isAccessibilitySelected() -> Bool { isSelected }
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        action?()
+        return true
+    }
+
+    private var captionAttributes: [NSAttributedString.Key: Any] {
+        [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: glyphColor]
+    }
+
+    var preferredWidth: CGFloat {
+        guard caption != nil else { return 38 }
+        let widest = ["Off", "10s"].map { NSAttributedString(string: $0, attributes: captionAttributes).size().width }.max() ?? 0
+        return ceil(10 + symbolSize + 5 + widest + 10)
+    }
+
+    private var glyphColor: NSColor {
+        if !isEnabled { return .tertiaryLabelColor }
+        if isActive { return .controlAccentColor }
+        return isSelected || hovered ? .labelColor : .labelColor.withAlphaComponent(0.7)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovered = isEnabled }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        pressed = true
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard isEnabled else { return }
+        pressed = bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        pressed = false
+        if inside { action?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let alpha: CGFloat = pressed ? 0.12 : hovered && !isSelected ? 0.07 : 0
+        if alpha > 0 {
+            NSColor.labelColor.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
+        let color = glyphColor
+        if let badge {
+            drawBadge(badge, color: color)
+            return
+        }
+        guard let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: symbolSize, weight: isSelected ? .medium : .regular)) else { return }
+        let tinted = image.tinted(color)
+        let size = tinted.size
+        if let caption {
+            let text = NSAttributedString(string: caption, attributes: captionAttributes)
+            let textSize = text.size()
+            let x: CGFloat = 10
+            tinted.draw(in: NSRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
+            text.draw(at: NSPoint(x: x + symbolSize + 5, y: ((bounds.height - textSize.height) / 2).rounded()))
+            return
+        }
+        tinted.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
+    }
+
+    /// The text in a rounded outline the size of a symbol, so it sits in the row like one.
+    private func drawBadge(_ text: String, color: NSColor) {
+        let base = NSFont.systemFont(ofSize: 8.5, weight: isSelected ? .heavy : .bold)
+        let font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 8.5) } ?? base
+        let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .kern: 0.3])
+        let size = string.size()
+        let tag = NSRect(x: 0, y: 0, width: ceil(size.width) + 7, height: 14)
+        let rect = tag.offsetBy(dx: ((bounds.width - tag.width) / 2).rounded(), dy: ((bounds.height - tag.height) / 2).rounded())
+        let outline = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3.5, yRadius: 3.5)
+        outline.lineWidth = isSelected ? 1.5 : 1.25
+        color.setStroke()
+        outline.stroke()
+        string.draw(at: NSPoint(x: rect.minX + ((rect.width - size.width) / 2) + 0.15, y: rect.minY + ((rect.height - size.height) / 2).rounded(.down) + 0.5))
+    }
+}
+
+extension CaptureMode {
+    var symbol: String {
+        switch self {
+        case .area: "rectangle.dashed"
+        case .window: "macwindow"
+        case .fullscreen: "display"
+        case .scrolling: "scroll"
+        case .text: "text.viewfinder"
+        case .video: "record.circle"
+        case .gif: "photo.stack"
+        }
     }
 }
 

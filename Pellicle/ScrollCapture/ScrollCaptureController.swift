@@ -44,8 +44,12 @@ final class ScrollCaptureController {
 
     private var limitReached: Bool { (latest?.height ?? 0) >= Self.maxHeight }
 
-    func start(userInitiated: Bool = false) {
+    /// Opens the area picker, or goes straight to the capture bar for an area already picked (global points).
+    func start(userInitiated: Bool = false, area: CGRect? = nil, screen: NSScreen? = nil) {
         guard phase == .idle else { return }
+        if let area {
+            return present(area: area, screen: screen ?? Displays.screenUnderMouse())
+        }
         phase = .selecting
         Task {
             guard let selection = await select(userInitiated: userInitiated) else {
@@ -294,7 +298,7 @@ final class ScrollCaptureController {
                 HUD.show("Couldn't stitch the capture", symbol: "exclamationmark.triangle")
                 return
             }
-            AppCoordinator.shared.didCapture(Capture(kind: .image(image, scale: scale), sourceRect: rect))
+            await AppCoordinator.shared.deliver(Capture(kind: .image(image, scale: scale), sourceRect: rect))
         }
     }
 

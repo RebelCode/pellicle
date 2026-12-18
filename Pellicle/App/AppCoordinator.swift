@@ -1,5 +1,7 @@
 import AppKit
+import Naming
 import OSLog
+import Utilities
 
 final class AppCoordinator {
     static let shared = AppCoordinator()
@@ -13,21 +15,27 @@ final class AppCoordinator {
         switch action {
         case .captureArea:
             capture(userInitiated: userInitiated) { await self.captureArea() }
+        case .captureAreaThen(let after):
+            capture(userInitiated: userInitiated, then: after) { await self.captureArea() }
         case .captureWindow:
             capture(userInitiated: userInitiated) { await self.captureWindow() }
         case .captureFullscreen:
-            capture(userInitiated: userInitiated) { try await CaptureService.shared.captureDisplay(Displays.screenUnderMouse()) }
+            capture(userInitiated: userInitiated) { Shot(capture: try await CaptureService.shared.captureDisplay(Displays.screenUnderMouse())) }
         case .capturePreviousArea:
             guard let rect = settings.lastArea else {
                 HUD.show("No previous area yet", symbol: "rectangle.dashed")
                 return
             }
-            capture(userInitiated: userInitiated) { try await CaptureService.shared.captureRect(rect) }
+            capture(userInitiated: userInitiated) { Shot(capture: try await CaptureService.shared.captureRect(rect)) }
         case .captureScrolling:
             guard ensurePermission(userInitiated: userInitiated) else { return }
             ScrollCaptureController.shared.start(userInitiated: userInitiated)
         case .captureText:
             captureText(userInitiated: userInitiated)
+        case .allInOne:
+            allInOne(userInitiated: userInitiated)
+        case .selfTimer(let seconds):
+            selfTimer(seconds: seconds ?? settings.selfTimerSeconds, userInitiated: userInitiated)
         case .recordScreen, .recordGIF:
             let controller = RecordingController.shared
             guard controller.state != .idle || ensurePermission(userInitiated: userInitiated) else { return }
@@ -63,35 +71,68 @@ final class AppCoordinator {
         }
     }
 
-    /// Returns the capture with fileURL set when the save setting wrote it.
+    /// The after-capture settings, without the name prompt; returns the capture with fileURL set when it was saved.
     @discardableResult
     func didCapture(_ capture: Capture, showQuickAccess: Bool = true) -> Capture {
+        if settings.playSound { OutputService.shared.playShutter() }
+        return finish(capture, plan: plan(for: capture, override: nil), name: nil, showQuickAccess: showQuickAccess)
+    }
+
+    /// Runs the after-capture actions, or only `override`, asking for a file name first when that's turned on.
+    func deliver(_ capture: Capture, then override: AfterCaptureAction? = nil) async {
+        if settings.playSound { OutputService.shared.playShutter() }
+        var plan = plan(for: capture, override: override)
+        var name: String?
+        if plan.save, settings.askForName, lastActionUserInitiated {
+            let output = OutputService.shared
+            let base = output.baseName(for: capture)
+            let fileExtension = output.fileExtension(for: capture)
+            let screen = capture.sourceRect.flatMap { Displays.screen(mostlyContaining: Displays.appKitRect(fromGlobal: $0)) } ?? Displays.screenUnderMouse()
+            if let typed = await NamePromptPanel.ask(defaultName: base, fileExtension: fileExtension, thumbnail: capture.image, on: screen) {
+                name = FilenameTemplate.typedName(typed, fileExtension: fileExtension, fallback: base)
+            } else {
+                plan.save = false
+            }
+        }
+        finish(capture, plan: plan, name: name, showQuickAccess: true)
+    }
+
+    private func plan(for capture: Capture, override: AfterCaptureAction?) -> AfterCapturePlan {
+        AfterCapturePlan(
+            showQuickAccess: settings.afterCaptureShowQuickAccess, copy: settings.afterCaptureCopy,
+            save: settings.afterCaptureSave, annotate: settings.afterCaptureAnnotate,
+            override: override, isVideo: capture.isVideo
+        )
+    }
+
+    @discardableResult
+    private func finish(_ capture: Capture, plan: AfterCapturePlan, name: String?, showQuickAccess: Bool) -> Capture {
         var capture = capture
         let output = OutputService.shared
-        if settings.playSound {
-            output.playShutter()
-        }
-        if settings.afterCaptureSave {
+        if plan.save {
             do {
-                capture.fileURL = try output.save(capture)
+                capture.fileURL = try output.save(capture, name: name)
             } catch {
                 Logger.pellicle.error("Save failed: \(error.localizedDescription, privacy: .public)")
                 HUD.show("Couldn't save the capture", symbol: "exclamationmark.triangle")
             }
         }
-        if settings.afterCaptureCopy {
+        if plan.copy {
             output.copy(capture)
         }
         HistoryStore.shared.add(capture)
-        if settings.afterCaptureShowQuickAccess {
+        if plan.showQuickAccess {
             if showQuickAccess { QuickAccessController.shared.show(capture) }
-        } else if settings.afterCaptureCopy {
+        } else if plan.copy {
             HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
-        } else if capture.fileURL != nil {
-            HUD.show("Saved", symbol: "checkmark.circle")
+        } else if let url = capture.fileURL {
+            HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
         }
-        if settings.afterCaptureAnnotate && !capture.isVideo {
+        if plan.annotate {
             perform(.annotate(capture), userInitiated: lastActionUserInitiated)
+        }
+        if plan.pin {
+            perform(.pin(capture), userInitiated: false)
         }
         return capture
     }
@@ -109,46 +150,103 @@ final class AppCoordinator {
         }
     }
 
-    private func capture(userInitiated: Bool, _ body: @escaping () async throws -> Capture?) {
+    /// A finished still, and whether Control was held to copy it instead.
+    private struct Shot {
+        var capture: Capture
+        var copy = false
+    }
+
+    private func capture(userInitiated: Bool, then override: AfterCaptureAction? = nil, _ body: @escaping () async throws -> Shot?) {
         guard !isCapturing, ensurePermission(userInitiated: userInitiated) else { return }
         isCapturing = true
         Task {
-            defer { isCapturing = false }
+            let shot: Shot?
             do {
-                if let capture = try await body() {
-                    didCapture(capture)
-                }
+                shot = try await body()
             } catch {
                 Logger.pellicle.error("Capture failed: \(error.localizedDescription, privacy: .public)")
                 HUD.show("Capture failed", symbol: "exclamationmark.triangle")
+                shot = nil
             }
+            isCapturing = false
+            if let shot { await deliver(shot.capture, then: shot.copy ? .copy : override) }
         }
     }
 
-    private func captureArea() async -> Capture? {
+    private func captureArea() async -> Shot? {
         guard let selection = await selectWithFocus(.screenshot) else { return nil }
+        if selection.windowID == nil { settings.lastArea = selection.rect }
+        return await still(selection)
+    }
+
+    private func captureWindow() async -> Shot? {
+        guard let selection = await selectWithFocus(.window), selection.windowID != nil else { return nil }
+        return await still(selection)
+    }
+
+    /// The clicked window, the frozen cut-out, or the area taken live.
+    private func still(_ selection: AreaSelection) async -> Shot? {
         do {
+            let capture: Capture
             if let windowID = selection.windowID {
-                return try await CaptureService.shared.captureWindow(windowID)
+                capture = try await CaptureService.shared.captureWindow(windowID)
+            } else if let frozen = selection.frozenCapture {
+                capture = frozen
+            } else {
+                capture = try await CaptureService.shared.captureRect(selection.rect)
             }
-            settings.lastArea = selection.rect
-            if let frozen = selection.frozenCapture { return frozen }
-            return try await CaptureService.shared.captureRect(selection.rect)
+            return Shot(capture: capture, copy: selection.copy)
         } catch {
-            Logger.pellicle.error("Area capture failed: \(error.localizedDescription, privacy: .public)")
+            Logger.pellicle.error("Capture failed: \(error.localizedDescription, privacy: .public)")
             HUD.show("Capture failed", symbol: "exclamationmark.triangle")
             return nil
         }
     }
 
-    private func captureWindow() async -> Capture? {
-        guard let selection = await selectWithFocus(.window), let windowID = selection.windowID else { return nil }
-        do {
-            return try await CaptureService.shared.captureWindow(windowID)
-        } catch {
-            Logger.pellicle.error("Window capture failed: \(error.localizedDescription, privacy: .public)")
-            HUD.show("Capture failed", symbol: "exclamationmark.triangle")
-            return nil
+    /// Waits out the self-timer over the selection, then takes it live, so whatever was opened meanwhile is in the shot.
+    private func timed(_ selection: AreaSelection, seconds: Int) async -> Shot? {
+        guard await SelfTimerCountdown.run(around: selection.rect, seconds: seconds) else { return nil }
+        var live = selection
+        live.frozenCapture = nil
+        return await still(live)
+    }
+
+    private func selfTimer(seconds: Int, userInitiated: Bool) {
+        capture(userInitiated: userInitiated) {
+            guard let selection = await self.selectWithFocus(.selfTimer) else { return nil }
+            return await self.timed(selection, seconds: seconds)
+        }
+    }
+
+    private func allInOne(userInitiated: Bool) {
+        guard !isCapturing, ensurePermission(userInitiated: userInitiated) else { return }
+        isCapturing = true
+        Task {
+            let selection = await AreaSelectionOverlay.selectAllInOne(activating: lastActionUserInitiated)
+            guard let selection, let mode = selection.mode else {
+                isCapturing = false
+                return
+            }
+            if mode.usesArea, selection.windowID == nil { settings.lastArea = selection.rect }
+            switch mode {
+            case .area, .window, .fullscreen:
+                let shot = selection.timer > 0 ? await timed(selection, seconds: selection.timer) : await still(selection)
+                isCapturing = false
+                if let shot { await deliver(shot.capture, then: shot.copy ? .copy : nil) }
+            case .text:
+                var source = selection
+                if selection.timer > 0 { source.frozenCapture = nil }
+                if await SelfTimerCountdown.run(around: selection.rect, seconds: selection.timer) {
+                    await recognizeText(in: source)
+                }
+                isCapturing = false
+            case .scrolling:
+                isCapturing = false
+                ScrollCaptureController.shared.start(userInitiated: lastActionUserInitiated, area: selection.rect, screen: selection.screen)
+            case .video, .gif:
+                isCapturing = false
+                RecordingController.shared.start(gif: mode == .gif, userInitiated: lastActionUserInitiated, area: selection.rect)
+            }
         }
     }
 
@@ -158,15 +256,19 @@ final class AppCoordinator {
         Task {
             defer { isCapturing = false }
             guard let selection = await selectWithFocus(.text) else { return }
-            do {
-                let capture = if let frozen = selection.frozenCapture { frozen } else { try await CaptureService.shared.captureRect(selection.rect) }
-                if let image = capture.image {
-                    await TextCaptureController.shared.recognize(image: image)
-                }
-            } catch {
-                Logger.pellicle.error("Text capture failed: \(error.localizedDescription, privacy: .public)")
-                HUD.show("Capture failed", symbol: "exclamationmark.triangle")
+            await recognizeText(in: selection)
+        }
+    }
+
+    private func recognizeText(in selection: AreaSelection) async {
+        do {
+            let capture = if let frozen = selection.frozenCapture { frozen } else { try await CaptureService.shared.captureRect(selection.rect) }
+            if let image = capture.image {
+                await TextCaptureController.shared.recognize(image: image)
             }
+        } catch {
+            Logger.pellicle.error("Text capture failed: \(error.localizedDescription, privacy: .public)")
+            HUD.show("Capture failed", symbol: "exclamationmark.triangle")
         }
     }
 

@@ -60,7 +60,8 @@ final class RecordingController {
         }
     }
 
-    func start(gif: Bool, userInitiated: Bool = false) {
+    /// Starts with the area picker, or straight at the setup step when `area` was already picked (global points).
+    func start(gif: Bool, userInitiated: Bool = false, area: CGRect? = nil) {
         guard state == .idle else { return }
         state = .selecting
         attempt &+= 1
@@ -68,13 +69,19 @@ final class RecordingController {
         Task {
             let previous = userInitiated ? NSWorkspace.shared.frontmostApplication : nil
             if userInitiated { NSApp.activate() }
-            let selection = await AreaSelectionOverlay.select(purpose: .recording, activating: false)
-            guard attempt == id else { return restoreFocus(previous) }
-            guard let selection else {
-                state = .idle
-                return restoreFocus(previous)
+            let picked: CGRect
+            if let area {
+                picked = area
+            } else {
+                let selection = await AreaSelectionOverlay.select(purpose: .recording, activating: false)
+                guard attempt == id else { return restoreFocus(previous) }
+                guard let selection else {
+                    state = .idle
+                    return restoreFocus(previous)
+                }
+                picked = selection.rect
             }
-            let rect = clipped(selection.rect)
+            let rect = clipped(picked)
             guard let gif = await runSetup(rect: rect, gif: gif, focus: userInitiated), attempt == id else {
                 return restoreFocus(previous)
             }
@@ -460,7 +467,7 @@ final class RecordingController {
         } else if job.gif {
             QuickAccessController.shared.deliverRecordedGIF(capture)
         } else {
-            AppCoordinator.shared.didCapture(capture)
+            await AppCoordinator.shared.deliver(capture)
         }
     }
 

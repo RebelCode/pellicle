@@ -1,12 +1,17 @@
 import Foundation
+import Utilities
 
 enum AppAction {
     case captureArea
+    case captureAreaThen(AfterCaptureAction)
     case captureWindow
     case captureFullscreen
     case capturePreviousArea
     case captureScrolling
     case captureText
+    case allInOne
+    /// nil uses the self-timer length from Settings.
+    case selfTimer(seconds: Int?)
     case recordScreen
     case recordGIF
     case stopRecording
@@ -19,4 +24,15 @@ enum AppAction {
     case closeAllPins
     case restoreQuickAccess
     case editVideo(URL, createdAt: Date)
+}
+
+extension AfterCaptureAction {
+    var title: String {
+        switch self {
+        case .copy: "Copy"
+        case .save: "Save"
+        case .annotate: "Annotate"
+        case .pin: "Pin"
+        }
+    }
 }
