@@ -74,14 +74,7 @@ final class RecordingController {
 
     /// Activates Pellicle for the overlay only when a person triggered the recording, then hands focus back.
     private func select(userInitiated: Bool) async -> AreaSelection? {
-        guard userInitiated else { return await AreaSelectionOverlay.select(purpose: .recording) }
-        let previous = NSWorkspace.shared.frontmostApplication
-        NSApp.activate()
-        let selection = await AreaSelectionOverlay.select(purpose: .recording)
-        if let previous, previous != NSRunningApplication.current {
-            previous.activate(options: [])
-        }
-        return selection
+        await AreaSelectionOverlay.select(purpose: .recording, activating: userInitiated)
     }
 
     private func record(_ job: Job, attempt id: Int, withCountdown: Bool) async {

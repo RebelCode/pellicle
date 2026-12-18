@@ -1,6 +1,7 @@
 #if DEBUG
 import Annotation
 import AppKit
+import Utilities
 import AVFoundation
 import OSLog
 import Utilities
@@ -26,6 +27,7 @@ enum DebugSelfTest {
             case "pin": await pins()
             case "scroll-cancel": await scrollCancel()
             case "scroll-feed": await scrollFeed()
+            case "selection": await selection()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -899,6 +901,106 @@ enum DebugSelfTest {
         }
         check("session ended", !controller.isActive, "")
         panel?.dismiss(animated: false)
+    }
+
+    // MARK: Area selection
+
+    /// Drives the real overlay with events handed straight to its view: draw, resize, move, nudge, ratio, typed size, confirm.
+    private static func selection() async {
+        let settings = SettingsStore.shared
+        settings.confirmSelectionOnRelease = false
+        settings.freezeScreen = true
+        info("screen recording", Permissions.hasScreenRecording ? "granted" : "missing, freeze not tested")
+        let task = Task { await AreaSelectionOverlay.select(purpose: .screenshot, activating: false) }
+        guard let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first }),
+              let overlay = AreaSelectionOverlay.active else {
+            return check("overlay opens", false, "no overlay panel")
+        }
+        let view = panel.overlayView
+        let top = panel.frame.maxY
+        // Points below are global top-left, like every other rect in the app.
+        func event(_ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = [], clicks: Int = 1) -> NSEvent {
+            let screenPoint = NSPoint(x: point.x, y: top - point.y)
+            return NSEvent.mouseEvent(
+                with: type, location: panel.convertPoint(fromScreen: screenPoint), modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                eventNumber: 0, clickCount: clicks, pressure: 1
+            )!
+        }
+        func drag(_ from: CGPoint, _ to: CGPoint, _ flags: NSEvent.ModifierFlags = []) {
+            view.mouseDown(with: event(.leftMouseDown, from, flags))
+            for step in 1...6 {
+                let t = CGFloat(step) / 6
+                view.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), flags))
+            }
+            view.mouseUp(with: event(.leftMouseUp, to, flags))
+        }
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ characters: String = "") {
+            view.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            )!)
+        }
+        func current() -> CGRect? { overlay.selection.map(Displays.globalRect(fromAppKit:)) }
+        func show(_ rect: CGRect?) -> String { rect.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none" }
+
+        drag(CGPoint(x: 200, y: 200), CGPoint(x: 400.4, y: 320.6))
+        check("drag draws a whole-point area", current() == CGRect(x: 200, y: 200, width: 200, height: 121), show(current()))
+        check("release keeps adjusting", overlay.phase == .adjusting, "\(overlay.phase)")
+
+        drag(CGPoint(x: 400, y: 260), CGPoint(x: 460, y: 300))
+        check("right edge resizes width only", current() == CGRect(x: 200, y: 200, width: 260, height: 121), show(current()))
+
+        drag(CGPoint(x: 460, y: 321), CGPoint(x: 500, y: 330), [.shift])
+        if let rect = current() {
+            check("shift on a corner keeps the ratio", abs(rect.width / rect.height - 260.0 / 121) < 0.02, show(rect))
+        }
+
+        let beforeMove = current()
+        drag(CGPoint(x: 300, y: 260), CGPoint(x: 330, y: 250))
+        check("dragging inside moves", current()?.size == beforeMove?.size && current()?.minX == (beforeMove?.minX ?? 0) + 30 && current()?.minY == (beforeMove?.minY ?? 0) - 10, show(current()))
+
+        let beforeAxis = current()
+        drag(CGPoint(x: 300, y: 260), CGPoint(x: 340, y: 268), [.shift])
+        check("shift locks the move to one axis", current()?.minY == beforeAxis?.minY && current()?.minX == (beforeAxis?.minX ?? 0) + 40, show(current()))
+
+        drag(CGPoint(x: 600, y: 500), CGPoint(x: 700, y: 560), [.option])
+        check("option draws from the centre", current() == CGRect(x: 500, y: 440, width: 200, height: 120), show(current()))
+
+        key(124)
+        check("arrow nudges one point", current()?.minX == 501, show(current()))
+        key(125, [.shift])
+        check("shift-arrow nudges ten points", current()?.minY == 450, show(current()))
+        key(124, [.option])
+        check("option-arrow resizes", current()?.width == 201 && current()?.minX == 501, show(current()))
+
+        overlay.setAspect(AspectRatio(width: 16, height: 9))
+        if let rect = current() {
+            check("ratio preset reshapes", abs(rect.width / rect.height - 16.0 / 9) < 0.02, show(rect))
+        }
+        overlay.commitSize(width: 640, height: nil)
+        check("typed width follows the ratio", current()?.size == CGSize(width: 640, height: 360), show(current()))
+        overlay.setAspect(nil)
+        overlay.commitSize(width: 300, height: 200)
+        check("typed size keeps the top-left corner", current()?.size == CGSize(width: 300, height: 200), show(current()))
+
+        let clickInsideBefore = current()
+        view.mouseDown(with: event(.leftMouseDown, CGPoint(x: 1, y: 1)))
+        view.mouseUp(with: event(.leftMouseUp, CGPoint(x: 1, y: 1)))
+        check("a click outside keeps the area", current() == clickInsideBefore, show(current()))
+
+        let expected = current()
+        key(36)
+        let result = await task.value
+        check("return confirms the area", result.map { $0.rect } == expected, show(result?.rect))
+        if let frozen = result?.frozenCapture, let image = frozen.image, let expected {
+            check("frozen capture matches the area", image.width == Int(expected.width * frozen.scale) && image.height == Int(expected.height * frozen.scale),
+                  "\(image.width)x\(image.height) at \(frozen.scale)x")
+        } else {
+            info("frozen capture", Permissions.hasScreenRecording ? "missing" : "skipped without permission")
+        }
+        check("overlay closes", NSApp.windows.compactMap { $0 as? OverlayPanel }.allSatisfy { !$0.isVisible }, "")
     }
 }
 #endif

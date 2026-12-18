@@ -5,6 +5,8 @@ enum WindowPicker {
     struct Item {
         let id: CGWindowID
         let frame: NSRect
+        let owner: String
+        let pid: pid_t
     }
 
     static func windowsOnScreen() -> [Item] {
@@ -14,13 +16,14 @@ enum WindowPicker {
         let pid = ProcessInfo.processInfo.processIdentifier
         return list.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0,
-                  (info[kCGWindowOwnerPID as String] as? pid_t) != pid,
+                  let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner != pid,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
                   let id = info[kCGWindowNumber as String] as? CGWindowID,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsInfo),
                   bounds.width >= 40, bounds.height >= 40 else { return nil }
-            return Item(id: id, frame: Displays.appKitRect(fromGlobal: bounds))
+            let name = info[kCGWindowOwnerName as String] as? String ?? ""
+            return Item(id: id, frame: Displays.appKitRect(fromGlobal: bounds), owner: name, pid: owner)
         }
     }
 
