@@ -209,6 +209,8 @@ enum URLRouter {
             editor.window?.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         }
         if value("beautify") == "1" { model.showsBeautify = true }
+        if value("sidebar") == "inspector" { model.sidebar = .inspector }
+        if value("colors") == "1" { model.debugShowsColorPopover = true }
         if let tool = value("tool").flatMap(EditorTool.init(rawValue:)) { model.tool = tool }
         if let kind = value("select").flatMap(AnnotationItem.Kind.init(rawValue:)) {
             model.selectedID = model.document.items.last { $0.kind == kind }?.id
@@ -221,6 +223,19 @@ enum URLRouter {
         }
         if let size = value("size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2, let window = editor.window {
             window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: size[0], height: size[1])), display: true)
+        }
+        if value("selectAll") == "1" { model.selectAll() }
+        if let rect = value("marquee")?.split(separator: ",").compactMap({ Double($0) }), rect.count == 4 {
+            model.tool = .select
+            editor.canvas.debugMarquee(from: CGPoint(x: rect[0], y: rect[1]), to: CGPoint(x: rect[0] + rect[2], y: rect[1] + rect[3]))
+        }
+        if let kind = value("hover").flatMap(AnnotationItem.Kind.init(rawValue:)) {
+            model.tool = .select
+            editor.canvas.debugHover(model.document.items.last { $0.kind == kind }?.id)
+        }
+        if let zoom = value("zoom").flatMap(Double.init) {
+            let pan = value("pan")?.split(separator: ",").compactMap { Double($0) } ?? []
+            editor.canvas.debugSetViewport(zoom: zoom, offset: pan.count == 2 ? CGPoint(x: pan[0], y: pan[1]) : .zero)
         }
     }
 
