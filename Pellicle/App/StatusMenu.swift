@@ -33,6 +33,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             AppCoordinator.shared.perform(.openFile(nil), userInitiated: true)
         }
         menu.addItem(openItem)
+        for binding in Hotkeys.bindings(in: .quickAccess) {
+            let item = menuItem(title: binding.title) {
+                AppCoordinator.shared.perform(binding.action, userInitiated: true)
+            }
+            item.setShortcut(for: binding.name)
+            menu.addItem(item)
+        }
         pinsItem.submenu = pinsMenu
         menu.addItem(pinsItem)
         menu.addItem(.separator())

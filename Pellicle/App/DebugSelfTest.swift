@@ -3,6 +3,7 @@ import Annotation
 import AppKit
 import AVFoundation
 import OSLog
+import Utilities
 
 /// In-process checks run from the -pellicleURL launch argument. Everything is driven by calling the app's own
 /// methods or handing events straight to a view, so nothing reaches the system's input; results go to a JSON file.
@@ -17,6 +18,7 @@ enum DebugSelfTest {
             case "record": await record(gif: options["gif"] == "1", seconds: Double(options["seconds"] ?? "") ?? 3)
             case "record-race": await recordRace(cancelAfter: Double(options["cancelAt"] ?? "") ?? 0.4)
             case "qao-save": await quickAccessSave()
+            case "qao-stack": await quickAccessStack()
             case "colour": await colourPanel()
             case "undo": await undoRuns()
             case "editor": await editorTools()
@@ -190,6 +192,88 @@ enum DebugSelfTest {
         check("file a copy would hand over exists", copied.map { FileManager.default.fileExists(atPath: $0.path) } ?? false, copied?.lastPathComponent ?? "nil")
         info("cleanup", ([source.path] + added.map { folder.appendingPathComponent($0).path }).joined(separator: "\n"))
         panel.dismiss(animated: false)
+    }
+
+    /// C4: sizing, stacking, the context menu, swipe outcomes, Close All, restore and Option to keep a card open.
+    private static func quickAccessStack() async {
+        let settings = SettingsStore.shared
+        let saves = QuietMode.directory("Saves") ?? FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-qao-saves")
+        try? FileManager.default.createDirectory(at: saves, withIntermediateDirectories: true)
+        settings.saveFolder = saves
+        settings.quickAccessSize = .medium
+        let controller = QuickAccessController.shared
+        func image(_ width: Int, _ height: Int) -> CGImage {
+            let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setFillColor(red: 0.3, green: 0.5, blue: 0.8, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            return context.makeImage()!
+        }
+        let shapes: [(Int, Int, CGFloat)] = [(2880, 1800, 2), (1600, 12_000, 2), (60, 40, 1)]
+        for (width, height, scale) in shapes {
+            controller.show(Capture(kind: .image(image(width, height), scale: scale)))
+        }
+        await pause(0.8)
+        check("three cards", quickAccessPanels.count == 3, "\(quickAccessPanels.count)")
+        let panels = controller.debugPanels
+        for (panel, shape) in zip(panels, shapes) {
+            let content = CGSize(width: CGFloat(shape.0) / shape.2, height: CGFloat(shape.1) / shape.2)
+            let expected = QuickAccessLayout.cardSize(for: content, size: .medium)
+            check("card size \(shape.0)x\(shape.1)", panel.cardSize == expected, "\(panel.cardSize) expected \(expected)")
+        }
+        let padding = QuickAccessPanel.shadowPadding
+        let cards: [NSRect] = panels.map { $0.frame.insetBy(dx: padding, dy: padding) }
+        var ordered = cards.count == 3
+        for index in cards.indices.dropFirst() where cards[index].minY <= cards[index - 1].maxY {
+            ordered = false
+        }
+        let visibleFrame: NSRect = NSScreen.screens.first { $0.frame.intersects(cards.first ?? .zero) }?.visibleFrame ?? .zero
+        check("stacked bottom up without overlap", ordered, cards.map { NSStringFromRect($0) }.joined(separator: " "))
+        check("cards inside the visible frame", cards.allSatisfy { visibleFrame.contains($0) }, NSStringFromRect(visibleFrame))
+
+        guard let first = panels.first else { return }
+        let titles = first.debugMenuTitles
+        info("image menu", titles.joined(separator: " | "))
+        let expectedTitles = ["Copy", "Copy and Keep Open", "Save", "Save As…", "Annotate", "Pin to Screen", "Quick Look", "Show in Finder", "Move to Trash", "Close", "Close All"]
+        check("image menu items", expectedTitles.allSatisfy { title in titles.contains { $0.hasPrefix(title) } }, "")
+        check("trash disabled before saving", titles.contains("Move to Trash (disabled)"), "")
+
+        first.debugPerform(.save, keepOpen: true)
+        await pause(0.4)
+        let savedURL = first.capture.fileURL
+        check("option-save keeps the card", first.isVisible && quickAccessPanels.count == 3, "visible \(quickAccessPanels.count)")
+        check("saved file exists", savedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false, savedURL?.lastPathComponent ?? "nil")
+        check("trash enabled once saved", first.debugMenuTitles.contains("Move to Trash"), "")
+
+        let edge: CGFloat = settings.quickAccessCorner == .bottomLeft ? -1 : 1
+        let swiped = panels[1]
+        let swipedID = swiped.capture.id
+        swiped.applySwipe(offset: 60 * edge)
+        swiped.finishSwipe(offset: 60 * edge, velocity: 0)
+        await pause(0.6)
+        check("short swipe settles back", swiped.isVisible && swiped.frame == swiped.restingFrame, NSStringFromRect(swiped.frame))
+        swiped.applySwipe(offset: 160 * edge)
+        swiped.finishSwipe(offset: 160 * edge, velocity: 0)
+        await pause(0.6)
+        check("swipe to the edge closes", !swiped.isVisible && quickAccessPanels.count == 2, "visible \(quickAccessPanels.count)")
+        check("closed card can be restored", controller.recentlyClosed.last?.id == swipedID, "")
+
+        let saveSwiped = panels[2]
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? [])
+        saveSwiped.finishSwipe(offset: -160 * edge, velocity: 0)
+        await pause(0.6)
+        let added = Set((try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? []).subtracting(before)
+        check("swipe away from the edge saves and closes", added.count == 1 && !saveSwiped.isVisible, "added \(added.sorted())")
+
+        controller.closeAll()
+        await pause(0.6)
+        check("close all", quickAccessPanels.isEmpty, "visible \(quickAccessPanels.count)")
+        let lastClosed = controller.recentlyClosed.last?.id
+        controller.restoreLast()
+        await pause(0.8)
+        check("restore brings back the last card", quickAccessPanels.count == 1 && quickAccessPanels.first?.capture.id == lastClosed, "visible \(quickAccessPanels.count)")
+        quickAccessPanels.forEach { $0.dismiss(animated: false) }
+        info("cleanup", saves.path)
     }
 
     private static func buttons(in view: NSView?) -> [NSButton] {

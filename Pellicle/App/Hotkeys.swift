@@ -11,16 +11,18 @@ extension KeyboardShortcuts.Name {
     static let recordGIF = Self("recordGIF")
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
+    static let restoreQuickAccess = Self("restoreQuickAccess")
 }
 
 enum Hotkeys {
     enum Group: CaseIterable {
-        case capture, record, pins
+        case capture, record, quickAccess, pins
 
         var title: String {
             switch self {
             case .capture: "Screenshots"
             case .record: "Recording"
+            case .quickAccess: "Quick Access"
             case .pins: "Pinned Screenshots"
             }
         }
@@ -42,6 +44,7 @@ enum Hotkeys {
         Binding(title: "Capture Text", name: .captureText, action: .captureText, group: .capture),
         Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
+        Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),
         Binding(title: "Show or Hide Pins", name: .togglePins, action: .togglePins, group: .pins),
         Binding(title: "Close All Pins", name: .closeAllPins, action: .closeAllPins, group: .pins),
     ]

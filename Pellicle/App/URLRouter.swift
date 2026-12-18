@@ -3,6 +3,7 @@ import AppKit
 import Annotation
 #endif
 import Imaging
+import Utilities
 import OSLog
 
 enum URLRouter {
@@ -100,9 +101,12 @@ enum URLRouter {
         case "debug/about":
             AboutWindowController.show(behindOthers: true)
         case "debug/show-qao":
-            guard let capture = loadCapture(fileURL("file")) else { return }
-            let hover = value("hover") == "1"
-            QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: value("progress").flatMap(Double.init))
+            showQuickAccess(
+                files: (value("file") ?? "").split(separator: ",").map { URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath) },
+                hover: value("hover") == "1", progress: value("progress").flatMap(Double.init),
+                size: value("size").flatMap(QuickAccessSize.init), corner: value("corner").flatMap(QuickAccessCorner.init),
+                swipe: value("swipe").flatMap(Double.init)
+            )
         case "debug/ocr":
             runOCR(file: fileURL("file"), out: fileURL("out"))
         case "debug/pin":
@@ -157,6 +161,23 @@ enum URLRouter {
             )
         default:
             Logger.pellicle.error("Unknown URL route \(route, privacy: .public)")
+        }
+    }
+
+    /// Shows one card per file, oldest first; swipe holds the newest card part way through a swipe.
+    private static func showQuickAccess(files: [URL], hover: Bool, progress: Double?, size: QuickAccessSize?, corner: QuickAccessCorner?, swipe: Double?) {
+        let settings = SettingsStore.shared
+        if let size { settings.quickAccessSize = size }
+        if let corner { settings.quickAccessCorner = corner }
+        Task {
+            for url in files {
+                guard let capture = loadCapture(url) else { continue }
+                QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: progress)
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            guard let swipe, let panel = QuickAccessController.shared.debugPanels.last else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            panel.applySwipe(offset: swipe)
         }
     }
 

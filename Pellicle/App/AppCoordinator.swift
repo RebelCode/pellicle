@@ -57,6 +57,8 @@ final class AppCoordinator {
             PinController.shared.toggleHidden()
         case .closeAllPins:
             PinController.shared.closeAll()
+        case .restoreQuickAccess:
+            QuickAccessController.shared.restoreLast()
         }
     }
 

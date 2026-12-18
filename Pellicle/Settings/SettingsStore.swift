@@ -2,6 +2,7 @@ import Foundation
 import Imaging
 import Naming
 import Observation
+import Utilities
 
 enum CaptureScale: String, CaseIterable {
     case native
@@ -42,6 +43,7 @@ final class SettingsStore {
     var quickAccessCorner: QuickAccessCorner { didSet { defaults.set(quickAccessCorner.rawValue, forKey: "quickAccessCorner") } }
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
+    var quickAccessSize: QuickAccessSize { didSet { defaults.set(quickAccessSize.rawValue, forKey: "quickAccessSize") } }
 
 
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
@@ -94,6 +96,7 @@ final class SettingsStore {
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         hasCompletedOnboarding = bool("hasCompletedOnboarding", false)
+        quickAccessSize = defaults.string(forKey: "quickAccessSize").flatMap(QuickAccessSize.init) ?? .medium
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264

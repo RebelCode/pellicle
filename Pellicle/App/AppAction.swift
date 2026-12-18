@@ -17,4 +17,5 @@ enum AppAction {
     case pin(Capture)
     case togglePins
     case closeAllPins
+    case restoreQuickAccess
 }
