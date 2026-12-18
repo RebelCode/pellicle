@@ -42,7 +42,7 @@ scripts/build.sh
 open build/Pellicle.app
 ```
 
-`scripts/build.sh` produces a Release build in `build/Pellicle.app`. Set `CONFIGURATION=Debug` for a debug build.
+`scripts/build.sh` produces a Release build in `build/Pellicle.app`. Set `CONFIGURATION=Debug` for a debug build. `NOTARY_PROFILE=<profile> scripts/release.sh` builds a signed, notarised DMG with a Developer ID certificate.
 
 macOS ties the Screen Recording permission to the app's signature. An ad-hoc signed build asks again after every rebuild, so for day-to-day use sign with your own certificate by creating `Config/Local.xcconfig`:
 
