@@ -204,7 +204,15 @@ final class QuickAccessView: NSView, NSDraggingSource {
         let inset: CGFloat = 7
         let centredOnButtons = inset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
         infoBadge.setFrameOrigin(NSPoint(x: card.minX + inset, y: card.minY + centredOnButtons))
-        durationBadge.setFrameOrigin(NSPoint(x: card.maxX - inset - durationBadge.frame.width, y: card.minY + centredOnButtons))
+        durationBadge.setFrameOrigin(durationBadgeOrigin(in: card))
+    }
+
+    /// Bottom right, moved left of the trim button while the controls show so the two never overlap.
+    private func durationBadgeOrigin(in card: NSRect) -> NSPoint {
+        let inset: CGFloat = 7
+        let centredOnButtons = inset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
+        let trimRoom = capture.isVideo && isHovering && !isConverting ? QuickAccessButton.cornerSize + 6 : 0
+        return NSPoint(x: card.maxX - inset - trimRoom - durationBadge.frame.width, y: card.minY + centredOnButtons)
     }
 
     override func updateTrackingAreas() {
@@ -316,10 +324,12 @@ final class QuickAccessView: NSView, NSDraggingSource {
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 controls.animator().alphaValue = alpha
                 if capture.image != nil { infoBadge.animator().alphaValue = alpha }
+                durationBadge.animator().setFrameOrigin(durationBadgeOrigin(in: cardRect))
             }
         } else {
             controls.alphaValue = alpha
             if capture.image != nil { infoBadge.alphaValue = alpha }
+            durationBadge.setFrameOrigin(durationBadgeOrigin(in: cardRect))
         }
     }
 
