@@ -120,6 +120,10 @@ final class EditorModel {
 
     let capture: Capture
     let baseImage: CGImage
+    /// The name the window and the document chip show.
+    var name: String
+    /// The .pellicle file this editor saves to, once it was opened from one or saved as one.
+    var documentURL: URL?
 
     var document: AnnotationDocument {
         didSet {
@@ -190,11 +194,15 @@ final class EditorModel {
 
     private(set) var history = UndoHistory<AnnotationDocument>()
 
-    init?(capture: Capture) {
-        guard let image = capture.image else { return nil }
+    /// A restoration brings back the annotations saved for the capture, on the image they were drawn on.
+    init?(capture: Capture, name: String, restoring restoration: EditableDocuments.Restoration? = nil, documentURL: URL? = nil) {
+        guard let image = restoration?.baseImage ?? capture.image else { return nil }
         self.capture = capture
+        self.name = name
+        self.documentURL = documentURL
         baseImage = image
-        let document = AnnotationDocument(image: image, scale: capture.scale, baseImageURL: capture.fileURL)
+        var document = restoration?.document ?? AnnotationDocument(image: image, scale: capture.scale)
+        document.baseImageURL = capture.fileURL
         self.document = document
         exportedDocument = document
     }

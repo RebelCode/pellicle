@@ -75,6 +75,18 @@ enum URLRouter {
             if activate { NSApp.activate() }
             guard let editor = EditorWindowController.open(capture: capture, focus: activate) else { return }
             configureEditor(editor, value: value)
+        case "debug/history-annotated":
+            applyAppearance(value("appearance"))
+            DocumentsDebug.seedAnnotated(
+                files: (value("file") ?? "").split(separator: ",").map { URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath) },
+                show: value("show") ?? "history", size: size(value), out: fileURL("out")
+            )
+        case "debug/open-history":
+            applyAppearance(value("appearance"))
+            DocumentsDebug.openRecord(index: value("index").flatMap(Int.init) ?? 0, size: size(value))
+        case "debug/save-document":
+            applyAppearance(value("appearance"))
+            DocumentsDebug.saveDocument(file: fileURL("file"), out: fileURL("out"), size: size(value))
         case "debug/render-editor":
             renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
@@ -248,6 +260,11 @@ enum URLRouter {
         guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
               let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init), w > 0, h > 0 else { return nil }
         return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private static func size(_ value: (String) -> String?) -> CGSize? {
+        guard let parts = value("size")?.split(separator: "x").compactMap({ Double($0) }), parts.count == 2 else { return nil }
+        return CGSize(width: parts[0], height: parts[1])
     }
 
     private static func applyAppearance(_ name: String?) {

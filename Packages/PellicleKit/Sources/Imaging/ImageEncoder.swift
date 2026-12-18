@@ -59,8 +59,15 @@ public enum ImageEncoder {
 
     /// Loads the first image in the file and derives its scale from the DPI metadata (144 DPI = 2x).
     public static func load(contentsOf url: URL) -> (image: CGImage, scale: CGFloat)? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap(load(from:))
+    }
+
+    public static func load(data: Data) -> (image: CGImage, scale: CGFloat)? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap(load(from:))
+    }
+
+    private static func load(from source: CGImageSource) -> (image: CGImage, scale: CGFloat)? {
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let dpi = (properties?[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
         return (image, max(1, (dpi / 72).rounded()))

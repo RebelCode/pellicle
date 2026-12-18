@@ -135,7 +135,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let store = HistoryStore.shared
         switch record.kind {
         case .image:
-            guard let capture = store.capture(for: record) else { return }
+            guard let capture = store.capture(for: record) else { return HUD.show("The capture's file is missing", symbol: "exclamationmark.triangle") }
             AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
         case .video where record.isGIF:
             NSWorkspace.shared.open(store.fileURL(for: record))
@@ -148,7 +148,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let size = "\(record.pointWidth) \u{00D7} \(record.pointHeight)"
         switch record.kind {
         case .image:
-            return "Screenshot, \(size)"
+            return record.editedAt == nil ? "Screenshot, \(size)" : "Annotated screenshot, \(size)"
         case .video:
             let seconds = Int((record.duration ?? 0).rounded())
             return "\(record.isGIF ? "GIF" : "Recording"), \(seconds / 60):\(String(format: "%02d", seconds % 60))"

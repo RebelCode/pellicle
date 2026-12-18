@@ -58,6 +58,14 @@ final class QuickAccessController {
         show(capture)
     }
 
+    /// A closed card brought back after its capture was annotated shows, copies and drags the annotated image.
+    func updateClosedCard(_ id: UUID, image: CGImage, scale: CGFloat) {
+        for index in recentlyClosed.indices where recentlyClosed[index].id == id {
+            recentlyClosed[index].kind = .image(image, scale: scale)
+            recentlyClosed[index].fileURL = nil
+        }
+    }
+
     private func remember(_ capture: Capture) {
         recentlyClosed.removeAll { $0.id == capture.id }
         recentlyClosed.append(capture)

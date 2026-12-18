@@ -7,6 +7,7 @@ struct EditorActions {
     var copy: () -> Void
     var save: () -> Void
     var saveAs: () -> Void
+    var saveDocument: () -> Void
     var done: () -> Void
     var fileForDragging: () -> URL?
     var zoom: (ZoomCommand) -> Void
@@ -220,7 +221,6 @@ struct EditorTrailingBar: View {
 struct EditorContentView: View {
     @Bindable var model: EditorModel
     let canvas: EditorCanvasView
-    let name: String
     let actions: EditorActions
 
     var body: some View {
@@ -243,7 +243,7 @@ struct EditorContentView: View {
                 }
             }
             Divider()
-            BottomBar(model: model, name: name, actions: actions)
+            BottomBar(model: model, actions: actions)
         }
     }
 }
@@ -1021,20 +1021,21 @@ private struct OptionChip: View {
 
 private struct BottomBar: View {
     @Bindable var model: EditorModel
-    let name: String
     let actions: EditorActions
 
     var body: some View {
         HStack(spacing: 10) {
-            DocumentChip(model: model, name: name, fileForDragging: actions.fileForDragging)
+            DocumentChip(model: model, fileForDragging: actions.fileForDragging)
             Divider().frame(height: 20)
             ZoomMenu(model: model, zoom: actions.zoom)
             Spacer(minLength: 12)
             Button("Copy", action: actions.copy)
                 .help("Copy the image (⇧⌘C)")
             Menu {
-                Button("Save As…", action: actions.saveAs)
+                Button("Save Image As\u{2026}", action: actions.saveAs)
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Save as Pellicle Document\u{2026}", action: actions.saveDocument)
+                    .keyboardShortcut("s", modifiers: [.command, .option])
             } label: {
                 Text("Save")
             } primaryAction: {
@@ -1042,7 +1043,7 @@ private struct BottomBar: View {
             }
             .menuStyle(.button)
             .fixedSize()
-            .help("Save to the capture folder (⌘S)")
+            .help(model.documentURL == nil ? "Save to the capture folder (⌘S)" : "Save \u{201C}\(model.name)\u{201D} (⌘S)")
             Button("Done", action: actions.done)
                 .buttonStyle(.borderedProminent)
                 .help("Copy the image and close (⌘↩)")
@@ -1058,7 +1059,6 @@ private struct BottomBar: View {
 /// The image as a draggable document: thumbnail, name and pixel size.
 private struct DocumentChip: View {
     @Bindable var model: EditorModel
-    let name: String
     let fileForDragging: () -> URL?
     @State private var isHovering = false
 
@@ -1066,7 +1066,7 @@ private struct DocumentChip: View {
         HStack(spacing: 9) {
             thumbnail
             VStack(alignment: .leading, spacing: 1) {
-                Text(name)
+                Text(model.name)
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1089,7 +1089,7 @@ private struct DocumentChip: View {
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .help("Drag into another app to share the image")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), \(dimensions). Drag to share the image")
+        .accessibilityLabel("\(model.name), \(dimensions). Drag to share the image")
     }
 
     private var dimensions: String {

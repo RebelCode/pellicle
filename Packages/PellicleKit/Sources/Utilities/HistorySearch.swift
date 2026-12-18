@@ -29,7 +29,7 @@ public enum HistorySearch {
     static func searchableText(of record: HistoryRecord, dateTexts: [String]) -> String {
         let kind: String
         switch record.kind {
-        case .image: kind = "screenshot image"
+        case .image: kind = record.editedAt == nil ? "screenshot image" : "screenshot image annotated edited"
         case .video: kind = record.isGIF ? "gif animation recording" : "recording video movie"
         }
         let size = "\(record.pointWidth)x\(record.pointHeight) \(record.pointWidth)\u{00D7}\(record.pointHeight)"

@@ -193,20 +193,22 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         case textBackground
     }
 
-    /// Options added after the first release decode to their defaults; the old text background flag becomes the pill style.
+    /// Saved documents outlive the build that wrote them: fields added later, or missing, fall back to their defaults,
+    /// and the old text background flag becomes the pill style. Only the kind is required.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        kind = try container.decode(Kind.self, forKey: .kind)
-        start = try container.decode(CGPoint.self, forKey: .start)
-        end = try container.decode(CGPoint.self, forKey: .end)
-        points = try container.decode([CGPoint].self, forKey: .points)
-        color = try container.decode(RGBAColor.self, forKey: .color)
-        lineWidth = try container.decode(CGFloat.self, forKey: .lineWidth)
-        filled = try container.decode(Bool.self, forKey: .filled)
-        cornerRadius = try container.decode(CGFloat.self, forKey: .cornerRadius)
-        text = try container.decode(String.self, forKey: .text)
-        fontSize = try container.decode(CGFloat.self, forKey: .fontSize)
+        let defaults = AnnotationItem(kind: try container.decode(Kind.self, forKey: .kind))
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? defaults.id
+        kind = defaults.kind
+        start = try container.decodeIfPresent(CGPoint.self, forKey: .start) ?? defaults.start
+        end = try container.decodeIfPresent(CGPoint.self, forKey: .end) ?? defaults.end
+        points = try container.decodeIfPresent([CGPoint].self, forKey: .points) ?? defaults.points
+        color = try container.decodeIfPresent(RGBAColor.self, forKey: .color) ?? defaults.color
+        lineWidth = try container.decodeIfPresent(CGFloat.self, forKey: .lineWidth) ?? defaults.lineWidth
+        filled = try container.decodeIfPresent(Bool.self, forKey: .filled) ?? defaults.filled
+        cornerRadius = try container.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? defaults.cornerRadius
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? defaults.text
+        fontSize = try container.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? defaults.fontSize
         arrowStyle = try container.decodeIfPresent(ArrowStyle.self, forKey: .arrowStyle) ?? .standard
         control = try container.decodeIfPresent(CGPoint.self, forKey: .control)
         dash = try container.decodeIfPresent(LineDash.self, forKey: .dash) ?? .solid
@@ -334,13 +336,22 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        baseImageURL = try container.decodeIfPresent(URL.self, forKey: .baseImageURL)
+        baseImageURL = try? container.decodeIfPresent(URL.self, forKey: .baseImageURL)
         size = try container.decode(CGSize.self, forKey: .size)
-        scale = try container.decode(CGFloat.self, forKey: .scale)
-        items = try container.decode([AnnotationItem].self, forKey: .items)
+        scale = try container.decodeIfPresent(CGFloat.self, forKey: .scale) ?? 1
+        // Items of a kind this build doesn't know are dropped instead of failing the whole document.
+        items = try container.decodeIfPresent([LossyItem].self, forKey: .items)?.compactMap(\.item) ?? []
         crop = try container.decodeIfPresent(CGRect.self, forKey: .crop)
-        style = try container.decode(BeautifyStyle.self, forKey: .style)
+        style = try container.decodeIfPresent(BeautifyStyle.self, forKey: .style) ?? BeautifyStyle()
         counterStart = try container.decodeIfPresent(Int.self, forKey: .counterStart) ?? 1
+    }
+
+    private struct LossyItem: Decodable {
+        let item: AnnotationItem?
+
+        init(from decoder: Decoder) throws {
+            item = try? AnnotationItem(from: decoder)
+        }
     }
 
     public init(image: CGImage, scale: CGFloat, baseImageURL: URL? = nil) {
@@ -374,5 +385,33 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(self)
+    }
+
+    /// True when nothing sits on top of the image: no items, no crop and no background.
+    public var isPlain: Bool { items.isEmpty && crop == nil && !style.enabled }
+
+    /// True when the document describes an image of this many pixels, so it can be laid back on top of it.
+    public func fits(pixelWidth: Int, pixelHeight: Int) -> Bool {
+        guard scale.isFinite, scale > 0, scale <= 8, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return false
+        }
+        return abs(size.width * scale - CGFloat(pixelWidth)) < 1.5 && abs(size.height * scale - CGFloat(pixelHeight)) < 1.5
+    }
+}
+
+// A style saved by an older build keeps its fields; ones added later fall back to their defaults.
+
+extension BeautifyStyle {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = BeautifyStyle()
+        self.init(
+            enabled: try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled,
+            padding: try container.decodeIfPresent(CGFloat.self, forKey: .padding) ?? defaults.padding,
+            background: (try? container.decodeIfPresent(Background.self, forKey: .background)) ?? defaults.background,
+            cornerRadius: try container.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? defaults.cornerRadius,
+            shadow: try container.decodeIfPresent(Bool.self, forKey: .shadow) ?? defaults.shadow,
+            aspect: (try? container.decodeIfPresent(Aspect.self, forKey: .aspect)) ?? defaults.aspect
+        )
     }
 }

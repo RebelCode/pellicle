@@ -1,4 +1,5 @@
 import AVFoundation
+import Annotation
 import AppKit
 import ImageIO
 import Imaging
@@ -15,6 +16,7 @@ final class HistoryStore {
     private(set) var isLoaded = false
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var isIndexing = false
+    @ObservationIgnored private var documentWrite: Task<Void, Never>?
     @ObservationIgnored let directory: URL
 
     init() {
@@ -120,16 +122,88 @@ final class HistoryStore {
     func fileURL(for record: HistoryRecord) -> URL { directory.appendingPathComponent(record.fileName) }
     func thumbnailURL(for record: HistoryRecord) -> URL { directory.appendingPathComponent(record.thumbnailName) }
 
+    func documentURL(for id: UUID) -> URL { directory.appendingPathComponent("\(id.uuidString)-document.json") }
+
+    func record(for id: UUID) -> HistoryRecord? { records.first { $0.id == id } }
+
+    /// The capture as it was taken, keeping the record's id so its saved annotations can find it.
     func capture(for record: HistoryRecord) -> Capture? {
         let url = fileURL(for: record)
         switch record.kind {
         case .image:
             guard let loaded = ImageEncoder.load(contentsOf: url) else { return nil }
-            return Capture(kind: .image(loaded.image, scale: loaded.scale))
+            return Capture(id: record.id, kind: .image(loaded.image, scale: loaded.scale), createdAt: record.createdAt)
         case .video:
             let gif = url.pathExtension.lowercased() == "gif" ? url : nil
-            return Capture(kind: .video(url, gifURL: gif), fileURL: url)
+            return Capture(id: record.id, kind: .video(url, gifURL: gif), fileURL: url, createdAt: record.createdAt)
         }
+    }
+
+    /// The screenshot as last annotated, which Copy, Pin and drag hand out; the original when it has no annotations.
+    func flattenedCapture(for record: HistoryRecord) -> Capture? {
+        guard let capture = capture(for: record) else { return nil }
+        guard record.editedAt != nil, let image = capture.image,
+              let data = try? Data(contentsOf: documentURL(for: record.id)),
+              let document = try? EditableDocument.decode(data),
+              document.fits(pixelWidth: image.width, pixelHeight: image.height),
+              let rendered = AnnotationRenderer.render(document, baseImage: image) else { return capture }
+        return Capture(id: record.id, kind: .image(rendered, scale: document.scale), createdAt: record.createdAt)
+    }
+
+    /// A file to drag out of History: the stored file, or a render of its annotations in the cache folder.
+    func fileForDragging(_ record: HistoryRecord) -> URL {
+        guard let editedAt = record.editedAt, let capture = flattenedCapture(for: record) else { return fileURL(for: record) }
+        let folder = OutputService.shared.cacheDirectory
+            .appendingPathComponent("History-\(record.id.uuidString)-\(Int(editedAt.timeIntervalSince1970))", isDirectory: true)
+        let url = folder.appendingPathComponent(OutputService.shared.baseName(for: capture)).appendingPathExtension("png")
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        return (try? OutputService.shared.save(capture, to: url)) ?? fileURL(for: record)
+    }
+
+    /// Keeps a screenshot's annotations next to it, or drops them when document is nil, and redraws its
+    /// thumbnail from preview. The record changes once the files are written, so History reloads the new thumbnail.
+    func storeDocument(_ document: Data?, preview: CGImage, for id: UUID) {
+        guard var record = record(for: id), record.kind == .image, document != nil || record.editedAt != nil,
+              let thumbnail = Self.thumbnail(of: preview).flatMap({ try? ImageEncoder.encode($0, as: .png) }) else { return }
+        record.editedAt = document == nil ? nil : Date()
+        let documentURL = documentURL(for: id)
+        let thumbnailURL = thumbnailURL(for: record)
+        let directory = directory
+        let updated = record
+        let previous = documentWrite
+        documentWrite = Task {
+            await previous?.value
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    if let document {
+                        try document.write(to: documentURL, options: .atomic)
+                    } else {
+                        try? FileManager.default.removeItem(at: documentURL)
+                    }
+                    try thumbnail.write(to: thumbnailURL, options: .atomic)
+                    try Self.writeRecord(updated, to: directory)
+                }.value
+                guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+                records[index].editedAt = updated.editedAt
+            } catch {
+                Logger.pellicle.error("Saving annotations failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// The image scaled down to fit maxPixelSize on its longer side.
+    nonisolated static func thumbnail(of image: CGImage, maxPixelSize: CGFloat = 400) -> CGImage? {
+        let ratio = min(1, maxPixelSize / CGFloat(max(image.width, image.height, 1)))
+        let width = max(1, Int((CGFloat(image.width) * ratio).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * ratio).rounded()))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     /// Reads the text in screenshots one at a time in the background, so search can find them by their words.
@@ -156,7 +230,7 @@ final class HistoryStore {
     private var deletedDirectory: URL { directory.appendingPathComponent("Deleted", isDirectory: true) }
 
     private func fileNames(of record: HistoryRecord) -> [String] {
-        [record.fileName, record.thumbnailName, "\(record.id.uuidString).json"]
+        [record.fileName, record.thumbnailName, "\(record.id.uuidString).json", "\(record.id.uuidString)-document.json"]
     }
 
     private func prune() {
@@ -178,7 +252,7 @@ final class HistoryStore {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("Deleted", isDirectory: true))
         let decoder = decoder
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "json" }
+        return urls.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix("-document.json") }
             .compactMap { try? decoder.decode(HistoryRecord.self, from: Data(contentsOf: $0)) }
             .filter(\.hasExpectedFileNames)
     }

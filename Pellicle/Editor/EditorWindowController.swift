@@ -25,29 +25,74 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         return openControllers.first { $0.window?.isMainWindow == true || $0.window?.isKeyWindow == true }?.model
     }
 
-    /// Opens an editor for an image capture. Without focus the window goes behind other windows and the app stays inactive.
+    /// Opens an editor for an image capture with its saved annotations, or brings forward the editor it's already in.
+    /// Without focus the window goes behind other windows and the app stays inactive.
     @discardableResult
     static func open(capture: Capture, focus: Bool = true) -> EditorWindowController? {
-        guard let model = EditorModel(capture: capture) else {
+        if let open = openControllers.first(where: { $0.model.capture.id == capture.id && $0.model.documentURL == nil }) {
+            open.bringForward(focus: focus)
+            return open
+        }
+        let name = capture.fileURL?.deletingPathExtension().lastPathComponent ?? OutputService.shared.baseName(for: capture)
+        let restoration = EditableDocuments.shared.restoration(for: capture)
+        guard let model = EditorModel(capture: capture, name: name, restoring: restoration) else {
             HUD.show("Only images can be annotated", symbol: "exclamationmark.triangle")
             return nil
         }
+        return open(model, focus: focus)
+    }
+
+    /// Opens a .pellicle document with every annotation editable.
+    @discardableResult
+    static func open(documentAt url: URL, focus: Bool = true) -> EditorWindowController? {
+        let url = url.standardizedFileURL
+        if let open = openControllers.first(where: { $0.model.documentURL?.standardizedFileURL == url }) {
+            open.bringForward(focus: focus)
+            return open
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        switch EditableDocuments.shared.readPackage(at: url) {
+        case .success(let restoration):
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+            let capture = Capture(kind: .image(restoration.baseImage, scale: restoration.document.scale), createdAt: modified)
+            guard let model = EditorModel(capture: capture, name: name, restoring: restoration, documentURL: url) else { return nil }
+            return open(model, focus: focus)
+        case .failure(.newerVersion):
+            HUD.show("\u{201C}\(name)\u{201D} needs a newer Pellicle", symbol: "exclamationmark.triangle")
+        case .failure(.missingImage):
+            HUD.show("The image in \u{201C}\(name)\u{201D} is missing", symbol: "exclamationmark.triangle")
+        case .failure(.damaged):
+            HUD.show("\u{201C}\(name)\u{201D} is damaged", symbol: "exclamationmark.triangle")
+        }
+        return nil
+    }
+
+    private static func open(_ model: EditorModel, focus: Bool) -> EditorWindowController {
         let controller = EditorWindowController(model: model)
         openControllers.append(controller)
         controller.present(focus: focus)
         return controller
     }
 
+    private func bringForward(focus: Bool) {
+        guard let window else { return }
+        if focus {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            window.orderBack(nil)
+        }
+    }
+
     private init(model: EditorModel) {
         self.model = model
         canvas = EditorCanvasView(model: model)
-        let name = model.capture.fileURL?.deletingPathExtension().lastPathComponent ?? OutputService.shared.baseName(for: model.capture)
         let window = EditorWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        window.title = name
+        window.title = model.name
+        window.representedURL = model.documentURL
         window.subtitle = Self.subtitle(for: model)
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
@@ -71,11 +116,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             copy: { [weak self] in self?.copyImage() },
             save: { [weak self] in self?.save() },
             saveAs: { [weak self] in self?.saveAs() },
+            saveDocument: { [weak self] in self?.saveAsDocument() },
             done: { [weak self] in self?.done() },
             fileForDragging: { [weak self] in self?.fileForDragging() },
             zoom: { [weak self] command in self?.canvas.perform(command) }
         )
-        window.contentView = NSHostingView(rootView: EditorContentView(model: model, canvas: canvas, name: name, actions: actions))
+        window.contentView = NSHostingView(rootView: EditorContentView(model: model, canvas: canvas, actions: actions))
         observeDocument()
     }
 
@@ -182,6 +228,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             save()
         case ([.command, .shift], "s"):
             saveAs()
+        case ([.command, .option], "s"):
+            saveAsDocument()
         case ([.command], "c"):
             if model.selectedIDs.isEmpty { copyImage() } else { model.copySelection() }
         case ([.command, .shift], "c"):
@@ -224,13 +272,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     // MARK: Actions
 
+    /// Every way the image leaves the editor goes through here, and keeps the annotations for reopening.
     private func exportCapture() -> Capture? {
         canvas.endTextEditing()
         if model.tool == .crop { canvas.applyCrop() }
-        guard let capture = model.exportCapture() else {
+        guard let capture = model.exportCapture(), let rendered = capture.image else {
             HUD.show("Couldn't render the image", symbol: "exclamationmark.triangle")
             return nil
         }
+        EditableDocuments.shared.save(model.document, rendered: rendered, baseImage: model.baseImage, for: model.capture)
+        window?.isDocumentEdited = false
         return capture
     }
 
@@ -241,6 +292,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     }
 
     func save() {
+        if let documentURL = model.documentURL {
+            saveDocument(to: documentURL)
+            return
+        }
         guard let capture = exportCapture() else { return }
         do {
             let url = try OutputService.shared.save(capture)
@@ -270,12 +325,48 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         }
     }
 
+    func saveAsDocument() {
+        guard let window else { return }
+        canvas.endTextEditing()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pellicleDocument]
+        panel.canCreateDirectories = true
+        panel.directoryURL = model.documentURL?.deletingLastPathComponent() ?? SettingsStore.shared.saveFolder
+        panel.nameFieldStringValue = model.name + "." + PellicleDocumentPackage.fileExtension
+        panel.message = "A Pellicle document keeps every annotation editable."
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.saveDocument(to: url)
+        }
+    }
+
+    @discardableResult
+    func saveDocument(to url: URL) -> Bool {
+        let lastExported = model.exportedDocument
+        guard exportCapture() != nil else { return false }
+        do {
+            try EditableDocuments.shared.writePackage(model.document, baseImage: model.baseImage, to: url)
+        } catch {
+            model.exportedDocument = lastExported
+            window?.isDocumentEdited = model.hasUnexportedChanges
+            Logger.pellicle.error("Saving the document failed: \(error.localizedDescription, privacy: .public)")
+            HUD.show("Couldn't save the document", symbol: "exclamationmark.triangle")
+            return false
+        }
+        model.documentURL = url
+        model.name = url.deletingPathExtension().lastPathComponent
+        window?.title = model.name
+        window?.representedURL = url
+        HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
+        return true
+    }
+
     func done() {
         copyImage()
         window?.close()
     }
 
-    private func fileForDragging() -> URL? {
+    func fileForDragging() -> URL? {
         guard let capture = exportCapture() else { return nil }
         let folder = OutputService.shared.cacheDirectory.appendingPathComponent("Editor-\(UUID().uuidString)", isDirectory: true)
         let url = folder.appendingPathComponent(OutputService.shared.baseName(for: capture)).appendingPathExtension("png")
@@ -291,8 +382,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         canvas.endTextEditing()
         guard model.hasUnexportedChanges else { return true }
         let alert = NSAlert()
-        alert.messageText = "Save the annotated image?"
-        alert.informativeText = "Your changes haven't been copied, saved or dragged out yet."
+        if model.documentURL != nil {
+            alert.messageText = "Save the changes to \u{201C}\(model.name)\u{201D}?"
+            alert.informativeText = "Your changes will be lost if you don't save them."
+        } else {
+            alert.messageText = "Save the annotated image?"
+            alert.informativeText = "Your changes haven't been copied, saved or dragged out yet."
+        }
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let discard = alert.addButton(withTitle: "Don't Save")

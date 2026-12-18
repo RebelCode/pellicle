@@ -1,3 +1,4 @@
+import Annotation
 import AppKit
 import OSLog
 
@@ -180,13 +181,18 @@ final class AppCoordinator {
             guard userInitiated else { return }
             NSApp.activate()
             let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.image, .movie]
+            panel.allowedContentTypes = [.image, .movie, .pellicleDocument]
             panel.allowsMultipleSelection = false
             guard panel.runModal() == .OK, let picked = panel.url else { return }
             openFile(picked, userInitiated: true)
             return
         }
         let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+        if type?.conforms(to: .pellicleDocument) == true || url.pathExtension.lowercased() == PellicleDocumentPackage.fileExtension {
+            activate(if: userInitiated)
+            EditorWindowController.open(documentAt: url, focus: userInitiated)
+            return
+        }
         if type?.conforms(to: .movie) == true {
             perform(.editVideo(url, createdAt: Date()), userInitiated: userInitiated)
             return
