@@ -29,14 +29,12 @@ final class AppCoordinator {
         case .captureText:
             captureText(userInitiated: userInitiated)
         case .recordScreen, .recordGIF:
-            if RecordingController.shared.isRecording {
-                RecordingController.shared.stop()
-            } else if ensurePermission(userInitiated: userInitiated) {
-                if case .recordGIF = action {
-                    RecordingController.shared.start(gif: true, userInitiated: userInitiated)
-                } else {
-                    RecordingController.shared.start(gif: false, userInitiated: userInitiated)
-                }
+            let controller = RecordingController.shared
+            guard controller.state != .idle || ensurePermission(userInitiated: userInitiated) else { return }
+            if case .recordGIF = action {
+                controller.toggle(gif: true, userInitiated: userInitiated)
+            } else {
+                controller.toggle(gif: false, userInitiated: userInitiated)
             }
         case .stopRecording:
             RecordingController.shared.stop()

@@ -17,66 +17,86 @@ enum RecordingError: LocalizedError {
     }
 }
 
-/// One SCStream writing straight to an mp4 through SCRecordingOutput.
-final class RecordingSession: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
+/// One SCStream feeding a StreamRecorder. The file is written in a private temporary folder, where the
+/// writer's own scratch files stay, and moves to `url` once it's complete.
+final class RecordingSession: NSObject, SCStreamDelegate {
     let url: URL
     var onUnexpectedStop: (() -> Void)?
 
+    private let workFolder: URL
+    private let recorder: StreamRecorder
     private var stream: SCStream?
-    private var output: SCRecordingOutput?
-    private var finishResult: Result<Void, Error>?
-    private var waiter: CheckedContinuation<Void, Error>?
 
-    init(url: URL) {
+    init(url: URL, options: StreamRecorder.Options, onLevel: (@MainActor @Sendable (Float) -> Void)?) throws {
         self.url = url
+        workFolder = FileManager.default.temporaryDirectory.appendingPathComponent("Pellicle Recording \(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workFolder, withIntermediateDirectories: true)
+        recorder = try StreamRecorder(url: workFolder.appendingPathComponent(url.lastPathComponent), options: options, onLevel: onLevel)
     }
 
-    func start(filter: SCContentFilter, configuration: SCStreamConfiguration, recording: SCRecordingOutputConfiguration) async throws {
+    func start(filter: SCContentFilter, configuration: SCStreamConfiguration) async throws {
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-        let output = SCRecordingOutput(configuration: recording, delegate: self)
-        try stream.addRecordingOutput(output)
+        try stream.addStreamOutput(recorder, type: .screen, sampleHandlerQueue: recorder.queue)
+        if configuration.capturesAudio {
+            try stream.addStreamOutput(recorder, type: .audio, sampleHandlerQueue: recorder.queue)
+        }
+        if configuration.captureMicrophone {
+            try stream.addStreamOutput(recorder, type: .microphone, sampleHandlerQueue: recorder.queue)
+        }
         self.stream = stream
-        self.output = output
         try await stream.startCapture()
     }
 
-    func stop() async throws {
+    func pause() {
+        recorder.pause(at: StreamRecorder.now())
+    }
+
+    func resume() {
+        recorder.resume(at: StreamRecorder.now())
+    }
+
+    func restart() async throws {
+        try await recorder.restart()
+    }
+
+    func beginAfterRestart() {
+        recorder.begin(at: StreamRecorder.now())
+    }
+
+    /// Stops the stream and closes the file; nil when nothing was recorded.
+    func stop() async -> URL? {
+        let end = StreamRecorder.now()
+        await stopStream()
+        defer { try? FileManager.default.removeItem(at: workFolder) }
+        guard let written = await recorder.finish(at: end) else { return nil }
+        do {
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: written, to: url)
+            return url
+        } catch {
+            Logger.pellicle.error("Moving the recording failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    func discard() async {
+        await stopStream()
+        await recorder.cancel()
+        try? FileManager.default.removeItem(at: workFolder)
+    }
+
+    private func stopStream() async {
         do {
             try await stream?.stopCapture()
         } catch {
             Logger.pellicle.error("stopCapture: \(error.localizedDescription, privacy: .public)")
         }
-        try await waitForFinish()
+        stream = nil
     }
 
-    private func waitForFinish() async throws {
-        if let finishResult { return try finishResult.get() }
-        try await withCheckedThrowingContinuation { continuation in
-            waiter = continuation
-            Task {
-                try? await Task.sleep(for: .seconds(8))
-                if self.finishResult == nil {
-                    Logger.pellicle.error("Recording output never reported it finished")
-                    self.finished(.success(()))
-                }
-            }
-        }
-    }
-
-    private func finished(_ result: Result<Void, Error>) {
-        guard finishResult == nil else { return }
-        finishResult = result
-        waiter?.resume(with: result)
-        waiter = nil
-    }
-
-    nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor in self.finished(.success(())) }
-    }
-
-    nonisolated func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
-        Task { @MainActor in self.finished(.failure(error)) }
-    }
+    #if DEBUG
+    var debugRecorder: StreamRecorder { recorder }
+    #endif
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor in

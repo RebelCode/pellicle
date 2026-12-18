@@ -1,5 +1,6 @@
 import AppKit
 import KeyboardShortcuts
+import Recording
 
 final class StatusItemController {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -7,7 +8,6 @@ final class StatusItemController {
         PinController.shared.unlockAll()
     }
     private var mainMenu: NSMenu?
-    private var stopMenu: NSMenu?
     private var stopAction: MenuAction?
     private var isShowingRecording = false
 
@@ -20,7 +20,6 @@ final class StatusItemController {
         let menu = makeMenu()
         mainMenu = menu
         statusItem.menu = menu
-        stopMenu = makeStopMenu()
         observeVisibility()
         observeLocks()
         observeRecording()
@@ -70,27 +69,34 @@ final class StatusItemController {
         }
     }
 
-    private func makeStopMenu() -> NSMenu {
+    private func makeRecordingMenu() -> NSMenu {
+        let controller = RecordingController.shared
         let menu = NSMenu()
-        menu.addItem(menuItem(title: "Stop Recording") {
-            RecordingController.shared.stop()
-        })
+        menu.addItem(menuItem(title: "Stop Recording") { controller.stop() })
+        if controller.state == .paused {
+            menu.addItem(menuItem(title: "Resume Recording") { controller.resume() })
+        } else {
+            menu.addItem(menuItem(title: "Pause Recording") { controller.pause() })
+        }
+        menu.addItem(menuItem(title: "Restart Recording") { controller.restart() })
+        menu.addItem(.separator())
+        menu.addItem(menuItem(title: "Discard Recording") { controller.discard() })
         return menu
     }
 
     private func observeRecording() {
         let controller = RecordingController.shared
-        let (isRecording, seconds) = withObservationTracking {
-            (controller.state == .recording, controller.elapsedSeconds)
+        let (isRecording, isPaused, seconds) = withObservationTracking {
+            (controller.isCapturing, controller.state == .paused, controller.elapsedSeconds)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeRecording() }
         }
-        applyRecording(isRecording, seconds: seconds)
+        applyRecording(isRecording, paused: isPaused, seconds: seconds)
     }
 
-    /// While recording, the item shows a red stop symbol with the elapsed time. A click stops,
-    /// and a right-click or control-click opens a menu with Stop Recording.
-    private func applyRecording(_ isRecording: Bool, seconds: Int) {
+    /// While recording, the item shows a red stop symbol with the elapsed time, orange while paused.
+    /// A click stops, and a right-click or control-click opens a menu to pause, restart or discard.
+    private func applyRecording(_ isRecording: Bool, paused: Bool, seconds: Int) {
         guard let button = statusItem.button else { return }
         if isRecording {
             if !isShowingRecording {
@@ -102,14 +108,18 @@ final class StatusItemController {
                 button.target = action
                 button.action = #selector(MenuAction.run)
                 button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-                button.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Stop Recording")?
-                    .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
                 button.imagePosition = .imageLeading
             }
+            button.image = NSImage(systemSymbolName: paused ? "pause.circle.fill" : "stop.circle.fill", accessibilityDescription: "Stop Recording")?
+                .withSymbolConfiguration(.init(paletteColors: [paused ? .systemOrange : .systemRed]))
             button.attributedTitle = NSAttributedString(
-                string: String(format: " %02d:%02d", seconds / 60, seconds % 60),
-                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.labelColor]
+                string: " " + RecordingClock.format(TimeInterval(seconds)),
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
+                    .foregroundColor: paused ? NSColor.secondaryLabelColor : NSColor.labelColor,
+                ]
             )
+            button.setAccessibilityLabel(paused ? "Recording paused" : "Recording")
         } else if isShowingRecording {
             isShowingRecording = false
             button.target = nil
@@ -133,7 +143,7 @@ final class StatusItemController {
             RecordingController.shared.stop()
             return
         }
-        statusItem.menu = stopMenu
+        statusItem.menu = makeRecordingMenu()
         button.performClick(nil)
         statusItem.menu = nil
     }

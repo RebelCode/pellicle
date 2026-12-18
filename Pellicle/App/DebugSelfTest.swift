@@ -16,6 +16,9 @@ enum DebugSelfTest {
             switch suite {
             case "record": await record(gif: options["gif"] == "1", seconds: Double(options["seconds"] ?? "") ?? 3)
             case "record-race": await recordRace(cancelAfter: Double(options["cancelAt"] ?? "") ?? 0.4)
+            case "record-pause": await recordPause(systemAudio: options["audio"] == "1")
+            case "record-restart": await recordRestart()
+            case "record-discard": await recordDiscard()
             case "qao-save": await quickAccessSave()
             case "colour": await colourPanel()
             case "undo": await undoRuns()
@@ -79,7 +82,7 @@ enum DebugSelfTest {
     }
 
     private static func strayRecordingWindows() -> [String] {
-        NSApp.windows.filter { ($0 is CountdownWindow || $0 is RecordingBorderWindow) && $0.isVisible }.map { "\(type(of: $0))" }
+        NSApp.windows.filter { ($0 is CountdownWindow || $0 is RecordingFrameWindow || $0 is RecordingBarPanel) && $0.isVisible }.map { "\(type(of: $0))" }
     }
 
     private static func recordings(since date: Date) -> [URL] {
@@ -115,6 +118,131 @@ enum DebugSelfTest {
         panel.dismiss(animated: false)
         await pause(0.3)
         check("card closed", !panel.isVisible && quickAccessPanels.isEmpty, "visible cards \(quickAccessPanels.count)")
+        check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
+    }
+
+    private static func waitUntilRecording() async -> Bool {
+        await waitFor(15) { RecordingController.shared.state == .recording ? true : nil } ?? false
+    }
+
+    private static func recordedVideo(within seconds: Double) async -> URL? {
+        let panel = await waitFor(seconds) { quickAccessPanels.first { $0.capture.isVideo } }
+        guard let panel, case .video(let video, _) = panel.capture.kind else { return nil }
+        panel.dismiss(animated: false)
+        return video
+    }
+
+    /// Presentation times of every video sample, read without decoding.
+    private static func sampleTimes(_ url: URL) async -> [Double] {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return [] }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        guard reader.startReading() else { return [] }
+        var times: [Double] = []
+        while let sample = output.copyNextSampleBuffer() {
+            if CMSampleBufferGetNumSamples(sample) > 0 { times.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds) }
+        }
+        return times.sorted()
+    }
+
+    /// Records 1.5 s, pauses 2.5 s, records 1.5 s more: the file must hold about 3 s, with no sample
+    /// stamped past the active time.
+    private static func recordPause(systemAudio: Bool) async {
+        let controller = RecordingController.shared
+        SettingsStore.shared.recordingSystemAudio = systemAudio
+        controller.debugRecord(rect: cornerRect(width: 240, height: 160), seconds: 600, gif: false, out: nil)
+        guard await waitUntilRecording() else {
+            check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+            return
+        }
+        await pause(1.5)
+        controller.pause()
+        check("paused", controller.state == .paused, "\(controller.state)")
+        await pause(0.4)
+        let frozen = controller.elapsedSeconds
+        await pause(2.1)
+        check("timer holds while paused", controller.elapsedSeconds == frozen, "\(frozen) then \(controller.elapsedSeconds)")
+        let recorder = controller.debugRecorder
+        let writtenBeforeResume = recorder?.debugWrittenFrames ?? 0
+        controller.resume()
+        check("resumed", controller.state == .recording, "\(controller.state)")
+        await pause(1.5)
+        info("frames", "written before resume \(writtenBeforeResume), after \(recorder?.debugWrittenFrames ?? 0), stamped in the pause and dropped \(recorder?.debugDroppedInPause ?? 0)")
+        controller.stop()
+        guard let video = await recordedVideo(within: 30) else {
+            check("recording delivered", false, "no card")
+            return
+        }
+        let duration = (try? await AVURLAsset(url: video).load(.duration).seconds) ?? 0
+        info("video", video.path)
+        check("length leaves out the pause", duration > 2.5 && duration < 3.6, String(format: "%.2fs (5.5s if the pause were kept)", duration))
+        if systemAudio {
+            let tracks = (try? await AVURLAsset(url: video).loadTracks(withMediaType: .audio)) ?? []
+            let range = try? await tracks.first?.load(.timeRange)
+            check("system audio track", tracks.count == 1, String(format: "%d tracks, %.2fs", tracks.count, range?.duration.seconds ?? 0))
+        }
+        let times = await sampleTimes(video)
+        let steps = zip(times.dropFirst(), times).map { $0 - $1 }
+        check("samples in order, none past the active time", !times.isEmpty && steps.allSatisfy { $0 > 0 } && (times.last ?? 99) < 3.6,
+              String(format: "%d samples, first %.3f last %.3f, largest step %.3f", times.count, times.first ?? -1, times.last ?? -1, steps.max() ?? 0))
+        let folder = RecordingController.recordingsDirectory.path
+        func listing() -> String {
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).map { name in
+                let size = (try? FileManager.default.attributesOfItem(atPath: folder + "/" + name)[.size] as? Int) ?? -1
+                return "\(name) \(size)"
+            }.joined(separator: ", ")
+        }
+        await pause(0.3)
+        info("files", listing())
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        check("one file written", files == [video.lastPathComponent], "\(files)")
+        check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
+    }
+
+    /// Records 2 s, restarts, records 1.5 s: only the part after the restart is kept.
+    private static func recordRestart() async {
+        let controller = RecordingController.shared
+        SettingsStore.shared.recordingCountdown = 0
+        controller.debugRecord(rect: cornerRect(width: 240, height: 160), seconds: 600, gif: false, out: nil)
+        guard await waitUntilRecording() else {
+            check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+            return
+        }
+        await pause(2)
+        controller.restart()
+        let restarted = await waitFor(5) { controller.state == .recording && controller.elapsedSeconds == 0 ? true : nil } ?? false
+        check("restarted at zero", restarted, "state \(controller.state) elapsed \(controller.elapsedSeconds)")
+        await pause(1.5)
+        controller.stop()
+        guard let video = await recordedVideo(within: 30) else {
+            check("recording delivered", false, "no card")
+            return
+        }
+        let duration = (try? await AVURLAsset(url: video).load(.duration).seconds) ?? 0
+        check("only the take after the restart", duration > 1.0 && duration < 2.1, String(format: "%.2fs (3.5s if the first take were kept)", duration))
+        await pause(0.5)
+        check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
+    }
+
+    /// Discarding delivers nothing and leaves no files behind.
+    private static func recordDiscard() async {
+        let controller = RecordingController.shared
+        let started = Date()
+        controller.debugRecord(rect: cornerRect(width: 240, height: 160), seconds: 600, gif: false, out: nil)
+        guard await waitUntilRecording() else {
+            check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+            return
+        }
+        await pause(1.5)
+        controller.discard()
+        let idle = await waitFor(10) { controller.state == .idle ? true : nil } ?? false
+        check("back to idle", idle, "\(controller.state)")
+        await pause(1)
+        check("no card", quickAccessPanels.isEmpty, "cards \(quickAccessPanels.count)")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: RecordingController.recordingsDirectory.path)) ?? []
+        check("no files left", files.isEmpty && recordings(since: started).isEmpty, "\(files)")
+        check("said so", HUD.debugMessages.contains("Recording discarded"), "\(HUD.debugMessages)")
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }
 

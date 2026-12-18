@@ -7,12 +7,37 @@ import OSLog
 enum DebugRecording {
     nonisolated(unsafe) private static var preview: [NSWindow] = []
 
-    static func showCountdown(rect: CGRect, number: Int) {
+    /// A frame window is mostly transparent, and window captures crop to what's drawn; a fill too faint to
+    /// see keeps captures at the window's full size so they line up with the bars.
+    static func keepFullBounds(_ frame: RecordingFrameWindow) {
+        frame.contentView?.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.004).cgColor
+    }
+
+    static func showCountdown(rect: CGRect, number: Int, total: Int) {
+        let frame = RecordingFrameWindow(globalRect: rect)
+        keepFullBounds(frame)
+        frame.show()
         let countdown = CountdownWindow(globalRect: rect)
-        countdown.show(number)
-        let border = RecordingBorderWindow(globalRect: rect)
-        border.show()
-        preview = [countdown, border]
+        countdown.show(number, of: total)
+        countdown.debugFreeze()
+        preview = [frame, countdown]
+    }
+
+    static func showSetup(rect: CGRect, gif: Bool) {
+        let frame = RecordingFrameWindow(globalRect: rect)
+        keepFullBounds(frame)
+        frame.show()
+        let panel = RecordingSetupPanel(area: rect, gif: gif)
+        panel.present()
+        preview = [frame, panel]
+    }
+
+    static func showFrame(rect: CGRect, style: RecordingFrameWindow.Style) {
+        let frame = RecordingFrameWindow(globalRect: rect)
+        frame.apply(style, animated: false)
+        keepFullBounds(frame)
+        frame.show()
+        preview = [frame]
     }
 
     static func showClickHighlight(rect: CGRect) {

@@ -66,6 +66,10 @@ final class SettingsStore {
     var recordingHighlightClicks: Bool { didSet { defaults.set(recordingHighlightClicks, forKey: "recordingHighlightClicks") } }
     var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
     var recordingMicrophone: Bool { didSet { defaults.set(recordingMicrophone, forKey: "recordingMicrophone") } }
+    /// Unique ID of the chosen microphone; nil follows the system default.
+    var recordingMicrophoneID: String? { didSet { defaults.set(recordingMicrophoneID, forKey: "recordingMicrophoneID") } }
+    /// Seconds of countdown before a recording starts; 0 starts straight away.
+    var recordingCountdown: Int { didSet { defaults.set(recordingCountdown, forKey: "recordingCountdown") } }
     var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
     var gifMaxWidth: Int { didSet { defaults.set(gifMaxWidth, forKey: "gifMaxWidth") } }
 
@@ -100,6 +104,8 @@ final class SettingsStore {
         recordingHighlightClicks = bool("recordingHighlightClicks", false)
         recordingSystemAudio = bool("recordingSystemAudio", false)
         recordingMicrophone = bool("recordingMicrophone", false)
+        recordingMicrophoneID = defaults.string(forKey: "recordingMicrophoneID")
+        recordingCountdown = defaults.object(forKey: "recordingCountdown") as? Int ?? 3
         gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
         gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100

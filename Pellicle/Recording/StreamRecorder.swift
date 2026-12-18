@@ -1,0 +1,271 @@
+import AVFoundation
+import OSLog
+import Recording
+import ScreenCaptureKit
+
+/// Writes the frames and audio an SCStream delivers into one movie file. Every timestamp goes through a
+/// PauseTimeline, so a paused stretch is cut out: the file plays straight through, with no gap and no
+/// frame captured during the pause. Everything below runs on `queue`, which is also the stream's
+/// sample handler queue.
+nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sendable {
+    struct Options: Sendable {
+        var width: Int
+        var height: Int
+        var fps: Int
+        var codec: AVVideoCodecType
+        var systemAudio: Bool
+        var microphone: Bool
+    }
+
+    let queue = DispatchQueue(label: "com.rebelcode.pellicle.recorder", qos: .userInitiated)
+    private let options: Options
+    /// Peak microphone level from 0 to 1, about twenty times a second, on the main actor.
+    private let onLevel: (@MainActor @Sendable (Float) -> Void)?
+
+    private var url: URL
+    private var writer: AVAssetWriter
+    private var video: AVAssetWriterInput
+    private var systemAudio: AVAssetWriterInput?
+    private var microphone: AVAssetWriterInput?
+    private var timeline = PauseTimeline()
+    /// While true nothing is written; set between a restart and the moment recording picks up again.
+    private var holding = false
+    private var lastVideoTime: CMTime?
+    private var lastFrame: CMSampleBuffer?
+    private var audioEnds: [ObjectIdentifier: CMTime] = [:]
+    private var lastLevelReport = CMTime.zero
+    #if DEBUG
+    private(set) var debugWrittenFrames = 0
+    private(set) var debugDroppedInPause = 0
+    #endif
+
+    init(url: URL, options: Options, onLevel: (@MainActor @Sendable (Float) -> Void)?) throws {
+        self.url = url
+        self.options = options
+        self.onLevel = onLevel
+        (writer, video, systemAudio, microphone) = try Self.makeWriter(url: url, options: options)
+    }
+
+    private static func makeWriter(url: URL, options: Options) throws -> (AVAssetWriter, AVAssetWriterInput, AVAssetWriterInput?, AVAssetWriterInput?) {
+        try? FileManager.default.removeItem(at: url)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let pixels = Double(options.width * options.height * options.fps)
+        let bitRate = max(2_000_000, pixels * (options.codec == .hevc ? 0.05 : 0.08))
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: bitRate,
+            AVVideoExpectedSourceFrameRateKey: options.fps,
+            AVVideoMaxKeyFrameIntervalKey: options.fps * 2,
+            AVVideoAllowFrameReorderingKey: false,
+        ]
+        if options.codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
+        let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: options.codec,
+            AVVideoWidthKey: options.width,
+            AVVideoHeightKey: options.height,
+            AVVideoCompressionPropertiesKey: compression,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+        ])
+        video.expectsMediaDataInRealTime = true
+        writer.add(video)
+        func audioInput(channels: Int) -> AVAssetWriterInput {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: channels == 1 ? 96_000 : 160_000,
+            ])
+            input.expectsMediaDataInRealTime = true
+            writer.add(input)
+            return input
+        }
+        let systemAudio = options.systemAudio ? audioInput(channels: 2) : nil
+        let microphone = options.microphone ? audioInput(channels: 1) : nil
+        guard writer.startWriting() else { throw writer.error ?? RecordingError.emptyFile }
+        writer.startSession(atSourceTime: .zero)
+        return (writer, video, systemAudio, microphone)
+    }
+
+    static func now() -> CMTime {
+        CMClockGetTime(CMClockGetHostTimeClock())
+    }
+
+    func pause(at time: CMTime) {
+        queue.async { self.timeline.pause(at: time) }
+    }
+
+    func resume(at time: CMTime) {
+        queue.async { self.timeline.resume(at: time) }
+    }
+
+    /// Throws away the file so far and holds until begin(at:); the stream keeps running meanwhile.
+    func restart() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                self.writer.cancelWriting()
+                do {
+                    (self.writer, self.video, self.systemAudio, self.microphone) = try Self.makeWriter(url: self.url, options: self.options)
+                    self.holding = true
+                    self.timeline = PauseTimeline()
+                    self.lastVideoTime = nil
+                    self.audioEnds = [:]
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Picks up after a restart at this stream time, opening on the last frame seen so a still screen
+    /// doesn't start black.
+    func begin(at time: CMTime) {
+        queue.async {
+            self.holding = false
+            self.timeline.begin(at: time)
+            if let frame = self.lastFrame { self.appendVideo(frame, at: .zero) }
+        }
+    }
+
+    /// Closes the file at this stream time. Call after the stream has stopped; returns the file, or nil
+    /// when no frame was written.
+    func finish(at time: CMTime) async -> URL? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
+            queue.async {
+                guard self.lastVideoTime != nil, self.writer.status == .writing else {
+                    self.writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: self.url)
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let minimum = (self.lastVideoTime ?? .zero) + CMTime(value: 1, timescale: CMTimeScale(self.options.fps))
+                self.writer.endSession(atSourceTime: CMTimeMaximum(self.timeline.duration(at: time), minimum))
+                self.video.markAsFinished()
+                self.systemAudio?.markAsFinished()
+                self.microphone?.markAsFinished()
+                nonisolated(unsafe) let writer = self.writer
+                let url = self.url
+                writer.finishWriting {
+                    if writer.status != .completed {
+                        Logger.pellicle.error("Writing the recording failed: \(writer.error?.localizedDescription ?? "unknown", privacy: .public)")
+                    }
+                    continuation.resume(returning: writer.status == .completed ? url : nil)
+                }
+            }
+        }
+    }
+
+    func cancel() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                self.writer.cancelWriting()
+                try? FileManager.default.removeItem(at: self.url)
+                continuation.resume()
+            }
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard sampleBuffer.isValid else { return }
+        switch type {
+        case .screen:
+            guard Self.isCompleteFrame(sampleBuffer) else { return }
+            lastFrame = sampleBuffer
+            guard !holding else { return }
+            let time = sampleBuffer.presentationTimeStamp
+            timeline.begin(at: time)
+            guard let mapped = timeline.map(time) else {
+                #if DEBUG
+                if timeline.isPaused { debugDroppedInPause += 1 }
+                #endif
+                return
+            }
+            appendVideo(sampleBuffer, at: mapped)
+        case .audio:
+            if let systemAudio { appendAudio(sampleBuffer, to: systemAudio) }
+        case .microphone:
+            reportLevel(sampleBuffer)
+            if let microphone { appendAudio(sampleBuffer, to: microphone) }
+        @unknown default:
+            break
+        }
+    }
+
+    private func appendVideo(_ sampleBuffer: CMSampleBuffer, at time: CMTime) {
+        if let lastVideoTime, time <= lastVideoTime { return }
+        guard video.isReadyForMoreMediaData, let retimed = Self.retimed(sampleBuffer, by: time - sampleBuffer.presentationTimeStamp) else { return }
+        if video.append(retimed) {
+            lastVideoTime = time
+            #if DEBUG
+            debugWrittenFrames += 1
+            #endif
+        } else if let error = writer.error {
+            Logger.pellicle.error("Video append failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Audio only starts once the first frame has started the timeline, and a buffer that would
+    /// overlap the one before it (which happens right after a resume) is skipped.
+    private func appendAudio(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) {
+        guard !holding, lastVideoTime != nil, let mapped = timeline.map(sampleBuffer.presentationTimeStamp) else { return }
+        let key = ObjectIdentifier(input)
+        if let end = audioEnds[key], mapped < end { return }
+        guard input.isReadyForMoreMediaData, let retimed = Self.retimed(sampleBuffer, by: mapped - sampleBuffer.presentationTimeStamp) else { return }
+        if input.append(retimed) {
+            audioEnds[key] = mapped + sampleBuffer.duration
+        }
+    }
+
+    private static func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let raw = attachments.first?[.status] as? Int, let status = SCFrameStatus(rawValue: raw) else { return false }
+        return status == .complete && sampleBuffer.imageBuffer != nil
+    }
+
+    private static func retimed(_ sampleBuffer: CMSampleBuffer, by offset: CMTime) -> CMSampleBuffer? {
+        var count: CMItemCount = 0
+        CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
+        var timing = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: max(count, 1))
+        guard CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, entryCount: timing.count, arrayToFill: &timing, entriesNeededOut: &count) == noErr else { return nil }
+        for index in timing.indices {
+            timing[index].presentationTimeStamp = timing[index].presentationTimeStamp + offset
+            if timing[index].decodeTimeStamp.isValid {
+                timing[index].decodeTimeStamp = timing[index].decodeTimeStamp + offset
+            }
+        }
+        var copy: CMSampleBuffer?
+        CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: sampleBuffer, sampleTimingEntryCount: timing.count, sampleTimingArray: &timing, sampleBufferOut: &copy)
+        return copy
+    }
+
+    private func reportLevel(_ sampleBuffer: CMSampleBuffer) {
+        guard let onLevel else { return }
+        let time = sampleBuffer.presentationTimeStamp
+        guard (time - lastLevelReport).seconds >= 0.05 || time < lastLevelReport else { return }
+        lastLevelReport = time
+        let level = Self.peak(of: sampleBuffer)
+        Task { @MainActor in onLevel(level) }
+    }
+
+    private static func peak(of sampleBuffer: CMSampleBuffer) -> Float {
+        guard let format = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return 0 }
+        var peak: Float = 0
+        try? sampleBuffer.withAudioBufferList { list, _ in
+            for buffer in list {
+                guard let data = buffer.mData else { continue }
+                if format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32 {
+                    let samples = data.assumingMemoryBound(to: Float.self)
+                    for index in 0..<Int(buffer.mDataByteSize) / 4 { peak = max(peak, abs(samples[index])) }
+                } else if format.mBitsPerChannel == 16 {
+                    let samples = data.assumingMemoryBound(to: Int16.self)
+                    for index in 0..<Int(buffer.mDataByteSize) / 2 { peak = max(peak, abs(Float(samples[index]) / Float(Int16.max))) }
+                }
+            }
+        }
+        return min(1, peak)
+    }
+}
