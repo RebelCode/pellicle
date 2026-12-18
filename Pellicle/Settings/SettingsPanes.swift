@@ -3,6 +3,7 @@ import Imaging
 import KeyboardShortcuts
 import Naming
 import SwiftUI
+import Utilities
 
 private let paneWidth: CGFloat = 520
 
@@ -58,11 +59,16 @@ struct ShortcutsPane: View {
                     KeyboardShortcuts.Recorder(binding.title, name: binding.name)
                 }
             }
+            Section("Quick Access") {
+                ForEach(Hotkeys.quickAccessBindings, id: \.name) { binding in
+                    KeyboardShortcuts.Recorder(binding.title, name: binding.name)
+                }
+            }
             Section {
                 HStack {
                     Spacer()
                     Button("Restore Defaults") {
-                        KeyboardShortcuts.reset(Hotkeys.bindings.map(\.name))
+                        KeyboardShortcuts.reset((Hotkeys.bindings + Hotkeys.quickAccessBindings).map(\.name))
                     }
                 }
             }
@@ -166,12 +172,17 @@ struct QuickAccessPane: View {
                     Text("Bottom left").tag(QuickAccessCorner.bottomLeft)
                     Text("Bottom right").tag(QuickAccessCorner.bottomRight)
                 }
+                Picker("Size", selection: $settings.quickAccessSize) {
+                    ForEach(QuickAccessSize.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
                 Picker("Close after", selection: $settings.quickAccessAutoClose) {
                     Text("Never").tag(0)
                     ForEach(withCurrent([5, 10, 30, 60], settings.quickAccessAutoClose), id: \.self) {
                         Text("\($0) seconds").tag($0)
                     }
                 }
+            } footer: {
+                Text("Swipe a thumbnail towards the screen edge to close it, or away from the edge to save it. While the pointer is over it, ⌘C copies, ⌘S saves, Space opens Quick Look and Esc closes. Option-click Copy to keep it open.")
             }
         }
         .paneStyle()

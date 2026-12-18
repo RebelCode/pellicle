@@ -9,6 +9,7 @@ extension KeyboardShortcuts.Name {
     static let recordScreen = Self("recordScreen", initial: .init(.r, modifiers: [.option, .shift]))
     static let captureScrolling = Self("captureScrolling", initial: .init(.s, modifiers: [.option, .shift]))
     static let recordGIF = Self("recordGIF")
+    static let restoreQuickAccess = Self("restoreQuickAccess")
 }
 
 enum Hotkeys {
@@ -29,8 +30,12 @@ enum Hotkeys {
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF),
     ]
 
+    static let quickAccessBindings: [Binding] = [
+        Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess),
+    ]
+
     static func register() {
-        for binding in bindings {
+        for binding in bindings + quickAccessBindings {
             KeyboardShortcuts.onKeyDown(for: binding.name) {
                 AppCoordinator.shared.perform(binding.action, userInitiated: true)
             }

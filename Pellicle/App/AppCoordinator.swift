@@ -53,6 +53,8 @@ final class AppCoordinator {
             EditorWindowController.open(capture: capture, focus: userInitiated)
         case .pin(let capture):
             PinController.shared.pin(capture: capture)
+        case .restoreQuickAccess:
+            QuickAccessController.shared.restoreLast()
         }
     }
 

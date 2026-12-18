@@ -1,5 +1,6 @@
 import AppKit
 import OSLog
+import Utilities
 
 /// Stack of floating capture thumbnails in a screen corner. Oldest sits in the corner, newest on top.
 final class QuickAccessController {
@@ -9,26 +10,60 @@ final class QuickAccessController {
     private var panels: [QuickAccessPanel] = []
     private var converting: Set<UUID> = []
     private var screen: NSScreen?
+    /// Captures of cards that were closed, newest last, so the last one can be brought back.
+    private(set) var recentlyClosed: [Capture] = []
     private let maxVisible = 5
+    private let maxRecentlyClosed = 10
     private let margin: CGFloat = 16
-    private let spacing: CGFloat = 12
+    private let spacing: CGFloat = 10
+
+    var canRestore: Bool { !recentlyClosed.isEmpty }
 
     func show(_ capture: Capture, forceHover: Bool = false, previewProgress: Double? = nil) {
         if panels.isEmpty { screen = Displays.screenUnderMouse() }
-        let panel = QuickAccessPanel(capture: capture, forceHover: forceHover, previewProgress: previewProgress)
-        panel.onDismiss = { [weak self, weak panel] in
+        recentlyClosed.removeAll { $0.id == capture.id }
+        let panel = QuickAccessPanel(capture: capture, size: settings.quickAccessSize, forceHover: forceHover, previewProgress: previewProgress)
+        panel.onDismiss = { [weak self, weak panel] restorable in
             guard let self, let panel else { return }
             panels.removeAll { $0 === panel }
+            if restorable { remember(panel.capture) }
             layout(animated: true)
         }
         panel.onConvertToGIF = { [weak self, weak panel] in
             guard let self, let panel else { return }
             convertToGIF(panel.capture, afterCaptureActions: false)
         }
+        panel.onCloseAll = { [weak self] in self?.closeAll() }
         panels.append(panel)
-        evictOverflow(keeping: panel)
-        layout(animated: true)
-        panel.slideIn(from: settings.quickAccessCorner)
+        panel.prepare { [weak self, weak panel] in
+            guard let self, let panel, panels.contains(where: { $0 === panel }) else { return }
+            evictOverflow(keeping: panel)
+            layout(animated: true)
+            panel.slideIn(from: settings.quickAccessCorner)
+        }
+    }
+
+    func closeAll() {
+        for panel in panels.reversed() {
+            panel.dismiss(animated: true)
+        }
+    }
+
+    /// Brings back the card closed most recently.
+    func restoreLast() {
+        guard let capture = recentlyClosed.popLast() else {
+            HUD.show("No closed thumbnails", symbol: "square.stack")
+            return
+        }
+        show(capture)
+    }
+
+    private func remember(_ capture: Capture) {
+        recentlyClosed.removeAll { $0.id == capture.id }
+        recentlyClosed.append(capture)
+        if recentlyClosed.count > maxRecentlyClosed {
+            recentlyClosed.removeFirst(recentlyClosed.count - maxRecentlyClosed)
+        }
     }
 
     /// Record GIF: converts the recording, then applies the after-capture settings to the GIF. With the overlay
@@ -91,6 +126,7 @@ final class QuickAccessController {
         while panels.count > maxVisible || stackHeight() > limit {
             guard let oldest = panels.first(where: { $0 !== newest && !$0.isConverting }) else { break }
             panels.removeAll { $0 === oldest }
+            remember(oldest.capture)
             oldest.dismiss(animated: true, notify: false)
         }
     }
@@ -101,20 +137,27 @@ final class QuickAccessController {
 
     private func layout(animated: Bool) {
         guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         var y = visible.minY + margin
         for panel in panels {
             let cardX = settings.quickAccessCorner == .bottomLeft ? visible.minX + margin : visible.maxX - margin - panel.cardSize.width
             let frame = panel.frame(forCardOrigin: NSPoint(x: cardX, y: y))
             y += panel.cardSize.height + spacing
-            if panel.isVisible && animated {
+            panel.restingFrame = frame
+            if panel.isSwiping || panel.frame == frame { continue }
+            if panel.isVisible && animated && !reduceMotion {
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.2
-                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    context.duration = 0.34
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
                     panel.animator().setFrame(frame, display: true)
                 }
             } else {
-                panel.setFrame(frame, display: false)
+                panel.setFrame(frame, display: panel.isVisible)
             }
         }
     }
+
+    #if DEBUG
+    var debugPanels: [QuickAccessPanel] { panels }
+    #endif
 }

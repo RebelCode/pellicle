@@ -42,6 +42,13 @@ final class StatusItemController {
         menu.addItem(menuItem(title: "History") {
             AppCoordinator.shared.perform(.openHistory, userInitiated: true)
         })
+        for binding in Hotkeys.quickAccessBindings {
+            let item = menuItem(title: binding.title) {
+                AppCoordinator.shared.perform(binding.action, userInitiated: true)
+            }
+            item.setShortcut(for: binding.name)
+            menu.addItem(item)
+        }
         unlockItem.isHidden = true
         menu.addItem(unlockItem)
         let settingsItem = menuItem(title: "Settings…") {

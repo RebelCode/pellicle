@@ -1,42 +1,43 @@
 import AVFoundation
 import AppKit
-import OSLog
+import Quartz
+import Utilities
 
 final class QuickAccessPanel: NSPanel {
-    static let shadowPadding: CGFloat = 24
+    static let shadowPadding: CGFloat = 28
 
-    let cardSize: NSSize
-    var onDismiss: (() -> Void)?
+    private(set) var cardSize: NSSize
+    /// restorable is false when the card's file went to the Trash.
+    var onDismiss: ((_ restorable: Bool) -> Void)?
     var onConvertToGIF: (() -> Void)?
+    var onCloseAll: (() -> Void)?
+    /// Where the controller placed the card; a swipe moves the window away from it and back.
+    var restingFrame = NSRect.zero
 
     private let cardView: QuickAccessView
+    private let size: QuickAccessSize
     private var autoCloseTask: Task<Void, Never>?
     private var isDismissing = false
+    private var previousKeyWindow: NSWindow?
+    private var holdsKeyboard = false
+    private var swipe = SwipeState()
+    private var quickLookActivatedApp = false
+    var isBusy = false
 
     /// The card's capture, including a file it was saved to and the GIF once converted.
     var capture: Capture { cardView.capture }
     var isConverting: Bool { cardView.isConverting }
 
-    init(capture: Capture, forceHover: Bool, previewProgress: Double? = nil) {
-        let width: CGFloat = 240
-        let aspect: CGFloat
-        if let image = capture.image, image.width > 0 {
-            aspect = CGFloat(image.height) / CGFloat(image.width)
-        } else {
-            aspect = 9.0 / 16.0
+    init(capture: Capture, size: QuickAccessSize, forceHover: Bool, previewProgress: Double? = nil) {
+        self.size = size
+        var content = CGSize.zero
+        if let image = capture.image {
+            content = CGSize(width: CGFloat(image.width) / capture.scale, height: CGFloat(image.height) / capture.scale)
         }
-        cardSize = NSSize(width: width, height: min(max((width * aspect).rounded(), 100), 180))
-
-        let padding = Self.shadowPadding
-        cardView = QuickAccessView(
-            frame: NSRect(x: 0, y: 0, width: cardSize.width + padding * 2, height: cardSize.height + padding * 2),
-            cardRect: NSRect(x: padding, y: padding, width: cardSize.width, height: cardSize.height),
-            capture: capture, forceHover: forceHover
-        )
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: cardSize.width + padding * 2, height: cardSize.height + padding * 2),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
-        )
+        cardSize = QuickAccessLayout.cardSize(for: content, size: size)
+        let frame = NSRect(origin: .zero, size: Self.windowSize(for: cardSize))
+        cardView = QuickAccessView(frame: frame, capture: capture, forceHover: forceHover)
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
         level = .statusBar
         isOpaque = false
@@ -44,6 +45,7 @@ final class QuickAccessPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
+        animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         cardView.panel = self
@@ -52,6 +54,47 @@ final class QuickAccessPanel: NSPanel {
         if let previewProgress {
             cardView.showProgress(previewProgress)
         }
+    }
+
+    func frame(forCardOrigin origin: NSPoint) -> NSRect {
+        NSRect(origin: NSPoint(x: origin.x - Self.shadowPadding, y: origin.y - Self.shadowPadding), size: Self.windowSize(for: cardSize))
+    }
+
+    private static func windowSize(for card: NSSize) -> NSSize {
+        NSSize(width: card.width + shadowPadding * 2, height: card.height + shadowPadding * 2)
+    }
+
+    /// Calls ready once the card knows its final size: at once for images, after the first frame for recordings.
+    func prepare(_ ready: @escaping () -> Void) {
+        guard case .video(let url, _) = capture.kind else { return ready() }
+        let maximum = size.maximum
+        let pointScale = NSScreen.main?.backingScaleFactor ?? 2
+        Task { [weak self] in
+            let asset = AVURLAsset(url: url)
+            var content = CGSize.zero
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let loaded = try? await track.load(.naturalSize, .preferredTransform) {
+                let oriented = loaded.0.applying(loaded.1)
+                content = CGSize(width: abs(oriented.width) / pointScale, height: abs(oriented.height) / pointScale)
+            }
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: maximum.width * 2, height: maximum.height * 2)
+            let poster = try? await generator.image(at: .zero).image
+            let seconds = try? await asset.load(.duration).seconds
+            guard let self else { return }
+            if content != .zero {
+                resizeCard(to: QuickAccessLayout.cardSize(for: content, size: size))
+            }
+            cardView.setVideo(poster: poster, duration: seconds.flatMap { $0.isFinite ? $0 : nil })
+            ready()
+        }
+    }
+
+    private func resizeCard(to newSize: NSSize) {
+        guard newSize != cardSize else { return }
+        cardSize = newSize
+        setContentSize(Self.windowSize(for: newSize))
     }
 
     func showProgress(_ value: Double) {
@@ -70,50 +113,185 @@ final class QuickAccessPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
+    // MARK: Keyboard
+
+    /// While the pointer is over the card it takes the keyboard, so its shortcuts work without activating the app.
+    func takeKeyboard() {
+        guard !isKeyWindow, !isDismissing else { return }
+        previousKeyWindow = NSApp.keyWindow
+        holdsKeyboard = true
+        makeKey()
+    }
+
+    /// Gives the keyboard back: to the window that had it inside this app, otherwise to the frontmost app,
+    /// which gets it back as soon as this panel stops being key.
+    func returnKeyboard() {
+        guard holdsKeyboard else { return }
+        holdsKeyboard = false
+        defer { previousKeyWindow = nil }
+        guard isKeyWindow, !isBusy else { return }
+        if let previous = previousKeyWindow, previous.isVisible, NSApp.isActive {
+            previous.makeKey()
+        } else if !NSApp.isActive {
+            orderOut(nil)
+            orderFrontRegardless()
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.modifierFlags.contains(.command), handle(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !handle(event) { super.keyDown(with: event) }
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags
+        guard let command = QuickAccessCommand.command(
+            keyCode: event.keyCode, characters: event.charactersIgnoringModifiers ?? "",
+            command: flags.contains(.command), shift: flags.contains(.shift)
+        ) else { return false }
+        cardView.perform(command, keepOpen: flags.contains(.option))
+        return true
+    }
+
     override func cancelOperation(_ sender: Any?) {
         dismiss(animated: true)
     }
 
-    func frame(forCardOrigin origin: NSPoint) -> NSRect {
-        NSRect(
-            x: origin.x - Self.shadowPadding, y: origin.y - Self.shadowPadding,
-            width: cardSize.width + Self.shadowPadding * 2, height: cardSize.height + Self.shadowPadding * 2
-        )
+    // MARK: Swipe
+
+    private struct SwipeState {
+        var isTracking = false
+        var isHorizontal: Bool?
+        var offset: CGFloat = 0
+        var velocity: CGFloat = 0
+        var lastTimestamp: TimeInterval = 0
+        var shown = QuickAccessSwipe.Outcome.settle
     }
 
+    var isSwiping: Bool { swipe.isTracking && swipe.isHorizontal == true }
+
+    private var edgeDirection: CGFloat {
+        SettingsStore.shared.quickAccessCorner == .bottomLeft ? -1 : 1
+    }
+
+    /// Two-finger swipes on a trackpad: towards the screen edge closes the card, away from it saves.
+    override func scrollWheel(with event: NSEvent) {
+        guard event.hasPreciseScrollingDeltas, !isDismissing, !isConverting else { return super.scrollWheel(with: event) }
+        if !event.momentumPhase.isEmpty { return }
+        switch event.phase {
+        case .began, .mayBegin:
+            swipe = SwipeState(isTracking: true, lastTimestamp: event.timestamp)
+            autoCloseTask?.cancel()
+        case .changed:
+            guard swipe.isTracking else { return }
+            if swipe.isHorizontal == nil {
+                guard abs(event.scrollingDeltaX) + abs(event.scrollingDeltaY) > 1 else { return }
+                swipe.isHorizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+            }
+            guard swipe.isHorizontal == true else { return }
+            let delta = event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX
+            let elapsed = max(event.timestamp - swipe.lastTimestamp, 1.0 / 120)
+            swipe.velocity = swipe.velocity * 0.4 + (delta / elapsed) * 0.6
+            swipe.lastTimestamp = event.timestamp
+            swipe.offset += delta
+            applySwipe(offset: swipe.offset)
+        case .ended, .cancelled:
+            guard swipe.isTracking else { return }
+            let horizontal = swipe.isHorizontal == true
+            let offset = swipe.offset
+            let velocity = event.phase == .cancelled ? 0 : swipe.velocity
+            swipe = SwipeState()
+            guard horizontal else { return scheduleAutoClose() }
+            finishSwipe(offset: offset, velocity: velocity)
+        default:
+            break
+        }
+    }
+
+    func applySwipe(offset: CGFloat) {
+        let width = cardSize.width
+        let shown = QuickAccessSwipe.displayedOffset(offset, edgeDirection: edgeDirection, cardWidth: width)
+        let towardEdge = max(0, shown * edgeDirection)
+        setFrameOrigin(NSPoint(x: restingFrame.minX + shown, y: restingFrame.minY))
+        alphaValue = 1 - min(towardEdge / (width * 1.2), 0.6)
+        let outcome = QuickAccessSwipe.outcome(offset: offset, edgeDirection: edgeDirection, cardWidth: width)
+        if outcome != swipe.shown {
+            swipe.shown = outcome
+            if outcome != .settle {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
+        }
+        cardView.showSwipeHint(progress: max(0, -shown * edgeDirection) / (width * 0.4), armed: outcome == .save)
+    }
+
+    func finishSwipe(offset: CGFloat, velocity: CGFloat) {
+        switch QuickAccessSwipe.outcome(offset: offset, velocity: velocity, edgeDirection: edgeDirection, cardWidth: cardSize.width) {
+        case .close:
+            dismiss(animated: true)
+        case .save:
+            cardView.showSwipeHint(progress: 0, armed: false)
+            settle()
+            cardView.perform(.save, keepOpen: false)
+        case .settle:
+            cardView.showSwipeHint(progress: 0, armed: false)
+            settle()
+            scheduleAutoClose()
+        }
+    }
+
+    private func settle() {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.32
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            animator().setFrame(restingFrame, display: true)
+            animator().alphaValue = 1
+        }
+    }
+
+    // MARK: Appear and dismiss
+
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     func slideIn(from corner: QuickAccessCorner) {
-        let target = frame
-        let shift = cardSize.width + Self.shadowPadding + 24
+        let target = restingFrame == .zero ? frame : restingFrame
+        let shift = reduceMotion ? 0 : cardSize.width * 0.5 + Self.shadowPadding
         setFrame(target.offsetBy(dx: corner == .bottomLeft ? -shift : shift, dy: 0), display: false)
         alphaValue = 0
         orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.28
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+            context.duration = reduceMotion ? 0.2 : 0.42
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
             animator().setFrame(target, display: true)
             animator().alphaValue = 1
         }
     }
 
-    func dismiss(animated: Bool, notify: Bool = true) {
+    func dismiss(animated: Bool, notify: Bool = true, restorable: Bool = true) {
         guard !isDismissing else { return }
         isDismissing = true
         autoCloseTask?.cancel()
-        guard animated else { return finishDismiss(notify: notify) }
-        let corner = SettingsStore.shared.quickAccessCorner
+        returnKeyboard()
+        guard animated else { return finishDismiss(notify: notify, restorable: restorable) }
+        let direction = edgeDirection
+        let swipedTowardEdge = (frame.minX - restingFrame.minX) * direction > 8
+        let distance = reduceMotion ? 0 : (swipedTowardEdge ? cardSize.width + Self.shadowPadding : 48)
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.2
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            animator().setFrame(frame.offsetBy(dx: corner == .bottomLeft ? -40 : 40, dy: 0), display: true)
+            context.duration = reduceMotion ? 0.15 : 0.22
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.9, 0.6)
+            animator().setFrame(frame.offsetBy(dx: distance * direction, dy: 0), display: true)
             animator().alphaValue = 0
         } completionHandler: { [weak self] in
-            Task { @MainActor in self?.finishDismiss(notify: notify) }
+            Task { @MainActor in self?.finishDismiss(notify: notify, restorable: restorable) }
         }
     }
 
-    private func finishDismiss(notify: Bool) {
+    private func finishDismiss(notify: Bool, restorable: Bool) {
         orderOut(nil)
-        if notify { onDismiss?() }
+        if notify { onDismiss?(restorable) }
     }
 
     func scheduleAutoClose() {
@@ -123,350 +301,75 @@ final class QuickAccessPanel: NSPanel {
         autoCloseTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }
-            if cardView.isHovering || cardView.isConverting {
+            if cardView.isHovering || cardView.isConverting || isBusy || isSwiping {
                 scheduleAutoClose()
             } else {
                 dismiss(animated: true)
             }
         }
     }
+
+    // MARK: Quick Look
+
+    func showQuickLook() {
+        guard let preview = QLPreviewPanel.shared() else { return }
+        if preview.isVisible {
+            preview.orderOut(nil)
+            return
+        }
+        isBusy = true
+        quickLookActivatedApp = !NSApp.isActive
+        NSApp.activate()
+        makeKey()
+        preview.makeKeyAndOrderFront(nil)
+    }
+
+    nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+
+    nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = self
+            panel.delegate = self
+            panel.reloadData()
+        }
+    }
+
+    nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = nil
+            panel.delegate = nil
+            isBusy = false
+            if quickLookActivatedApp {
+                quickLookActivatedApp = false
+                NSApp.deactivate()
+            }
+            scheduleAutoClose()
+        }
+    }
+
+    #if DEBUG
+    func debugPerform(_ command: QuickAccessCommand, keepOpen: Bool) {
+        cardView.perform(command, keepOpen: keepOpen)
+    }
+
+    var debugMenuTitles: [String] { cardView.debugMenuTitles }
+    #endif
 }
 
-private final class QuickAccessView: NSView, NSDraggingSource {
-    weak var panel: QuickAccessPanel?
-    private(set) var isHovering = false
-
-    private(set) var capture: Capture
-    private(set) var isConverting = false
-    private let cardRect: NSRect
-    private let forceHover: Bool
-    private let imageLayer = CALayer()
-    private let controls = NSView()
-    private var thumbnail: NSImage?
-    private var mouseDownPoint: NSPoint?
-    private let badge = NSVisualEffectView()
-    private let badgeLabel = NSTextField(labelWithString: "")
-    private let progressCover = NSView()
-    private let progressBar = NSProgressIndicator()
-
-    init(frame: NSRect, cardRect: NSRect, capture: Capture, forceHover: Bool) {
-        self.capture = capture
-        self.cardRect = cardRect
-        self.forceHover = forceHover
-        super.init(frame: frame)
-        wantsLayer = true
-        buildCard()
-        buildControls()
-        buildBadge()
-        buildProgressCover()
-        addTrackingArea(NSTrackingArea(rect: cardRect, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
-        setHover(forceHover, animated: false)
+extension QuickAccessPanel: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        cardView.quickLookURL == nil ? 0 : 1
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        cardView.quickLookURL.map { $0 as NSURL }
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    private func buildCard() {
-        let radius: CGFloat = 12
-        let shadowLayer = CALayer()
-        shadowLayer.frame = cardRect
-        shadowLayer.shadowColor = NSColor.black.cgColor
-        shadowLayer.shadowOpacity = 0.32
-        shadowLayer.shadowRadius = 14
-        shadowLayer.shadowOffset = CGSize(width: 0, height: -5)
-        shadowLayer.shadowPath = CGPath(roundedRect: CGRect(origin: .zero, size: cardRect.size), cornerWidth: radius, cornerHeight: radius, transform: nil)
-        layer?.addSublayer(shadowLayer)
-
-        imageLayer.frame = CGRect(origin: .zero, size: cardRect.size)
-        imageLayer.cornerRadius = radius
-        imageLayer.cornerCurve = .continuous
-        imageLayer.masksToBounds = true
-        imageLayer.backgroundColor = NSColor(white: 0.15, alpha: 1).cgColor
-        imageLayer.contentsGravity = .resizeAspectFill
-        imageLayer.borderWidth = 0.5
-        imageLayer.borderColor = NSColor(white: 0.5, alpha: 0.35).cgColor
-        shadowLayer.addSublayer(imageLayer)
-
-        switch capture.kind {
-        case .image(let image, _):
-            setThumbnail(image.thumbnail(maxPixelSize: Int(max(cardRect.width, cardRect.height) * 2)))
-        case .video(let url, _):
-            Task { [weak self] in
-                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 480, height: 480)
-                if let image = try? await generator.image(at: .zero).image {
-                    self?.setThumbnail(image)
-                }
-            }
-        }
+    func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: (any QLPreviewItem)!) -> NSRect {
+        cardView.fittedContentRect.offsetBy(dx: frame.minX, dy: frame.minY)
     }
 
-    private func setThumbnail(_ image: CGImage) {
-        imageLayer.contents = image
-        thumbnail = NSImage(cgImage: image, size: cardRect.size)
-    }
-
-    private func buildControls() {
-        controls.subviews.forEach { $0.removeFromSuperview() }
-        controls.frame = cardRect
-        controls.wantsLayer = true
-        controls.layer?.cornerRadius = 12
-        controls.layer?.cornerCurve = .continuous
-        controls.layer?.backgroundColor = NSColor(white: 0, alpha: 0.42).cgColor
-        addSubview(controls)
-
-        let inset: CGFloat = 8
-        let iconSize: CGFloat = 26
-        let bounds = controls.bounds
-        func place(_ button: NSButton, x: CGFloat, y: CGFloat) {
-            button.frame = NSRect(x: x, y: y, width: button.frame.width, height: button.frame.height)
-            controls.addSubview(button)
-        }
-
-        place(OverlayButton(symbol: "xmark", size: iconSize, help: "Close") { [weak self] in self?.panel?.dismiss(animated: true) },
-              x: inset, y: bounds.maxY - inset - iconSize)
-        if !capture.isVideo {
-            place(OverlayButton(symbol: "pin.fill", size: iconSize, help: "Pin to screen") { [weak self] in self?.pin() },
-                  x: bounds.maxX - inset - iconSize, y: bounds.maxY - inset - iconSize)
-            place(OverlayButton(symbol: "pencil", size: iconSize, help: "Annotate") { [weak self] in self?.annotate() },
-                  x: bounds.maxX - inset - iconSize, y: inset)
-        }
-
-        var pills = [
-            OverlayButton(title: "Copy", help: "Copy to clipboard") { [weak self] in self?.copyCapture() },
-            OverlayButton(title: "Save", help: "Save to folder") { [weak self] in self?.saveCapture() },
-        ]
-        if capture.isVideo && !capture.isGIF {
-            pills.append(OverlayButton(title: "GIF", help: "Convert to GIF") { [weak self] in
-                self?.panel?.onConvertToGIF?()
-            })
-        }
-        let gap: CGFloat = 8
-        let total = pills.reduce(-gap) { $0 + $1.frame.width + gap }
-        var x = (bounds.width - total) / 2
-        for pill in pills {
-            place(pill, x: x.rounded(), y: ((bounds.height - pill.frame.height) / 2).rounded())
-            x += pill.frame.width + gap
-        }
-    }
-
-    private func setHover(_ hovering: Bool, animated: Bool) {
-        isHovering = hovering || forceHover
-        refreshControls(animated: animated)
-    }
-
-    private func refreshControls(animated: Bool) {
-        controls.isHidden = isConverting
-        let alpha: CGFloat = isHovering && !isConverting ? 1 : 0
-        if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.15
-                controls.animator().alphaValue = alpha
-            }
-        } else {
-            controls.alphaValue = alpha
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) { setHover(true, animated: true) }
-    override func mouseExited(with event: NSEvent) { setHover(false, animated: true) }
-
-    override func mouseDown(with event: NSEvent) {
-        mouseDownPoint = convert(event.locationInWindow, from: nil)
-        if event.clickCount == 2 && !capture.isVideo { annotate() }
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseDownPoint, !isConverting else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        guard hypot(point.x - start.x, point.y - start.y) > 4 else { return }
-        mouseDownPoint = nil
-        do {
-            let url = try OutputService.shared.fileForDragging(capture)
-            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-            item.setDraggingFrame(cardRect, contents: thumbnail)
-            let session = beginDraggingSession(with: [item], event: event, source: self)
-            session.animatesToStartingPositionsOnCancelOrFail = true
-        } catch {
-            HUD.show("Couldn't prepare the file", symbol: "exclamationmark.triangle")
-        }
-    }
-
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        .copy
-    }
-
-    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        if operation != [] { panel?.dismiss(animated: true) }
-    }
-
-    private func copyCapture() {
-        OutputService.shared.copy(capture)
-        HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
-        panel?.dismiss(animated: true)
-    }
-
-    private func saveCapture() {
-        do {
-            let url = try capture.fileURL ?? OutputService.shared.save(capture)
-            capture.fileURL = url
-            HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
-            panel?.dismiss(animated: true)
-        } catch {
-            HUD.show("Couldn't save the capture", symbol: "exclamationmark.triangle")
-        }
-    }
-
-    private func buildBadge() {
-        badge.material = .hudWindow
-        badge.state = .active
-        badge.blendingMode = .withinWindow
-        badge.appearance = NSAppearance(named: .vibrantDark)
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = 9
-        badge.layer?.masksToBounds = true
-        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        badgeLabel.textColor = .white
-        badge.addSubview(badgeLabel)
-        badge.isHidden = true
-        addSubview(badge)
-        guard capture.isVideo else { return }
-        if capture.isGIF {
-            setBadge("GIF")
-        }
-        loadDuration()
-    }
-
-    private func loadDuration() {
-        guard case .video(let video, _) = capture.kind, !capture.isGIF else { return }
-        Task { [weak self] in
-            guard let seconds = try? await AVURLAsset(url: video).load(.duration).seconds, seconds.isFinite else { return }
-            let total = Int(seconds.rounded())
-            self?.setBadge(String(format: "%d:%02d", total / 60, total % 60))
-        }
-    }
-
-    private func setBadge(_ text: String) {
-        badgeLabel.stringValue = text
-        badgeLabel.sizeToFit()
-        let size = NSSize(width: badgeLabel.frame.width + 16, height: 20)
-        badge.frame = NSRect(x: cardRect.minX + 8, y: cardRect.minY + 8, width: size.width, height: size.height)
-        badgeLabel.frame.origin = NSPoint(x: 8, y: ((size.height - badgeLabel.frame.height) / 2).rounded())
-        badge.isHidden = false
-    }
-
-    private func buildProgressCover() {
-        progressCover.frame = cardRect
-        progressCover.wantsLayer = true
-        progressCover.layer?.cornerRadius = 12
-        progressCover.layer?.cornerCurve = .continuous
-        progressCover.layer?.backgroundColor = NSColor(white: 0, alpha: 0.55).cgColor
-        progressCover.isHidden = true
-
-        let title = NSTextField(labelWithString: "Converting to GIF")
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
-        title.textColor = .white
-        title.sizeToFit()
-        title.frame.origin = NSPoint(x: ((cardRect.width - title.frame.width) / 2).rounded(), y: (cardRect.height / 2 + 6).rounded())
-        progressCover.addSubview(title)
-
-        progressBar.style = .bar
-        progressBar.isIndeterminate = false
-        progressBar.minValue = 0
-        progressBar.maxValue = 1
-        progressBar.controlSize = .small
-        progressBar.appearance = NSAppearance(named: .darkAqua)
-        progressBar.frame = NSRect(x: 36, y: (cardRect.height / 2 - 14).rounded(), width: cardRect.width - 72, height: 8)
-        progressCover.addSubview(progressBar)
-        addSubview(progressCover)
-    }
-
-    func showProgress(_ value: Double) {
-        isConverting = true
-        progressCover.isHidden = false
-        badge.isHidden = true
-        progressBar.doubleValue = value
-        refreshControls(animated: false)
-    }
-
-    func finishConversion(with converted: Capture) {
-        capture = converted
-        isConverting = false
-        progressCover.isHidden = true
-        setBadge("GIF")
-        buildControls()
-        refreshControls(animated: true)
-    }
-
-    func failConversion() {
-        isConverting = false
-        progressCover.isHidden = true
-        badge.isHidden = false
-        refreshControls(animated: true)
-    }
-
-    private func annotate() {
-        AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
-        panel?.dismiss(animated: true)
-    }
-
-    private func pin() {
-        AppCoordinator.shared.perform(.pin(capture), userInitiated: true)
-        panel?.dismiss(animated: true)
-    }
-}
-
-private final class OverlayButton: NSButton {
-    private let handler: () -> Void
-
-    init(symbol: String, size: CGFloat, help: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
-        imagePosition = .imageOnly
-        configure(help: help, radius: size / 2)
-    }
-
-    init(title: String, help: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        let width = max(64, ceil((title as NSString).size(withAttributes: [.font: font]).width) + 28)
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 28))
-        attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor(white: 0.1, alpha: 1)])
-        configure(help: help, radius: 14)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    private func configure(help: String, radius: CGFloat) {
-        isBordered = false
-        bezelStyle = .regularSquare
-        contentTintColor = NSColor(white: 0.1, alpha: 1)
-        toolTip = help
-        setAccessibilityLabel(help)
-        wantsLayer = true
-        layer?.cornerRadius = radius
-        layer?.backgroundColor = NSColor(white: 1, alpha: 0.94).cgColor
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.18
-        layer?.shadowRadius = 3
-        layer?.shadowOffset = CGSize(width: 0, height: -1)
-        target = self
-        action = #selector(run)
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    @objc private func run() {
-        handler()
+    func previewPanel(_ panel: QLPreviewPanel!, transitionImageFor item: (any QLPreviewItem)!, contentRect: UnsafeMutablePointer<NSRect>!) -> Any! {
+        cardView.thumbnail
     }
 }
