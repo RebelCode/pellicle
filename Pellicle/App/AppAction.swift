@@ -15,4 +15,6 @@ enum AppAction {
     case openFile(URL?)
     case annotate(Capture)
     case pin(Capture)
+    case togglePins
+    case closeAllPins
 }
