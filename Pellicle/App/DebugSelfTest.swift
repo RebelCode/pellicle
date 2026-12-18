@@ -963,6 +963,7 @@ enum DebugSelfTest {
                 characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
             )!)
         }
+        _ = await waitFor(1) { pinWindows().isEmpty ? true : nil }
         check("Esc closes pins", pinWindows().isEmpty, "\(pinWindows().count) left")
     }
 
