@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = StatusItemController()
         Hotkeys.register()
         OutputService.shared.deleteOldCacheFiles()
+        ScreenAccess.shared.refresh()
+        HistoryStore.shared.load()
+        OnboardingWindowController.showIfNeeded()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

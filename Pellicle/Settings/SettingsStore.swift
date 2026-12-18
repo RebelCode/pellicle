@@ -44,6 +44,7 @@ final class SettingsStore {
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
 
 
+    var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
     var showMenuBarIcon: Bool { didSet { defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
     /// Lets pellicle:// links from other apps and websites capture, record and open files.
     var allowURLAutomation: Bool { didSet { defaults.set(allowURLAutomation, forKey: "allowURLAutomation") } }
@@ -92,6 +93,7 @@ final class SettingsStore {
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
+        hasCompletedOnboarding = bool("hasCompletedOnboarding", false)
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
