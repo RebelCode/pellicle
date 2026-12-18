@@ -29,7 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            URLRouter.handle(url, trusted: false)
+            if url.isFileURL {
+                AppCoordinator.shared.perform(.openFile(url), userInitiated: true)
+            } else {
+                URLRouter.handle(url, trusted: false)
+            }
         }
     }
 

@@ -2,6 +2,7 @@
 import Annotation
 import AppKit
 import AVFoundation
+import Imaging
 import OSLog
 import Utilities
 
@@ -30,6 +31,7 @@ enum DebugSelfTest {
             case "scroll-cancel": await scrollCancel()
             case "scroll-feed": await scrollFeed()
             case "selection": await selection()
+            case "documents": await documents()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1129,6 +1131,115 @@ enum DebugSelfTest {
             info("frozen capture", Permissions.hasScreenRecording ? "missing" : "skipped without permission")
         }
         check("overlay closes", NSApp.windows.compactMap { $0 as? OverlayPanel }.allSatisfy { !$0.isVisible }, "")
+    }
+
+    // MARK: Editable documents
+
+    private static func documents() async {
+        let store = HistoryStore.shared
+        let documents = EditableDocuments.shared
+        let fileManager = FileManager.default
+        let capture = Capture(kind: .image(pattern(width: 800, height: 600), scale: 2))
+        store.add(capture)
+        guard let record = await waitFor(5, { store.record(for: capture.id) }) else { return check("history record", false, "never appeared") }
+        let documentURL = store.documentURL(for: record.id)
+        let plainThumbnail = try? Data(contentsOf: store.thumbnailURL(for: record))
+
+        func reopen() -> EditorWindowController? {
+            guard let latest = store.record(for: record.id), let capture = store.capture(for: latest) else { return nil }
+            return EditorWindowController.open(capture: capture, focus: false)
+        }
+
+        guard let first = reopen() else { return check("open from history", false, "") }
+        first.model.document = EditorDemo.document(from: first.model.document)
+        let saved = first.model.document
+        let dragged = first.fileForDragging()
+        let draggedSize = dragged.flatMap { ImageEncoder.load(contentsOf: $0) }.map { "\($0.image.width)x\($0.image.height)" }
+        let renderSize = "\(Int(first.model.pixelSize.width))x\(Int(first.model.pixelSize.height))"
+        check("drag out is the flattened image", draggedSize == renderSize, "\(draggedSize ?? "nil") vs \(renderSize)")
+        let edited = await waitFor(3) { store.record(for: record.id)?.editedAt }
+        check("history marks the capture annotated", edited != nil, "")
+        check("annotations saved next to the capture", fileManager.fileExists(atPath: documentURL.path), documentURL.lastPathComponent)
+        let annotatedThumbnail = try? Data(contentsOf: store.thumbnailURL(for: record))
+        check("thumbnail shows the annotations", plainThumbnail != nil && annotatedThumbnail != nil && plainThumbnail != annotatedThumbnail, "")
+        first.window?.close()
+
+        documents.debugForgetSession()
+        guard let reopened = reopen() else { return check("reopen from history", false, "") }
+        let restored = reopened.model.document
+        check("reopening restores every item", restored.items == saved.items, "\(restored.items.count) of \(saved.items.count)")
+        check("reopening restores crop and background", restored.crop == saved.crop && restored.style == saved.style, "")
+        check("reopened editor starts with no unsaved changes", !reopened.model.hasUnexportedChanges && reopened.window?.isDocumentEdited == false, "")
+        check("opening the capture again brings the same window", reopen() === reopened, "")
+        if let latest = store.record(for: record.id), let flattened = store.flattenedCapture(for: latest)?.image, let exported = reopened.model.exportImage() {
+            check("history copy is the annotated image", flattened.width == exported.width && flattened.height == exported.height, "\(flattened.width)x\(flattened.height)")
+        } else {
+            check("history copy is the annotated image", false, "no render")
+        }
+        reopened.model.checkpoint()
+        reopened.model.document.items.removeLast()
+        reopened.model.undo()
+        check("restored items undo like new ones", reopened.model.document.items == saved.items, "")
+
+        let folder = fileManager.temporaryDirectory.appendingPathComponent("pellicle-documents-\(UUID().uuidString)", isDirectory: true)
+        try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: folder) }
+        let package = folder.appendingPathComponent("Review.pellicle")
+        check("save as Pellicle document", reopened.saveDocument(to: package), package.path)
+        check("editor takes the document's name", reopened.model.name == "Review" && reopened.model.documentURL == package, reopened.model.name)
+        let packedImage = ImageEncoder.load(contentsOf: package.appendingPathComponent("image.png"))
+        check("document keeps the original pixels", packedImage.map { $0.image.width == 800 && $0.image.height == 600 && $0.scale == 2 } ?? false, "")
+        reopened.window?.close()
+
+        guard let fromFile = EditorWindowController.open(documentAt: package, focus: false) else { return check("open document", false, "") }
+        check("document reopens with every item", fromFile.model.document.items == saved.items && fromFile.model.document.style == saved.style, "")
+        check("document opens in one window", EditorWindowController.open(documentAt: package, focus: false) === fromFile, "")
+        fromFile.model.document.items.removeAll { $0.kind == .text }
+        fromFile.save()
+        let resaved = try? PellicleDocumentPackage.read(from: package).document
+        check("Save writes back to the document", resaved?.items.count == saved.items.count - 2, "\(resaved?.items.count ?? -1) items")
+        fromFile.window?.close()
+
+        let missing = folder.appendingPathComponent("Missing.pellicle")
+        try? fileManager.copyItem(at: package, to: missing)
+        try? fileManager.removeItem(at: missing.appendingPathComponent("image.png"))
+        check("document without its image is refused", EditorWindowController.open(documentAt: missing, focus: false) == nil, "")
+        let newerPackage = folder.appendingPathComponent("Newer.pellicle")
+        try? fileManager.copyItem(at: package, to: newerPackage)
+        try? newerVersion(of: newerPackage.appendingPathComponent("document.json"))
+        check("document from a newer build is refused", EditorWindowController.open(documentAt: newerPackage, focus: false) == nil, "")
+
+        await pause(0.6)
+        try? newerVersion(of: documentURL)
+        let newerData = try? Data(contentsOf: documentURL)
+        documents.debugForgetSession()
+        guard let plain = reopen() else { return check("open with newer annotations", false, "") }
+        check("newer annotations open the plain image", plain.model.document.isPlain, "")
+        plain.model.document.items = [AnnotationItem(kind: .line, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 90, y: 90))]
+        _ = plain.fileForDragging()
+        await pause(0.6)
+        check("newer annotations are left as they are", newerData != nil && (try? Data(contentsOf: documentURL)) == newerData, "")
+        plain.window?.close()
+
+        try? EditableDocument.encode(saved).write(to: documentURL, options: .atomic)
+        documents.debugForgetSession()
+        guard let clearing = reopen() else { return check("open to clear", false, "") }
+        check("restored before clearing", clearing.model.document.items == saved.items, "")
+        clearing.model.document.items = []
+        clearing.model.document.crop = nil
+        clearing.model.document.style.enabled = false
+        _ = clearing.fileForDragging()
+        let cleared = await waitFor(3) { store.record(for: record.id)?.editedAt == nil ? true : nil }
+        check("clearing every annotation drops the saved copy", cleared == true && !fileManager.fileExists(atPath: documentURL.path), "")
+        let revertedThumbnail = try? Data(contentsOf: store.thumbnailURL(for: record))
+        check("thumbnail goes back to the plain capture", revertedThumbnail != nil && revertedThumbnail != annotatedThumbnail, "")
+        clearing.window?.close()
+    }
+
+    private static func newerVersion(of url: URL) throws {
+        var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
+        saved["version"] = EditableDocument.currentVersion + 1
+        try JSONSerialization.data(withJSONObject: saved).write(to: url, options: .atomic)
     }
 }
 #endif

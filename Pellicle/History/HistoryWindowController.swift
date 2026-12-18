@@ -282,6 +282,11 @@ private struct UndoToast: View {
     }
 }
 
+private struct ThumbnailKey: Hashable {
+    let id: UUID
+    let editedAt: Date?
+}
+
 private struct HistoryCell: View {
     let store: HistoryStore
     let record: HistoryRecord
@@ -330,7 +335,7 @@ private struct HistoryCell: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .animation(.easeOut(duration: 0.15), value: thumbnail == nil)
-        .onDrag { NSItemProvider(contentsOf: store.fileURL(for: record)) ?? NSItemProvider() }
+        .onDrag { NSItemProvider(contentsOf: store.fileForDragging(record)) ?? NSItemProvider() }
         .help(helpText)
         .contextMenu {
             Button(record.kind == .image ? "Open in Editor" : "Open", systemImage: record.kind == .image ? "pencil.tip.crop.circle" : "play", action: open)
@@ -343,7 +348,7 @@ private struct HistoryCell: View {
             Divider()
             Button("Delete", systemImage: "trash", role: .destructive, action: delete)
         }
-        .task(id: record.id) {
+        .task(id: ThumbnailKey(id: record.id, editedAt: record.editedAt)) {
             let url = store.thumbnailURL(for: record)
             thumbnail = await Task.detached { HistoryStore.loadThumbnail(at: url) }.value
         }
@@ -414,7 +419,7 @@ private struct HistoryCell: View {
     private var detail: String {
         let size = "\(record.pointWidth) \u{00D7} \(record.pointHeight)"
         switch record.kind {
-        case .image: return size
+        case .image: return record.editedAt == nil ? size : "Annotated, \(size)"
         case .video: return record.isGIF ? "GIF, \(size)" : "Recording, \(size)"
         }
     }
@@ -422,7 +427,7 @@ private struct HistoryCell: View {
     private func open() {
         switch record.kind {
         case .image:
-            guard let capture = store.capture(for: record) else { return }
+            guard let capture = store.capture(for: record) else { return HUD.show("The capture's file is missing", symbol: "exclamationmark.triangle") }
             AppCoordinator.shared.perform(.annotate(capture), userInitiated: true)
         case .video where record.isGIF:
             NSWorkspace.shared.open(store.fileURL(for: record))
@@ -432,7 +437,7 @@ private struct HistoryCell: View {
     }
 
     private func copy() {
-        guard let capture = store.capture(for: record) else { return }
+        guard let capture = store.flattenedCapture(for: record) else { return }
         OutputService.shared.copy(capture)
         HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
     }
@@ -451,7 +456,7 @@ private struct HistoryCell: View {
     }
 
     private func pin() {
-        guard let capture = store.capture(for: record) else { return }
+        guard let capture = store.flattenedCapture(for: record) else { return }
         AppCoordinator.shared.perform(.pin(capture), userInitiated: true)
     }
 

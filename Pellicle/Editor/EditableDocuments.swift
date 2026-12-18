@@ -1,0 +1,97 @@
+import Annotation
+import AppKit
+import Imaging
+import OSLog
+import UniformTypeIdentifiers
+
+extension UTType {
+    static let pellicleDocument = UTType(exportedAs: PellicleDocumentPackage.typeIdentifier, conformingTo: .package)
+}
+
+/// Keeps every capture's annotations, so reopening it from History, the menu bar or its thumbnail brings each
+/// item back editable. This session's edits answer first, then the copy History keeps on disk.
+final class EditableDocuments {
+    static let shared = EditableDocuments()
+
+    struct Restoration {
+        let baseImage: CGImage
+        let document: AnnotationDocument
+    }
+
+    private var session: [UUID: Restoration] = [:]
+    /// Captures whose saved annotations came from a newer Pellicle; this build leaves them as they are.
+    private var keptAsIs: Set<UUID> = []
+
+    func restoration(for capture: Capture) -> Restoration? {
+        if let restoration = session[capture.id] { return restoration }
+        guard let image = capture.image, let data = try? Data(contentsOf: HistoryStore.shared.documentURL(for: capture.id)) else { return nil }
+        do {
+            let document = try EditableDocument.decode(data)
+            guard document.fits(pixelWidth: image.width, pixelHeight: image.height) else {
+                Logger.pellicle.error("Saved annotations don't match their capture, opening it without them")
+                return nil
+            }
+            return Restoration(baseImage: image, document: document)
+        } catch EditableDocument.ReadError.newerVersion {
+            keptAsIs.insert(capture.id)
+            HUD.show("These annotations need a newer Pellicle", symbol: "exclamationmark.triangle")
+        } catch {
+            Logger.pellicle.error("Saved annotations are damaged, opening the capture without them")
+        }
+        return nil
+    }
+
+    /// Called whenever the editor hands the image out: what was last copied, saved or dragged is what reopens.
+    func save(_ document: AnnotationDocument, rendered: CGImage, baseImage: CGImage, for capture: Capture) {
+        let id = capture.id
+        guard !keptAsIs.contains(id) else { return }
+        if document.isPlain {
+            guard session.removeValue(forKey: id) != nil || HistoryStore.shared.record(for: id)?.editedAt != nil else { return }
+            HistoryStore.shared.storeDocument(nil, preview: baseImage, for: id)
+            QuickAccessController.shared.updateClosedCard(id, image: baseImage, scale: document.scale)
+            return
+        }
+        guard session[id]?.document != document else { return }
+        session[id] = Restoration(baseImage: baseImage, document: document)
+        do {
+            HistoryStore.shared.storeDocument(try EditableDocument.encode(document), preview: rendered, for: id)
+        } catch {
+            Logger.pellicle.error("Couldn't encode annotations: \(error.localizedDescription, privacy: .public)")
+        }
+        QuickAccessController.shared.updateClosedCard(id, image: rendered, scale: document.scale)
+    }
+
+    /// Writes a .pellicle package. The original file's location stays out of it, since the file is made to be shared.
+    func writePackage(_ document: AnnotationDocument, baseImage: CGImage, to url: URL) throws {
+        var document = document
+        document.baseImageURL = nil
+        try PellicleDocumentPackage.write(document: document, image: ImageEncoder.encode(baseImage, as: .png, scale: document.scale), to: url)
+    }
+
+    enum PackageError: Error {
+        case damaged, newerVersion, missingImage
+    }
+
+    func readPackage(at url: URL) -> Result<Restoration, PackageError> {
+        let contents: PellicleDocumentPackage.Contents
+        do {
+            contents = try PellicleDocumentPackage.read(from: url)
+        } catch EditableDocument.ReadError.newerVersion {
+            return .failure(.newerVersion)
+        } catch {
+            return .failure(.damaged)
+        }
+        guard let data = contents.image, let image = ImageEncoder.load(data: data)?.image else { return .failure(.missingImage) }
+        guard contents.document.fits(pixelWidth: image.width, pixelHeight: image.height) else { return .failure(.damaged) }
+        var document = contents.document
+        document.baseImageURL = nil
+        return .success(Restoration(baseImage: image, document: document))
+    }
+
+    #if DEBUG
+    func debugForgetSession() {
+        session = [:]
+        keptAsIs = []
+    }
+    #endif
+}
