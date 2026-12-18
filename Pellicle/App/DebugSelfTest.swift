@@ -32,6 +32,7 @@ enum DebugSelfTest {
             case "scroll-feed": await scrollFeed()
             case "selection": await selection()
             case "documents": await documents()
+            case "beautify": beautify()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -972,6 +973,67 @@ enum DebugSelfTest {
     // MARK: Scrolling capture
 
     /// C9: cancelling while the first frame is being prepared shows no error and leaves no grabber behind.
+    /// Default-preset rules: which captures it styles, that a styled capture reopens editable, and that presets persist.
+    private static func beautify() {
+        let settings = SettingsStore.shared
+        let saved = (settings.beautifyPresets, settings.beautifyAutoApply, settings.beautifyAutoApplyOutside)
+        defer { (settings.beautifyPresets, settings.beautifyAutoApply, settings.beautifyAutoApplyOutside) = saved }
+        settings.beautifyPresets = .starter
+        guard let preset = settings.beautifyPresets.defaultPreset else { return check("starter default", false, "none") }
+        let raw = pattern(width: 400, height: 300)
+        let area = Capture(kind: .image(raw, scale: 2))
+        var window = Capture(kind: .image(raw, scale: 2))
+        window.isWindow = true
+        func size(_ capture: Capture) -> String { capture.image.map { "\($0.width)x\($0.height)" } ?? "none" }
+
+        settings.beautifyAutoApply = .windows
+        settings.beautifyAutoApplyOutside = true
+        let freshArea = AppCoordinator.shared.fresh(area)
+        check("windows only: area capture untouched", freshArea.unstyled == nil && size(freshArea) == "400x300", size(freshArea))
+        let freshWindow = AppCoordinator.shared.fresh(window)
+        let padding = Int(preset.style.padding * 2) * 2
+        check("windows only: window capture framed", freshWindow.unstyled != nil && size(freshWindow) == "\(400 + padding)x\(300 + padding)", size(freshWindow))
+
+        var twice = freshWindow
+        twice.applyStyle(preset.style)
+        check("applying again doesn't frame twice", size(twice) == size(freshWindow) && twice.unstyled?.image.width == 400 && twice.sourceRect == freshWindow.sourceRect, size(twice))
+
+        if let model = EditorModel(capture: freshWindow, name: "Beautify") {
+            let pixels = "\(Int(model.pixelSize.width))x\(Int(model.pixelSize.height))"
+            check("styled capture reopens on the original", model.baseImage.width == 400 && model.document.style == preset.style, "base \(model.baseImage.width), style matches \(model.document.style == preset.style)")
+            check("styled capture isn't framed twice", pixels == size(freshWindow), "\(pixels) vs \(size(freshWindow))")
+            check("styled capture opens without unsaved changes", !model.hasUnexportedChanges, "\(model.hasUnexportedChanges)")
+            model.setBeautifyEnabled(false)
+            let plain = model.exportImage().map { "\($0.width)x\($0.height)" } ?? "none"
+            check("background can be removed", plain == "400x300", plain)
+        } else {
+            check("editor model", false, "nil")
+        }
+
+        settings.beautifyAutoApply = .all
+        settings.beautifyAutoApplyOutside = false
+        let editorOnly = AppCoordinator.shared.fresh(area)
+        check("editor only: capture untouched", editorOnly.unstyled == nil && size(editorOnly) == "400x300", size(editorOnly))
+        let applied = EditorModel(capture: editorOnly, name: "Beautify")
+        check("editor only: editor opens styled", applied?.document.style == preset.style, "\(applied?.document.style.enabled ?? false)")
+        let fromFile = EditorModel(capture: area, name: "Beautify")
+        check("files and history aren't styled", fromFile?.document.style.enabled == false, "\(fromFile?.document.style.enabled ?? true)")
+
+        settings.beautifyAutoApply = .never
+        let never = EditorModel(capture: editorOnly, name: "Beautify")
+        check("never: editor opens plain", never?.document.style.enabled == false, "\(never?.document.style.enabled ?? true)")
+        never?.setBeautifyEnabled(true)
+        check("switching on starts from the default preset", never?.document.style == preset.style, "\(never?.document.style.background == preset.style.background)")
+
+        var library = settings.beautifyPresets
+        let added = library.save(BeautifyStyle(padding: 20, background: .wallpaper("aurora"), alignment: .bottom))
+        library.rename(added.id, to: "Launch")
+        library.setDefault(added.id)
+        settings.beautifyPresets = library
+        let reloaded = SettingsStore(defaults: QuietMode.settingsDefaults).beautifyPresets
+        check("presets persist", reloaded == library && reloaded.defaultPreset?.name == "Launch", "\(reloaded.presets.map(\.name))")
+    }
+
     private static func scrollCancel() async {
         let controller = ScrollCaptureController.shared
         let area = cornerRect(width: 200, height: 150)

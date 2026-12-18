@@ -9,6 +9,8 @@ public enum AnnotationRenderer {
         public var canvasSize: CGSize
         /// Where the visible part of the image lands in the output, in points.
         public var imageRect: CGRect
+        /// The rounded frame around the image: the image plus its inset band.
+        public var frameRect: CGRect
     }
 
     private static let shadowColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28)
@@ -68,12 +70,15 @@ public enum AnnotationRenderer {
         let visible = document.visibleRect.size
         let style = document.style
         guard style.enabled else {
-            return Layout(canvasSize: visible, imageRect: CGRect(origin: .zero, size: visible))
+            let rect = CGRect(origin: .zero, size: visible)
+            return Layout(canvasSize: visible, imageRect: rect, frameRect: rect)
         }
-        let padding = max(0, style.padding)
-        var width = visible.width + padding * 2
-        var height = visible.height + padding * 2
-        if let ratio = style.aspect.ratio {
+        let inset = max(0, style.inset)
+        let margin = max(0, style.padding) + max(0, style.border)
+        let frame = CGSize(width: visible.width + inset * 2, height: visible.height + inset * 2)
+        var width = frame.width + margin * 2
+        var height = frame.height + margin * 2
+        if let ratio = style.ratio {
             if width / height < ratio {
                 width = height * ratio
             } else {
@@ -83,11 +88,15 @@ public enum AnnotationRenderer {
         let scale = max(document.scale, 1)
         width = (width * scale).rounded(.up) / scale
         height = (height * scale).rounded(.up) / scale
-        let origin = CGPoint(
-            x: (((width - visible.width) / 2) * scale).rounded() / scale,
-            y: (((height - visible.height) / 2) * scale).rounded() / scale
+        func place(free: CGFloat, side: Int) -> CGFloat {
+            let offset = side < 0 ? 0 : side > 0 ? free : free / 2
+            return (offset * scale).rounded() / scale
+        }
+        let frameRect = CGRect(
+            origin: CGPoint(x: place(free: width - frame.width, side: style.alignment.horizontal), y: place(free: height - frame.height, side: style.alignment.vertical)),
+            size: frame
         )
-        return Layout(canvasSize: CGSize(width: width, height: height), imageRect: CGRect(origin: origin, size: visible))
+        return Layout(canvasSize: CGSize(width: width, height: height), imageRect: frameRect.insetBy(dx: inset, dy: inset), frameRect: frameRect)
     }
 
     /// The area an item covers, for selection and hit testing.
@@ -629,8 +638,45 @@ public enum AnnotationRenderer {
         context.scaleBy(x: scale, y: -scale)
         let canvas = CGRect(origin: .zero, size: layout.canvasSize)
         let style = document.style
+        let edge = style.background == .balanced || style.inset > 0 ? BeautifyBackdrop.edgeColor(of: image) : nil
+        drawBackground(style.background, edgeColor: edge, in: context, canvas: canvas)
 
-        switch style.background {
+        let frame = layout.frameRect
+        let radius = max(0, style.cornerRadius)
+        let flush = FlushEdges(style.alignment)
+        let rect = layout.imageRect
+        func drawFrame(in context: CGContext) {
+            if style.border > 0 {
+                let rim = CGMutablePath()
+                rim.addPath(framePath(frame.insetBy(dx: -style.border, dy: -style.border), radius: radius + style.border, flush: flush))
+                rim.addPath(framePath(frame, radius: radius, flush: flush))
+                context.addPath(rim)
+                context.setFillColor(style.borderTone.color.cgColor)
+                context.fillPath(using: .evenOdd)
+            }
+            if style.inset > 0, let edge {
+                context.addPath(framePath(frame, radius: radius, flush: flush))
+                context.setFillColor(edge.cgColor)
+                context.fillPath()
+            }
+            context.saveGState()
+            context.addPath(framePath(rect, radius: max(0, radius - max(0, style.inset)), flush: flush))
+            context.clip()
+            context.translateBy(x: rect.minX, y: rect.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+            context.restoreGState()
+        }
+        if style.shadow, let shadow = dropShadow(depth: min(max(style.padding, 8), 48), canvas: canvas, scale: scale, colorSpace: colorSpace, content: drawFrame) {
+            drawUpright(shadow, in: canvas, clippedTo: canvas, context: context)
+        }
+        drawFrame(in: context)
+        return context.makeImage()
+    }
+
+    private static func drawBackground(_ background: BeautifyStyle.Background, edgeColor: RGBAColor?, in context: CGContext, canvas: CGRect) {
+        switch background {
         case .none:
             break
         case .solid(let color):
@@ -640,28 +686,84 @@ public enum AnnotationRenderer {
             if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [from.cgColor, to.cgColor] as CFArray, locations: [0, 1]) {
                 context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: canvas.maxX, y: canvas.maxY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
+        case .balanced:
+            guard let edgeColor else { break }
+            context.setFillColor(edgeColor.cgColor)
+            context.fill(canvas)
+        case .wallpaper(let id):
+            // Wallpapers are soft glows with no fine detail, so a quarter-size rendering scaled up looks the same and draws far faster.
+            let pixels = context.convertToDeviceSpace(CGSize(width: canvas.width, height: canvas.height))
+            guard let wallpaper = BeautifyWallpaper.named(id),
+                  let image = wallpaper.image(width: max(1, Int(abs(pixels.width) / 4)), height: max(1, Int(abs(pixels.height) / 4))) else { break }
+            drawUpright(image, in: canvas, clippedTo: canvas, context: context)
+        case .image(let url):
+            guard let picture = BeautifyBackdrop.image(at: url) else { break }
+            let fill = BeautifyBackdrop.aspectFill(CGSize(width: picture.width, height: picture.height), in: canvas)
+            drawUpright(picture, in: fill, clippedTo: canvas, context: context)
         }
+    }
 
-        let rect = layout.imageRect
-        let clip = roundedRectPath(rect, radius: style.cornerRadius)
+    /// The frame's shadow on its own, drawn from a reduced copy of the frame since a blur this soft loses nothing at lower
+    /// resolution and costs a fraction of a full-size shadow.
+    private static func dropShadow(depth: CGFloat, canvas: CGRect, scale: CGFloat, colorSpace: CGColorSpace, content: (CGContext) -> Void) -> CGImage? {
+        let blur = depth * 0.9 * scale
+        let reduction = min(4, max(1, blur / 6))
+        let width = max(1, Int((canvas.width * scale / reduction).rounded(.up)))
+        let height = max(1, Int((canvas.height * scale / reduction).rounded(.up)))
+        guard let mask = makeContext(width: width, height: height, colorSpace: colorSpace),
+              let shadow = makeContext(width: width * 2, height: height, colorSpace: colorSpace) else { return nil }
+        mask.translateBy(x: 0, y: CGFloat(height))
+        mask.scaleBy(x: scale / reduction, y: -scale / reduction)
+        content(mask)
+        guard let silhouette = mask.makeImage() else { return nil }
+        // Drawn in the right half with the shadow thrown into the left half, so only the shadow is kept.
+        shadow.setShadow(
+            offset: CGSize(width: -CGFloat(width), height: -depth * 0.3 * scale / reduction), blur: blur / reduction,
+            color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.38)
+        )
+        shadow.draw(silhouette, in: CGRect(x: width, y: 0, width: width, height: height))
+        return shadow.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// Draws an image the right way up in the flipped space beautify draws in.
+    private static func drawUpright(_ image: CGImage, in rect: CGRect, clippedTo clip: CGRect, context: CGContext) {
         context.saveGState()
-        if style.shadow {
-            let depth = min(max(style.padding, 8), 48)
-            context.setShadow(
-                offset: CGSize(width: 0, height: -depth * 0.3 * scale), blur: depth * 0.9 * scale,
-                color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.38)
-            )
-        }
-        context.beginTransparencyLayer(auxiliaryInfo: nil)
-        context.addPath(clip)
-        context.clip()
+        context.clip(to: clip)
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(origin: .zero, size: rect.size))
-        context.endTransparencyLayer()
         context.restoreGState()
-        return context.makeImage()
+    }
+
+    /// Edges of the frame that sit against the canvas edge, where its corners stay square.
+    struct FlushEdges: Equatable {
+        var top = false, bottom = false, left = false, right = false
+
+        init(_ alignment: BeautifyStyle.Alignment) {
+            left = alignment.horizontal < 0
+            right = alignment.horizontal > 0
+            top = alignment.vertical < 0
+            bottom = alignment.vertical > 0
+        }
+    }
+
+    /// A rounded rect, in the flipped (y down) space beautify draws in, with square corners on flush edges.
+    static func framePath(_ rect: CGRect, radius: CGFloat, flush: FlushEdges) -> CGPath {
+        let r = min(radius, rect.width / 2, rect.height / 2)
+        guard r > 0 else { return CGPath(rect: rect, transform: nil) }
+        let topLeft = flush.top || flush.left ? 0 : r
+        let topRight = flush.top || flush.right ? 0 : r
+        let bottomRight = flush.bottom || flush.right ? 0 : r
+        let bottomLeft = flush.bottom || flush.left ? 0 : r
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: rect.minX + topLeft, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: topRight)
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: bottomRight)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: bottomLeft)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY), radius: topLeft)
+        path.closeSubpath()
+        return path
     }
 
     // MARK: Helpers

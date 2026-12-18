@@ -24,7 +24,8 @@ final class EditableDocuments {
 
     func restoration(for capture: Capture) -> Restoration? {
         if let restoration = session[capture.id] { return restoration }
-        guard let image = capture.image, let data = try? Data(contentsOf: HistoryStore.shared.documentURL(for: capture.id)) else { return nil }
+        guard let image = capture.unstyled?.image ?? capture.image,
+              let data = try? Data(contentsOf: HistoryStore.shared.documentURL(for: capture.id)) else { return nil }
         do {
             let document = try EditableDocument.decode(data)
             guard document.fits(pixelWidth: image.width, pixelHeight: image.height) else {

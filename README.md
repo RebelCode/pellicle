@@ -16,7 +16,7 @@
 - Capture an area, a window, the full screen or the previous area. The area picker has a magnifier, live dimensions, Space to move the selection and arrow keys to nudge it.
 - A floating thumbnail after each capture: copy, save, annotate, pin or drag the file straight into another app.
 - Annotate with arrows, lines, shapes, text, highlighter, pen, numbered steps, pixelate, blur, spotlight and crop. Zoom and pan the canvas, select several items at once, copy, paste or Option-drag to duplicate, and fine-tune colour, opacity, size and position in the inspector. Everything stays editable until you export.
-- Beautify a capture with padding, a gradient or solid background, rounded corners, a shadow and fixed aspect ratios.
+- Beautify a capture with an original wallpaper, a gradient, a colour or your own picture, or let Auto Balance match the capture's edges. Set padding, inset, border, corners and shadow, pick one of eight aspect ratios or your own, and place the capture in any of nine positions. Save a look as a preset and apply your default automatically to window captures or to every capture.
 - Record the screen to MP4 (H.264 or HEVC, 30 or 60 fps) with optional system audio, microphone and click highlights, or record straight to GIF.
 - Trim a recording on a filmstrip with frame-accurate in and out points, set its volume or mute it, and export it as MP4 (H.264 or HEVC, in three quality levels and smaller sizes) or as a GIF.
 - Scrolling capture that stitches a long page into one image, with sticky headers and footers kept once.

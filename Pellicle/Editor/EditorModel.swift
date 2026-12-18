@@ -174,6 +174,21 @@ final class EditorModel {
     }
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
+    /// The beautify preset whose name is being edited in place.
+    var renamingPresetID: UUID?
+    /// The preset library as it was before the last delete, offered back for a few seconds.
+    var presetUndo: PresetUndo?
+
+    struct PresetUndo {
+        let id = UUID()
+        let name: String
+        let before: BeautifyPresetLibrary
+        let after: BeautifyPresetLibrary
+    }
+    #if DEBUG
+    /// Opens the beautify panel scrolled to its end, for screenshots.
+    @ObservationIgnored var debugScrollsBeautifyToEnd = false
+    #endif
     var sidebar: EditorSidebar? {
         didSet { if sidebar != .beautify && colorPanelTarget == .background { colorPanelTarget = nil } }
     }
@@ -194,15 +209,20 @@ final class EditorModel {
 
     private(set) var history = UndoHistory<AnnotationDocument>()
 
-    /// A restoration brings back the annotations saved for the capture, on the image they were drawn on.
+    /// A restoration brings back the annotations saved for the capture, on the image they were drawn on. A capture
+    /// with a preset rendered into it opens on the image as taken, with the preset as its style.
     init?(capture: Capture, name: String, restoring restoration: EditableDocuments.Restoration? = nil, documentURL: URL? = nil) {
-        guard let image = restoration?.baseImage ?? capture.image else { return nil }
+        guard let image = restoration?.baseImage ?? capture.unstyled?.image ?? capture.image else { return nil }
         self.capture = capture
         self.name = name
         self.documentURL = documentURL
         baseImage = image
         var document = restoration?.document ?? AnnotationDocument(image: image, scale: capture.scale)
         document.baseImageURL = capture.fileURL
+        if restoration == nil, let style = capture.unstyled?.style ?? SettingsStore.shared.autoBeautifyStyle(for: capture) {
+            document.style = style
+            document.style.enabled = true
+        }
         self.document = document
         exportedDocument = document
     }
@@ -592,6 +612,20 @@ final class EditorModel {
         style.enabled = true
         document.style = style
         return true
+    }
+
+    func applyPreset(_ preset: BeautifyPreset) {
+        updateStyle { $0 = preset.style }
+    }
+
+    /// Switches beautify on; a document that was never styled starts from the default preset.
+    func setBeautifyEnabled(_ enabled: Bool) {
+        guard enabled != document.style.enabled else { return }
+        checkpoint()
+        if enabled, document.style == BeautifyStyle(), let preset = SettingsStore.shared.beautifyPresets.defaultPreset {
+            document.style = preset.style
+        }
+        document.style.enabled = enabled
     }
 
     /// Live colour-panel changes to the beautify background, one undo step per run.

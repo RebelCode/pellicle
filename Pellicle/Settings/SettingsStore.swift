@@ -15,6 +15,12 @@ enum RecordingCodec: String, CaseIterable {
     case hevc
 }
 
+enum BeautifyAutoApply: String, CaseIterable {
+    case never
+    case windows
+    case all
+}
+
 enum QuickAccessCorner: String, CaseIterable {
     case bottomLeft
     case bottomRight
@@ -91,6 +97,15 @@ final class SettingsStore {
     /// Shorter side in pixels of an exported video; 0 keeps the recording's size.
     var videoExportShortSide: Int { didSet { defaults.set(videoExportShortSide, forKey: "videoExportShortSide") } }
 
+    // Beautify
+    var beautifyPresets: BeautifyPresetLibrary {
+        didSet { if let data = try? JSONEncoder().encode(beautifyPresets) { defaults.set(data, forKey: "beautifyPresets") } }
+    }
+    /// Which fresh captures the default preset styles.
+    var beautifyAutoApply: BeautifyAutoApply { didSet { defaults.set(beautifyAutoApply.rawValue, forKey: "beautifyAutoApply") } }
+    /// Renders the default preset into copies, saves and the thumbnail too, not only the editor.
+    var beautifyAutoApplyOutside: Bool { didSet { defaults.set(beautifyAutoApplyOutside, forKey: "beautifyAutoApplyOutside") } }
+
     // History
     /// Number of captures kept; 0 turns history off.
     var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
@@ -135,10 +150,25 @@ final class SettingsStore {
         videoExportShortSide = defaults.object(forKey: "videoExportShortSide") as? Int ?? 0
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
+        beautifyPresets = defaults.data(forKey: "beautifyPresets").flatMap { try? JSONDecoder().decode(BeautifyPresetLibrary.self, from: $0) } ?? .starter
+        beautifyAutoApply = defaults.string(forKey: "beautifyAutoApply").flatMap(BeautifyAutoApply.init) ?? .never
+        beautifyAutoApplyOutside = bool("beautifyAutoApplyOutside", false)
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
             lastArea = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         } else {
             lastArea = nil
+        }
+    }
+}
+
+extension SettingsStore {
+    /// The default preset's style when the auto-apply setting covers this capture.
+    func autoBeautifyStyle(for capture: Capture) -> BeautifyStyle? {
+        guard capture.isFresh, capture.unstyled == nil, capture.image != nil, let preset = beautifyPresets.defaultPreset else { return nil }
+        switch beautifyAutoApply {
+        case .never: return nil
+        case .windows: return capture.isWindow ? preset.style : nil
+        case .all: return preset.style
         }
     }
 }

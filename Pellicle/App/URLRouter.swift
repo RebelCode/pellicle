@@ -71,7 +71,8 @@ enum URLRouter {
                 action: value("action") ?? "qao", out: fileURL("out"), activate: activate
             )
         case "debug/open-editor":
-            guard let capture = loadCapture(fileURL("file")) else { return }
+            guard var capture = loadCapture(fileURL("file")) else { return }
+            capture = debugFreshCapture(capture, value: value)
             if activate { NSApp.activate() }
             guard let editor = EditorWindowController.open(capture: capture, focus: activate) else { return }
             configureEditor(editor, value: value)
@@ -115,6 +116,10 @@ enum URLRouter {
         case "debug/about":
             AboutWindowController.show(behindOthers: true)
         case "debug/show-qao":
+            if value("fresh") == "1" || value("window") == "1", let capture = loadCapture(fileURL("file")) {
+                QuickAccessController.shared.show(debugFreshCapture(capture, value: value), forceHover: value("hover") == "1", previewProgress: nil)
+                return
+            }
             showQuickAccess(
                 files: (value("file") ?? "").split(separator: ",").map { URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath) },
                 hover: value("hover") == "1", progress: value("progress").flatMap(Double.init),
@@ -350,6 +355,7 @@ enum URLRouter {
             editor.window?.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         }
         if value("beautify") == "1" { model.showsBeautify = true }
+        configureBeautify(model, value: value)
         if value("sidebar") == "inspector" { model.sidebar = .inspector }
         if let tool = value("tool").flatMap(EditorTool.init(rawValue:)) { model.tool = tool }
         if let kind = value("select").flatMap(AnnotationItem.Kind.init(rawValue:)) {
@@ -383,6 +389,60 @@ enum URLRouter {
     }
 
     /// Renders a document straight to a PNG without opening a window; writes the document JSON next to it.
+    /// Beautify state for screenshots: bg=balanced|none|wallpaper:<id>|image:<path>|solid:<hex>|gradient:<n>, padding, inset,
+    /// radius, border, tone=light|dark, shadow=0|1, aspect=<case>, ratio=w:h, align=<case>, preset=<name>, rename=1.
+    private static func configureBeautify(_ model: EditorModel, value: (String) -> String?) {
+        func number(_ name: String) -> CGFloat? { value(name).flatMap(Double.init).map { CGFloat($0) } }
+        let settings = SettingsStore.shared
+        if let name = value("preset"), let preset = settings.beautifyPresets.presets.first(where: { $0.name == name }) {
+            model.applyPreset(preset)
+        }
+        if let raw = value("bg") {
+            let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
+            let background: BeautifyStyle.Background? = switch parts.first ?? "" {
+            case "none": BeautifyStyle.Background.none
+            case "balanced": .balanced
+            case "wallpaper" where parts.count == 2: .wallpaper(parts[1])
+            case "image" where parts.count == 2: .image(URL(fileURLWithPath: (parts[1] as NSString).expandingTildeInPath))
+            case "solid" where parts.count == 2: UInt32(parts[1], radix: 16).map { .solid(RGBAColor(hex: $0)) }
+            case "gradient" where parts.count == 2: Int(parts[1]).flatMap { BeautifyStyle.gradients.indices.contains($0) ? BeautifyStyle.gradients[$0] : nil }
+            default: nil
+            }
+            if let background { model.updateStyle { $0.background = background } }
+        }
+        if let padding = number("padding") { model.updateStyle { $0.padding = padding } }
+        if let inset = number("inset") { model.updateStyle { $0.inset = inset } }
+        if let radius = number("radius") { model.updateStyle { $0.cornerRadius = radius } }
+        if let border = number("border") { model.updateStyle { $0.border = border } }
+        if let tone = value("tone").flatMap(BeautifyStyle.BorderTone.init) { model.updateStyle { $0.borderTone = tone } }
+        if let shadow = value("shadow") { model.updateStyle { $0.shadow = shadow == "1" } }
+        if let aspect = value("aspect").flatMap(BeautifyStyle.Aspect.init) { model.updateStyle { $0.aspect = aspect } }
+        if let ratio = value("ratio")?.split(separator: ":").compactMap({ Double($0) }), ratio.count == 2 {
+            model.updateStyle { $0.customRatio = CGSize(width: ratio[0], height: ratio[1]) }
+        }
+        if let alignment = value("align").flatMap(BeautifyStyle.Alignment.init) { model.updateStyle { $0.alignment = alignment } }
+        if value("rename") == "1" { model.renamingPresetID = settings.beautifyPresets.presets.first?.id }
+        if let name = value("delete"), let preset = settings.beautifyPresets.presets.first(where: { $0.name == name }) {
+            let before = settings.beautifyPresets
+            settings.beautifyPresets.delete(preset.id)
+            model.presetUndo = EditorModel.PresetUndo(name: preset.name, before: before, after: settings.beautifyPresets)
+        }
+        if value("scroll") == "end" { model.debugScrollsBeautifyToEnd = true }
+    }
+
+    /// Treats a loaded file as a fresh capture: window=1 marks it a window capture, autoApply=never|windows|all and
+    /// outside=1 set the default-preset settings first, and picture=<path> imports a background picture.
+    private static func debugFreshCapture(_ capture: Capture, value: (String) -> String?) -> Capture {
+        let settings = SettingsStore.shared
+        if let path = value("picture") { _ = BeautifyImages.importImage(from: URL(fileURLWithPath: (path as NSString).expandingTildeInPath)) }
+        if let mode = value("autoApply").flatMap(BeautifyAutoApply.init) { settings.beautifyAutoApply = mode }
+        if let outside = value("outside") { settings.beautifyAutoApplyOutside = outside == "1" }
+        guard value("fresh") == "1" || value("window") == "1" else { return capture }
+        var capture = capture
+        capture.isWindow = value("window") == "1"
+        return AppCoordinator.shared.fresh(capture)
+    }
+
     private static func renderEditorDocument(file: URL?, document documentURL: URL?, demo: Bool, out: URL?) {
         guard let capture = loadCapture(file), let image = capture.image, let out else {
             Logger.pellicle.error("render-editor needs file and out")

@@ -59,8 +59,16 @@ final class HistoryStore {
         load()
         let source: Source
         switch capture.kind {
-        case .image(let image, let scale): source = .image(image, scale: scale, savedFile: capture.fileURL)
+        case .image(let image, let scale):
+            // A preset rendered into the capture is kept as its style, so History reopens the image as taken.
+            source = capture.unstyled.map { .image($0.image, scale: scale, savedFile: nil) } ?? .image(image, scale: scale, savedFile: capture.fileURL)
         case .video(let video, let gif): source = .video(gif ?? video)
+        }
+        let styledDocument = capture.unstyled.flatMap { unstyled -> (Data, CGImage)? in
+            guard let styled = capture.image else { return nil }
+            var document = AnnotationDocument(image: unstyled.image, scale: capture.scale)
+            document.style = unstyled.style
+            return (try? EditableDocument.encode(document)).map { ($0, styled) }
         }
         let directory = directory
         let id = capture.id
@@ -71,6 +79,7 @@ final class HistoryStore {
                 await loading().value
                 guard !records.contains(where: { $0.id == record.id }) else { return }
                 records.insert(record, at: records.firstIndex { $0.createdAt < record.createdAt } ?? records.endIndex)
+                if let (document, styled) = styledDocument { storeDocument(document, preview: styled, for: record.id) }
                 prune()
                 indexText()
             } catch {
