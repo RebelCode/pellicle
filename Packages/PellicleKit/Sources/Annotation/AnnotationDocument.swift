@@ -42,18 +42,95 @@ public struct RGBAColor: Codable, Sendable, Hashable {
 
 public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
-        case arrow, line, rectangle, ellipse, text, highlighter, pen, counter, pixelate, blur, spotlight
+        case arrow, line, rectangle, ellipse, text, highlighter, pen, counter, pixelate, blur, spotlight, blackout
 
         /// Kinds whose geometry is the rectangle spanned by start and end.
         public var isBox: Bool {
             switch self {
-            case .rectangle, .ellipse, .pixelate, .blur, .spotlight: true
+            case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout: true
             default: false
             }
         }
 
+        /// Box kinds drawn with rounded corners.
+        public var hasCorners: Bool { isBox && self != .ellipse }
+        /// Kinds whose outline can be dashed.
+        public var hasDash: Bool { self == .arrow || self == .line || self == .rectangle || self == .ellipse }
+
         public var isSegment: Bool { self == .arrow || self == .line }
         public var isFreehand: Bool { self == .pen || self == .highlighter }
+    }
+
+    public enum ArrowStyle: String, Codable, Sendable, CaseIterable {
+        /// A shaft that widens from a fine tail into swept-back barbs.
+        case standard
+        /// An even shaft with a solid head.
+        case filled
+        /// An even shaft with a head at each end.
+        case double
+        /// An even line that ends in a dot.
+        case dot
+    }
+
+    public enum LineDash: String, Codable, Sendable, CaseIterable {
+        case solid, dashed, dotted
+
+        /// Dash lengths for a round-capped stroke of the given width; empty draws a solid line.
+        public func pattern(lineWidth: CGFloat) -> [CGFloat] {
+            switch self {
+            case .solid: []
+            case .dashed: [lineWidth * 1.6, lineWidth * 2.8]
+            case .dotted: [0, lineWidth * 2.1]
+            }
+        }
+    }
+
+    public enum TextStyle: String, Codable, Sendable, CaseIterable {
+        case plain, outlined, pill, shadowed
+    }
+
+    public enum TextWeight: String, Codable, Sendable, CaseIterable {
+        case regular, medium, bold, heavy
+
+        /// Core Text weight trait, the same scale as NSFont.Weight.
+        public var trait: CGFloat {
+            switch self {
+            case .regular: 0
+            case .medium: 0.23
+            case .bold: 0.4
+            case .heavy: 0.56
+            }
+        }
+    }
+
+    public enum TextAlignment: String, Codable, Sendable, CaseIterable {
+        case left, center, right
+    }
+
+    public enum CounterStyle: String, Codable, Sendable, CaseIterable {
+        case filled, outlined
+    }
+
+    public enum CounterFormat: String, Codable, Sendable, CaseIterable {
+        case numbers, letters
+
+        /// 1, 2, 3 or A, B … Z, AA, AB.
+        public func label(for value: Int) -> String {
+            switch self {
+            case .numbers:
+                return String(value)
+            case .letters:
+                guard value > 0 else { return String(value) }
+                var remaining = value
+                var letters = ""
+                while remaining > 0 {
+                    remaining -= 1
+                    letters = String(UnicodeScalar(UInt8(65 + remaining % 26))) + letters
+                    remaining /= 26
+                }
+                return letters
+            }
+        }
     }
 
     public var id: UUID
@@ -68,12 +145,23 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public var cornerRadius: CGFloat
     public var text: String
     public var fontSize: CGFloat
-    public var textBackground: Bool
+    public var arrowStyle: ArrowStyle
+    /// Control point of a curved arrow's quadratic curve; nil keeps the arrow straight.
+    public var control: CGPoint?
+    public var dash: LineDash
+    public var textStyle: TextStyle
+    public var fontWeight: TextWeight
+    public var textAlignment: TextAlignment
+    public var counterStyle: CounterStyle
+    public var counterFormat: CounterFormat
 
     public init(
         id: UUID = UUID(), kind: Kind, start: CGPoint = .zero, end: CGPoint = .zero, points: [CGPoint] = [],
         color: RGBAColor = RGBAColor(hex: 0xF2464B), lineWidth: CGFloat = 4, filled: Bool = false,
-        cornerRadius: CGFloat = 0, text: String = "", fontSize: CGFloat = 24, textBackground: Bool = false
+        cornerRadius: CGFloat = 0, text: String = "", fontSize: CGFloat = 24,
+        arrowStyle: ArrowStyle = .standard, control: CGPoint? = nil, dash: LineDash = .solid,
+        textStyle: TextStyle = .shadowed, fontWeight: TextWeight = .bold, textAlignment: TextAlignment = .left,
+        counterStyle: CounterStyle = .filled, counterFormat: CounterFormat = .numbers
     ) {
         self.id = id
         self.kind = kind
@@ -86,7 +174,52 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         self.cornerRadius = cornerRadius
         self.text = text
         self.fontSize = fontSize
-        self.textBackground = textBackground
+        self.arrowStyle = arrowStyle
+        self.control = control
+        self.dash = dash
+        self.textStyle = textStyle
+        self.fontWeight = fontWeight
+        self.textAlignment = textAlignment
+        self.counterStyle = counterStyle
+        self.counterFormat = counterFormat
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, start, end, points, color, lineWidth, filled, cornerRadius, text, fontSize
+        case arrowStyle, control, dash, textStyle, fontWeight, textAlignment, counterStyle, counterFormat
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case textBackground
+    }
+
+    /// Options added after the first release decode to their defaults; the old text background flag becomes the pill style.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        kind = try container.decode(Kind.self, forKey: .kind)
+        start = try container.decode(CGPoint.self, forKey: .start)
+        end = try container.decode(CGPoint.self, forKey: .end)
+        points = try container.decode([CGPoint].self, forKey: .points)
+        color = try container.decode(RGBAColor.self, forKey: .color)
+        lineWidth = try container.decode(CGFloat.self, forKey: .lineWidth)
+        filled = try container.decode(Bool.self, forKey: .filled)
+        cornerRadius = try container.decode(CGFloat.self, forKey: .cornerRadius)
+        text = try container.decode(String.self, forKey: .text)
+        fontSize = try container.decode(CGFloat.self, forKey: .fontSize)
+        arrowStyle = try container.decodeIfPresent(ArrowStyle.self, forKey: .arrowStyle) ?? .standard
+        control = try container.decodeIfPresent(CGPoint.self, forKey: .control)
+        dash = try container.decodeIfPresent(LineDash.self, forKey: .dash) ?? .solid
+        if let style = try container.decodeIfPresent(TextStyle.self, forKey: .textStyle) {
+            textStyle = style
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            textStyle = try legacy.decodeIfPresent(Bool.self, forKey: .textBackground) == true ? .pill : .shadowed
+        }
+        fontWeight = try container.decodeIfPresent(TextWeight.self, forKey: .fontWeight) ?? .bold
+        textAlignment = try container.decodeIfPresent(TextAlignment.self, forKey: .textAlignment) ?? .left
+        counterStyle = try container.decodeIfPresent(CounterStyle.self, forKey: .counterStyle) ?? .filled
+        counterFormat = try container.decodeIfPresent(CounterFormat.self, forKey: .counterFormat) ?? .numbers
     }
 
     public var rect: CGRect {
@@ -97,6 +230,7 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         start = CGPoint(x: start.x + delta.dx, y: start.y + delta.dy)
         end = CGPoint(x: end.x + delta.dx, y: end.y + delta.dy)
         points = points.map { CGPoint(x: $0.x + delta.dx, y: $0.y + delta.dy) }
+        control = control.map { CGPoint(x: $0.x + delta.dx, y: $0.y + delta.dy) }
     }
 }
 
@@ -178,14 +312,35 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
     /// Crop in document points; nil keeps the whole image.
     public var crop: CGRect?
     public var style: BeautifyStyle
+    /// The value the first counter of each format shows; later ones count on from it.
+    public var counterStart: Int
 
-    public init(size: CGSize, scale: CGFloat = 1, baseImageURL: URL? = nil, items: [AnnotationItem] = [], crop: CGRect? = nil, style: BeautifyStyle = BeautifyStyle()) {
+    public init(
+        size: CGSize, scale: CGFloat = 1, baseImageURL: URL? = nil, items: [AnnotationItem] = [], crop: CGRect? = nil,
+        style: BeautifyStyle = BeautifyStyle(), counterStart: Int = 1
+    ) {
         self.size = size
         self.scale = scale
         self.baseImageURL = baseImageURL
         self.items = items
         self.crop = crop
         self.style = style
+        self.counterStart = counterStart
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case baseImageURL, size, scale, items, crop, style, counterStart
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        baseImageURL = try container.decodeIfPresent(URL.self, forKey: .baseImageURL)
+        size = try container.decode(CGSize.self, forKey: .size)
+        scale = try container.decode(CGFloat.self, forKey: .scale)
+        items = try container.decode([AnnotationItem].self, forKey: .items)
+        crop = try container.decodeIfPresent(CGRect.self, forKey: .crop)
+        style = try container.decode(BeautifyStyle.self, forKey: .style)
+        counterStart = try container.decodeIfPresent(Int.self, forKey: .counterStart) ?? 1
     }
 
     public init(image: CGImage, scale: CGFloat, baseImageURL: URL? = nil) {
@@ -201,14 +356,18 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         return clamped.width >= 1 && clamped.height >= 1 ? clamped : bounds
     }
 
-    /// Counter numbers follow creation order.
+    /// Counters count on in stacking order from counterStart, numbers and letters each in their own sequence.
     public func counterNumber(of item: AnnotationItem) -> Int {
-        var number = 0
-        for candidate in items where candidate.kind == .counter {
+        var number = counterStart - 1
+        for candidate in items where candidate.kind == .counter && candidate.counterFormat == item.counterFormat {
             number += 1
             if candidate.id == item.id { return number }
         }
         return number + 1
+    }
+
+    public func counterLabel(of item: AnnotationItem) -> String {
+        item.counterFormat.label(for: counterNumber(of: item))
     }
 
     public func json() throws -> Data {
