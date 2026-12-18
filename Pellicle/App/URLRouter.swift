@@ -145,15 +145,37 @@ enum URLRouter {
                   let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init) else { return }
             DebugRecording.showClickHighlight(rect: CGRect(x: x, y: y, width: w, height: h))
         case "debug/fake-recording":
-            RecordingController.shared.debugFakeRecording(seconds: value("seconds").flatMap(Int.init) ?? 75)
+            applyAppearance(value("appearance"))
+            RecordingController.shared.debugFakeRecording(
+                seconds: value("seconds").flatMap(Int.init) ?? 75, rect: rect(value), paused: value("paused") == "1",
+                armed: value("armed"), microphone: value("mic"), systemAudio: value("audio") == "1"
+            )
         case "debug/countdown":
-            guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
-                  let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init) else { return }
-            DebugRecording.showCountdown(rect: CGRect(x: x, y: y, width: w, height: h), number: value("n").flatMap(Int.init) ?? 3)
+            guard let rect = rect(value) else { return }
+            applyAppearance(value("appearance"))
+            DebugRecording.showCountdown(rect: rect, number: value("n").flatMap(Int.init) ?? 3, total: value("of").flatMap(Int.init) ?? 3)
+        case "debug/record-setup":
+            guard let rect = rect(value) else { return }
+            applyAppearance(value("appearance"))
+            let settings = SettingsStore.shared
+            if let mic = value("mic") { settings.recordingMicrophone = mic == "1" }
+            if let audio = value("audio") { settings.recordingSystemAudio = audio == "1" }
+            if let clicks = value("clicks") { settings.recordingHighlightClicks = clicks == "1" }
+            if let cursor = value("cursor") { settings.recordingShowCursor = cursor == "1" }
+            if let countdown = value("countdown").flatMap(Int.init) { settings.recordingCountdown = countdown }
+            DebugRecording.showSetup(rect: rect, gif: value("gif") == "1")
+        case "debug/record-frame":
+            guard let rect = rect(value) else { return }
+            let style: RecordingFrameWindow.Style = switch value("style") {
+            case "recording": .recording
+            case "paused": .paused
+            default: .setup
+            }
+            DebugRecording.showFrame(rect: rect, style: style)
         case "debug/synthetic-video":
             syntheticVideo(seconds: value("seconds").flatMap(Double.init) ?? 2, gif: value("gif") == "1", hover: value("hover") == "1", progress: value("progress").flatMap(Double.init), out: fileURL("out"))
         case "debug/selftest":
-            let options = ["gif", "seconds", "cancelAt", "quit"].reduce(into: [String: String]()) { $0[$1] = value($1) }
+            let options = ["gif", "seconds", "cancelAt", "quit", "audio"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))
         case "debug/stitch":
             ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))
@@ -218,6 +240,20 @@ enum URLRouter {
         scene.copied = value("copied") == "1"
         scene.releaseAfter = value("release").flatMap(Double.init)
         AreaSelectionOverlay.present(scene)
+    }
+
+    private static func rect(_ value: (String) -> String?) -> CGRect? {
+        guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
+              let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init), w > 0, h > 0 else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private static func applyAppearance(_ name: String?) {
+        switch name {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
     }
 
     private static func loadCapture(_ url: URL?) -> Capture? {

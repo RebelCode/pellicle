@@ -529,15 +529,15 @@ private final class KeyCap: NSView {
 /// Size readout while dragging; once the drag ends it opens into the size field, ratio presets and the confirm button.
 private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
     private unowned let overlay: AreaSelectionOverlay
-    private let readout = BarButton(style: .readout)
+    private let readout = SelectionBarButton(style: .readout)
     private let widthField = SizeField()
     private let heightField = SizeField()
     private let times = label("×", font: .systemFont(ofSize: 12, weight: .medium), color: .secondaryLabelColor)
     private let firstSeparator = Separator()
     private let secondSeparator = Separator()
-    private let ratios: [(AspectRatio?, BarButton)]
-    private let cancelButton = BarButton(style: .icon)
-    private let confirmButton = BarButton(style: .primary)
+    private let ratios: [(AspectRatio?, SelectionBarButton)]
+    private let cancelButton = SelectionBarButton(style: .icon)
+    private let confirmButton = SelectionBarButton(style: .primary)
     private var expanded = false
     private var editing = false
     private(set) var preferredSize = NSSize(width: 80, height: 30)
@@ -548,7 +548,7 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
     init(overlay: AreaSelectionOverlay) {
         self.overlay = overlay
         ratios = ([nil] + AspectRatio.presets).map { ratio in
-            let button = BarButton(style: .segment)
+            let button = SelectionBarButton(style: .segment)
             button.title = ratio?.label ?? "Free"
             return (ratio, button)
         }
@@ -750,7 +750,7 @@ private final class CenteredTextFieldCell: NSTextFieldCell {
 }
 
 /// A flat bar control with hover and pressed states, drawn to sit on a translucent surface.
-private final class BarButton: NSView {
+private final class SelectionBarButton: NSView {
     enum Style {
         case readout
         case segment
