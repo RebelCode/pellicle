@@ -39,6 +39,19 @@ struct KeystrokeFeedTests {
         #expect(feed.display == .keys(["↩"], count: 1))
     }
 
+    @Test func hiddenTypingBreaksARepeat() {
+        var feed = KeystrokeFeed(mode: .shortcuts)
+        let copy = key(8, "c", nil, [.command])
+        feed.receive(copy, at: start)
+        feed.receive(key(0, "a"), at: start.addingTimeInterval(0.3))
+        feed.receive(copy, at: start.addingTimeInterval(0.6))
+        #expect(feed.display == .keys(["⌘", "C"], count: 1))
+    }
+
+    @Test func keycapsKeepLettersThatGrowWhenUppercased() {
+        #expect(key(27, "ß", nil, [.command]).caps == ["⌘", "ß"])
+    }
+
     @Test func modifierKeysAloneShowNothing() {
         var feed = KeystrokeFeed(mode: .allKeys)
         let hidden6 = feed.receive(key(55, ""), at: start)

@@ -30,8 +30,8 @@ enum DebugRecording {
         frame.show()
         var windows: [NSWindow] = [frame]
         if camera {
-            let bubble = CameraBubbleWindow(globalArea: rect)
-            Task { await bubble.show(deviceID: nil) }
+            let bubble = CameraBubbleWindow(globalArea: rect, deviceID: nil)
+            Task { await bubble.show() }
             windows.append(bubble)
         }
         let panel = RecordingSetupPanel(area: rect, gif: gif)
@@ -42,7 +42,7 @@ enum DebugRecording {
 
     /// The camera bubble on its test pattern, optionally with its hover bar, inside a recording frame.
     static func showBubble(rect: CGRect, hover: Bool, frame showsFrame: Bool = true) {
-        let bubble = CameraBubbleWindow(globalArea: rect)
+        let bubble = CameraBubbleWindow(globalArea: rect, deviceID: nil)
         if showsFrame {
             let frame = RecordingFrameWindow(globalRect: rect)
             frame.apply(.recording, animated: false)
@@ -53,7 +53,7 @@ enum DebugRecording {
             preview.append(bubble)
         }
         Task {
-            await bubble.show(deviceID: nil)
+            await bubble.show()
             if hover { bubble.debugShowBar() }
         }
     }

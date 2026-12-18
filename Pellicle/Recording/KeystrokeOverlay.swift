@@ -32,6 +32,7 @@ final class KeystrokeMonitor {
 
     /// False when macOS refuses the tap, which happens without Input Monitoring or Accessibility.
     func start() -> Bool {
+        stop()
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
         let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
@@ -54,14 +55,17 @@ final class KeystrokeMonitor {
     }
 
     func stop() {
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil
         source = nil
     }
 
     private func handle(_ type: CGEventType, _ event: CGEvent) {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if type == .tapDisabledByTimeout {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }

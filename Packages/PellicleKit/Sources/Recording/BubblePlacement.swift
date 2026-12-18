@@ -12,7 +12,9 @@ public enum BubblePlacement {
     public static func fittedHeight(preferred: CGFloat, aspect: CGFloat, area: CGSize) -> CGFloat {
         let byHeight = area.height * 0.42
         let byWidth = area.width * 0.42 / max(aspect, 0.1)
-        return max(48, min(preferred, byHeight, byWidth)).rounded()
+        let inner = innerArea(area: CGRect(origin: .zero, size: area))
+        let fits = max(0, min(inner.height, inner.width / max(aspect, 0.1)))
+        return min(max(48, min(preferred, byHeight, byWidth)), fits).rounded()
     }
 
     public static func frame(size: CGSize, in area: CGRect, anchor: CGPoint?) -> CGRect {
@@ -37,10 +39,8 @@ public enum BubblePlacement {
         func settle(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
             guard high > low else { return (low + high) / 2 }
             let clamped = min(max(value, low), high)
-            if clamped - low <= snapDistance { return low }
-            if high - clamped <= snapDistance { return high }
-            if abs(clamped - (low + high) / 2) <= snapDistance { return (low + high) / 2 }
-            return clamped
+            let nearest = [low, high, (low + high) / 2].min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
+            return abs(nearest - clamped) <= snapDistance ? nearest : clamped
         }
         return CGRect(
             x: settle(frame.minX, free.minX, free.maxX).rounded(), y: settle(frame.minY, free.minY, free.maxY).rounded(),
@@ -67,7 +67,11 @@ public enum BubblePlacement {
 
     /// Origins the bubble may take: the area inset on every side, less the bubble's own size.
     static func freeSpace(for size: CGSize, in area: CGRect) -> CGRect {
-        let inner = area.insetBy(dx: min(inset, area.width / 4), dy: min(inset, area.height / 4))
+        let inner = innerArea(area: area)
         return CGRect(x: inner.minX, y: inner.minY, width: max(0, inner.width - size.width), height: max(0, inner.height - size.height))
+    }
+
+    private static func innerArea(area: CGRect) -> CGRect {
+        area.insetBy(dx: min(inset, area.width / 4), dy: min(inset, area.height / 4))
     }
 }

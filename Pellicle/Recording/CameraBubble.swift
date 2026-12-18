@@ -17,9 +17,11 @@ final class CameraBubbleWindow: NSPanel {
     private var bar: CameraBubbleBar?
     private var hoverTimer: Timer?
     private var outsideTicks = 0
-    private(set) var deviceID: String?
+    /// The camera shown; nil shows the debug test pattern.
+    let deviceID: String?
 
-    init(globalArea: CGRect) {
+    init(globalArea: CGRect, deviceID: String?) {
+        self.deviceID = deviceID
         area = Displays.appKitRect(fromGlobal: globalArea)
         super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
@@ -42,9 +44,8 @@ final class CameraBubbleWindow: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    /// Opens the camera and fades the bubble in once frames arrive; nil shows the debug test pattern.
-    func show(deviceID: String?) async {
-        self.deviceID = deviceID
+    /// Opens the camera and fades the bubble in once frames arrive.
+    func show() async {
         orderFrontRegardless()
         guard let deviceID else {
             #if DEBUG

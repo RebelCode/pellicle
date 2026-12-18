@@ -48,13 +48,15 @@ nonisolated final class CameraFeed: @unchecked Sendable {
                     guard let device = AVCaptureDevice(uniqueID: deviceID) else { throw CameraError.unavailable }
                     let input = try AVCaptureDeviceInput(device: device)
                     session.beginConfiguration()
-                    session.sessionPreset = .high
-                    session.inputs.forEach { session.removeInput($0) }
+                    let previous = session.inputs
+                    previous.forEach { session.removeInput($0) }
                     guard session.canAddInput(input) else {
+                        previous.forEach { session.addInput($0) }
                         session.commitConfiguration()
                         throw CameraError.unavailable
                     }
                     session.addInput(input)
+                    if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
                     session.commitConfiguration()
                     session.startRunning()
                     continuation.resume()

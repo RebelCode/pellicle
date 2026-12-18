@@ -223,7 +223,7 @@ final class RecordingController {
             return
         }
         closeCamera()
-        let bubble = CameraBubbleWindow(globalArea: area)
+        let bubble = CameraBubbleWindow(globalArea: area, deviceID: device?.id)
         bubble.onChange = { [weak self] in self?.setupPanel?.refresh() }
         bubble.onTurnOff = { [weak self] in
             self?.settings.recordingCamera = false
@@ -232,7 +232,7 @@ final class RecordingController {
         }
         bubble.orderFrontRegardless()
         self.bubble = bubble
-        Task { await bubble.show(deviceID: device?.id) }
+        Task { await bubble.show() }
     }
 
     private func closeCamera() {
@@ -357,7 +357,7 @@ final class RecordingController {
             highlight = window
             keptWindows.insert(CGWindowID(window.windowNumber))
         }
-        if let bubble { keptWindows.insert(CGWindowID(bubble.windowNumber)) }
+        if let bubble, bubble.windowNumber > 0 { keptWindows.insert(CGWindowID(bubble.windowNumber)) }
         var keys: KeystrokeOverlayWindow?
         #if DEBUG
         let keystrokesAllowed = KeystrokeAccess.isGranted || debugKeystrokesWithoutAccess
@@ -368,7 +368,7 @@ final class RecordingController {
             let window = KeystrokeOverlayWindow(globalArea: job.rect, mode: settings.recordingKeystrokeMode)
             window.start()
             keys = window
-            keptWindows.insert(CGWindowID(window.windowNumber))
+            if window.windowNumber > 0 { keptWindows.insert(CGWindowID(window.windowNumber)) }
         }
         var committed = false
         defer {
@@ -377,7 +377,14 @@ final class RecordingController {
                 keys?.stop()
             }
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        var tries = 0
+        // A window ordered in a moment ago can take a few frames to reach the shareable content.
+        while tries < 10, !keptWindows.isSubset(of: Set(content.windows.map(\.windowID))) {
+            tries += 1
+            try await Task.sleep(for: .milliseconds(50))
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
         guard isCurrent(id) else { return }
         let notifications = settings.recordingHideNotifications ? await notificationCenter() : nil
         guard isCurrent(id) else { return }
@@ -390,7 +397,9 @@ final class RecordingController {
         var filter = CaptureService.shared.displayFilter(display, content: content, keeping: keptWindows, hidingNotifications: notifications)
         #if DEBUG
         if debugOnlyKeptWindows {
-            filter = SCContentFilter(display: display, including: content.windows.filter { keptWindows.contains($0.windowID) })
+            let included = content.windows.filter { keptWindows.contains($0.windowID) }
+            debugIncludedWindows = ["tries \(tries)"] + included.map { "\($0.windowID) \($0.frame) on screen \($0.isOnScreen)" } + ["kept \(keptWindows.sorted())"]
+            filter = SCContentFilter(display: display, including: included)
         }
         #endif
         let scale = CGFloat(filter.pointPixelScale)
@@ -488,16 +497,20 @@ final class RecordingController {
             HUD.show("Keystrokes need Input Monitoring", symbol: "keyboard")
         }
         guard let overlay else { return }
-        keystrokeOverlay = overlay
+        overlay.obstacle = { [weak self] in self?.bubble?.frame }
         #if DEBUG
-        if debugKeystrokesWithoutAccess { return }
+        if debugKeystrokesWithoutAccess {
+            keystrokeOverlay = overlay
+            return
+        }
         #endif
         let monitor = KeystrokeMonitor()
-        overlay.obstacle = { [weak self] in self?.bubble?.frame }
         monitor.onKey = { [weak overlay] in overlay?.receive($0) }
         if monitor.start() {
+            keystrokeOverlay = overlay
             keystrokeMonitor = monitor
         } else {
+            overlay.stop()
             HUD.show("Keystrokes need Input Monitoring", symbol: "keyboard")
         }
     }
@@ -608,6 +621,7 @@ final class RecordingController {
     @ObservationIgnored var debugKeystrokesWithoutAccess = false
     /// Records only the windows kept in recordings, so other apps' windows covering them can't hide them from a test.
     @ObservationIgnored var debugOnlyKeptWindows = false
+    @ObservationIgnored var debugIncludedWindows: [String] = []
     var debugBubble: CameraBubbleWindow? { bubble }
     var debugKeystrokeOverlay: KeystrokeOverlayWindow? { keystrokeOverlay }
     var debugNotificationCenter: SCRunningApplication? {

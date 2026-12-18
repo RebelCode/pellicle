@@ -168,6 +168,12 @@ enum DebugSelfTest {
             check("notification process found", false, "no com.apple.notificationcenterui in shareable content")
         }
 
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        guard !locked else {
+            check("screen unlocked", false, "the lock screen covers every window, so nothing Pellicle shows can reach a recording; run again once unlocked")
+            return
+        }
+
         settings.recordingCountdown = 0
         settings.recordingCamera = true
         settings.recordingCameraShape = .circle
@@ -178,12 +184,8 @@ enum DebugSelfTest {
         settings.recordingKeystrokeMode = .allKeys
         controller.debugCameraTestPattern = true
         controller.debugKeystrokesWithoutAccess = true
-        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
-        guard !locked else {
-            check("screen unlocked", false, "the lock screen covers every window, so nothing Pellicle shows can reach a recording; run again once unlocked")
-            return
-        }
         controller.debugOnlyKeptWindows = QuietMode.isOn
+        defer { info("included windows", controller.debugIncludedWindows.joined(separator: "; ")) }
         info("filter", QuietMode.isOn ? "quiet mode sends windows to the back, so only the windows kept in recordings are captured" : "whole display")
         defer {
             controller.debugCameraTestPattern = false
@@ -196,6 +198,7 @@ enum DebugSelfTest {
         controller.debugRecord(rect: rect, seconds: 600, gif: false, out: nil)
         guard await waitUntilRecording() else {
             check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+            controller.stop()
             return
         }
         guard let bubble = controller.debugBubble, let overlay = controller.debugKeystrokeOverlay else {

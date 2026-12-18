@@ -249,7 +249,7 @@ struct RecordingPane: View {
                 }
                 Picker("Countdown", selection: $settings.recordingCountdown) {
                     Text("Off").tag(0)
-                    ForEach(withCurrent([3, 5, 10], settings.recordingCountdown), id: \.self) { Text("\($0) seconds").tag($0) }
+                    ForEach(withCurrent([3, 5, 10], settings.recordingCountdown).filter { $0 > 0 }, id: \.self) { Text("\($0) seconds").tag($0) }
                 }
                 Toggle(isOn: $settings.recordingHideNotifications) {
                     Text("Leave notifications out")

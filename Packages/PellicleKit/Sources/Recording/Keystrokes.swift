@@ -58,7 +58,9 @@ public enum KeystrokeLabels {
         if let special = special[keyCode] { return special }
         if keyCode == 49 { return "Space" }
         let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
-        return trimmed.isEmpty ? "?" : trimmed.uppercased()
+        guard !trimmed.isEmpty else { return "?" }
+        let upper = trimmed.uppercased()
+        return upper.count == trimmed.count ? upper : trimmed
     }
 
     public static func isModifierKey(_ keyCode: UInt16) -> Bool { modifierKeys.contains(keyCode) }
@@ -96,7 +98,10 @@ public struct KeystrokeFeed: Sendable {
         guard !KeystrokeLabels.isModifierKey(keystroke.keyCode) else { return false }
         let recent = lastAt.map { date.timeIntervalSince($0) } ?? .infinity
         let typing = !keystroke.isShortcut && !keystroke.isSpecialKey
-        if mode == .shortcuts && typing { return false }
+        if mode == .shortcuts && typing {
+            lastAt = nil
+            return false
+        }
         lastAt = date
 
         if typing, case .text = display, recent <= Self.textWindow {

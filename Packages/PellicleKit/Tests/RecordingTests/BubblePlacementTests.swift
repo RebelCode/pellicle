@@ -43,6 +43,17 @@ struct BubblePlacementTests {
         #expect(BubblePlacement.settle(free, in: area) == free)
     }
 
+    @Test func settlePicksTheNearestSnap() {
+        let tight = CGRect(x: 0, y: 0, width: 222, height: 400)
+        let atFarEdge = CGRect(x: 26, y: 100, width: 180, height: 180)
+        #expect(BubblePlacement.settle(atFarEdge, in: tight).minX == 26)
+    }
+
+    @Test func fittedHeightNeverOutgrowsATinyArea() {
+        let height = BubblePlacement.fittedHeight(preferred: 200, aspect: 1, area: CGSize(width: 60, height: 60))
+        #expect(height <= 30)
+    }
+
     @Test func keystrokesStepAsideFromTheBubble() {
         let bounds = CGRect(x: 0, y: 0, width: 400, height: 120)
         let pill = CGRect(x: 120, y: 16, width: 160, height: 50)
