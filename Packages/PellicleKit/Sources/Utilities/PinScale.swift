@@ -16,3 +16,16 @@ public enum PinScale {
         "\(Int((scale * 100).rounded()))%"
     }
 }
+
+public enum PinOpacity {
+    public static let range: ClosedRange<Double> = 0.2...1
+
+    /// Moves opacity by a signed amount and snaps to whole percents.
+    public static func adjusted(_ opacity: Double, by amount: Double) -> Double {
+        (min(max(opacity + amount, range.lowerBound), range.upperBound) * 100).rounded() / 100
+    }
+
+    public static func label(for opacity: Double) -> String {
+        "Opacity \(Int((opacity * 100).rounded()))%"
+    }
+}
