@@ -56,6 +56,51 @@ struct ImageEncoderTests {
         #expect(ImageFormat(fileExtension: "jpg") == .jpeg)
         #expect(ImageFormat(fileExtension: "gif") == nil)
         #expect(ImageFormat.jpeg.fileExtension == "jpg")
+        #expect(ImageFormat(fileExtension: "WEBP") == .webp)
+        #expect(ImageFormat(fileExtension: "heif") == .heic)
+        #expect(ImageFormat.heic.fileExtension == "heic")
+        #expect(ImageFormat.allCases.filter(\.isLossy) == [.jpeg, .webp, .heic])
+    }
+
+    @Test func webpLosslessKeepsPixelsAndTransparency() throws {
+        let image = try solidImage(width: 8, height: 6, red: 255, green: 64, blue: 0, alpha: 255)
+        let data = try ImageEncoder.encode(image, as: .webp, quality: 1)
+        #expect(String(decoding: data.prefix(4), as: UTF8.self) == "RIFF")
+        #expect(String(decoding: data[8..<12], as: UTF8.self) == "WEBP")
+        let decoded = try #require(decode(data))
+        #expect(decoded.width == 8 && decoded.height == 6)
+        #expect(try rgba(of: decoded, x: 4, y: 3) == [255, 64, 0, 255])
+
+        let clear = try solidImage(width: 4, height: 4, red: 0, green: 0, blue: 255, alpha: 0)
+        let clearDecoded = try #require(decode(try ImageEncoder.encode(clear, as: .webp, quality: 0.8)))
+        #expect(try rgba(of: clearDecoded, x: 1, y: 1)[3] == 0)
+    }
+
+    @Test func webpStraightensHalfTransparentColour() throws {
+        let image = try solidImage(width: 4, height: 4, red: 200, green: 100, blue: 50, alpha: 128)
+        let decoded = try #require(decode(try ImageEncoder.encode(image, as: .webp, quality: 1)))
+        let pixel = try rgba(of: decoded, x: 2, y: 2)
+        #expect(pixel[3] == 128)
+        // Read back premultiplied, so the colour lands near its premultiplied value, not doubled or halved again.
+        #expect(abs(Int(pixel[0]) - 100) <= 2 && abs(Int(pixel[1]) - 50) <= 2)
+    }
+
+    @Test func webpQualityChangesSize() throws {
+        let image = try noiseImage(width: 64, height: 64)
+        let low = try ImageEncoder.encode(image, as: .webp, quality: 0.1)
+        let high = try ImageEncoder.encode(image, as: .webp, quality: 0.95)
+        #expect(low.count < high.count)
+    }
+
+    @Test func heicRoundTripKeepsSizeAndScale() throws {
+        let image = try solidImage(width: 64, height: 32, red: 0, green: 0, blue: 255, alpha: 255)
+        let data = try ImageEncoder.encode(image, as: .heic, quality: 0.9, scale: 2)
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        #expect(CGImageSourceGetType(source) as String? == "public.heic")
+        let decoded = try #require(decode(data))
+        #expect(decoded.width == 64 && decoded.height == 32)
+        let pixel = try rgba(of: decoded, x: 32, y: 16)
+        #expect(pixel[2] > 240 && pixel[0] < 15)
     }
 
     private func solidImage(width: Int, height: Int, red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) throws -> CGImage {

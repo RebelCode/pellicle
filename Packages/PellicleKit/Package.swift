@@ -7,9 +7,12 @@ let package = Package(
     products: [
         .library(name: "PellicleKit", targets: ["Naming", "Imaging", "Annotation", "Stitching", "GIF", "Recording", "Utilities", "Trimming"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/SDWebImage/libwebp-Xcode", exact: "1.6.0"),
+    ],
     targets: [
         .target(name: "Naming"),
-        .target(name: "Imaging"),
+        .target(name: "Imaging", dependencies: [.product(name: "libwebp", package: "libwebp-Xcode")]),
         .target(name: "Annotation"),
         .target(name: "Stitching"),
         .target(name: "GIF"),
