@@ -1,7 +1,13 @@
 import AppKit
 
-/// 3-2-1 centred on the area about to be recorded, with a ring that runs down over the whole countdown.
+/// 3-2-1 centred on the area about to be recorded or captured, with a ring that runs down over the whole countdown.
 final class CountdownWindow: NSPanel {
+    enum Kind {
+        case recording
+        /// The self-timer: Pellicle has handed focus back, so the hint offers a click instead of Esc.
+        case screenshot
+    }
+
     private static let dial: CGFloat = 112
     private static let hintHeight: CGFloat = 24
 
@@ -9,10 +15,12 @@ final class CountdownWindow: NSPanel {
     private let ring = CAShapeLayer()
     private let dialView = NSVisualEffectView()
     private var started = false
+    private let kind: Kind
     var onCancel: (() -> Void)?
     var onSkip: (() -> Void)?
 
-    init(globalRect: CGRect) {
+    init(globalRect: CGRect, kind: Kind = .recording) {
+        self.kind = kind
         let area = Displays.appKitRect(fromGlobal: globalRect)
         let width: CGFloat = 132
         let height = Self.dial + 10 + Self.hintHeight
@@ -49,7 +57,7 @@ final class CountdownWindow: NSPanel {
         dialView.layer?.addSublayer(ring)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             track.strokeColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
-            ring.strokeColor = NSColor.systemRed.cgColor
+            ring.strokeColor = (kind == .recording ? NSColor.systemRed : NSColor.controlAccentColor).cgColor
         }
 
         let base = NSFont.systemFont(ofSize: 54, weight: .semibold)
@@ -68,7 +76,7 @@ final class CountdownWindow: NSPanel {
         hint.wantsLayer = true
         hint.layer?.cornerRadius = Self.hintHeight / 2
         hint.layer?.masksToBounds = true
-        let hintLabel = NSTextField(labelWithString: "Esc to cancel")
+        let hintLabel = NSTextField(labelWithString: kind == .recording ? "Esc to cancel" : "Click to cancel")
         hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.sizeToFit()
@@ -78,7 +86,7 @@ final class CountdownWindow: NSPanel {
         hint.addSubview(hintLabel)
         root.addSubview(hint)
         contentView = root
-        setAccessibilityLabel("Recording countdown")
+        setAccessibilityLabel(kind == .recording ? "Recording countdown" : "Self-timer")
     }
 
     private static func clockwiseCircle(in rect: CGRect) -> CGPath {
@@ -107,7 +115,7 @@ final class CountdownWindow: NSPanel {
     /// Shows one number; the first call also starts the ring running down over `total` seconds.
     func show(_ number: Int, of total: Int) {
         label.stringValue = String(number)
-        label.setAccessibilityLabel("Recording starts in \(number)")
+        label.setAccessibilityLabel(kind == .recording ? "Recording starts in \(number)" : "Screenshot in \(number)")
         NSAccessibility.post(element: label, notification: .valueChanged)
         if !started {
             started = true

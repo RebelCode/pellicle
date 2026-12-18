@@ -13,13 +13,19 @@ enum DebugRecording {
         frame.contentView?.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.004).cgColor
     }
 
-    static func showCountdown(rect: CGRect, number: Int, total: Int) {
+    /// The self-timer has no recording frame around it, only the dial.
+    static func showCountdown(rect: CGRect, number: Int, total: Int, kind: CountdownWindow.Kind = .recording) {
+        let countdown = CountdownWindow(globalRect: rect, kind: kind)
+        countdown.show(number, of: total)
+        countdown.debugFreeze()
+        guard kind == .recording else {
+            preview = [countdown]
+            return
+        }
         let frame = RecordingFrameWindow(globalRect: rect)
         keepFullBounds(frame)
         frame.show()
-        let countdown = CountdownWindow(globalRect: rect)
-        countdown.show(number, of: total)
-        countdown.debugFreeze()
+        countdown.orderFrontRegardless()
         preview = [frame, countdown]
     }
 

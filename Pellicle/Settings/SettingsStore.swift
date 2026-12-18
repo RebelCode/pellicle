@@ -41,7 +41,15 @@ final class SettingsStore {
     var hideDesktopIcons: Bool { didSet { defaults.set(hideDesktopIcons, forKey: "hideDesktopIcons") } }
     var captureScale: CaptureScale { didSet { defaults.set(captureScale.rawValue, forKey: "captureScale") } }
     var imageFormat: ImageFormat { didSet { defaults.set(imageFormat.rawValue, forKey: "imageFormat") } }
-    var jpegQuality: Double { didSet { defaults.set(jpegQuality, forKey: "jpegQuality") } }
+    /// Quality for JPEG, WebP and HEIC, 0 to 1; kept under its original key from when only JPEG had one.
+    var imageQuality: Double { didSet { defaults.set(imageQuality, forKey: "jpegQuality") } }
+    /// Asks for a file name before a capture is saved to the folder.
+    var askForName: Bool { didSet { defaults.set(askForName, forKey: "askForName") } }
+    var selfTimerSeconds: Int { didSet { defaults.set(selfTimerSeconds, forKey: "selfTimerSeconds") } }
+    /// The mode All-In-One opens in: the last one used.
+    var allInOneMode: CaptureMode { didSet { defaults.set(allInOneMode.rawValue, forKey: "allInOneMode") } }
+    /// Delay All-In-One applies to stills; 0 is off.
+    var allInOneTimer: Int { didSet { defaults.set(allInOneTimer, forKey: "allInOneTimer") } }
     var filenameTemplate: String { didSet { defaults.set(filenameTemplate, forKey: "filenameTemplate") } }
     var saveFolder: URL { didSet { defaults.set(saveFolder.path, forKey: "saveFolder") } }
     var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
@@ -122,7 +130,11 @@ final class SettingsStore {
         hideDesktopIcons = bool("hideDesktopIcons", false)
         captureScale = defaults.string(forKey: "captureScale").flatMap(CaptureScale.init) ?? .native
         imageFormat = defaults.string(forKey: "imageFormat").flatMap { ImageFormat(rawValue: $0) } ?? .png
-        jpegQuality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.9
+        imageQuality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.9
+        askForName = bool("askForName", false)
+        selfTimerSeconds = defaults.object(forKey: "selfTimerSeconds") as? Int ?? SelfTimer.defaultSeconds
+        allInOneMode = defaults.string(forKey: "allInOneMode").flatMap(CaptureMode.init) ?? .area
+        allInOneTimer = defaults.object(forKey: "allInOneTimer") as? Int ?? 0
         filenameTemplate = defaults.string(forKey: "filenameTemplate") ?? FilenameTemplate.defaultPattern
         saveFolder = defaults.string(forKey: "saveFolder").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL.desktopDirectory
         playSound = bool("playSound", true)

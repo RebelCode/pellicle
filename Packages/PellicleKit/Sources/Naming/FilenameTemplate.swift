@@ -34,6 +34,10 @@ public struct FilenameTemplate: Sendable, Hashable {
     }
 
     public static func sanitize(_ name: String) -> String {
+        cleaned(name) ?? fallbackName
+    }
+
+    private static func cleaned(_ name: String) -> String? {
         let replaced = name.map { character -> String in
             switch character {
             case "/", ":": return "-"
@@ -43,7 +47,15 @@ public struct FilenameTemplate: Sendable, Hashable {
         var trimmed = replaced.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasPrefix(".") { trimmed.removeFirst() }
         trimmed = String(trimmed.prefix(200)).trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? fallbackName : trimmed
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// A name typed in by hand, made safe, without the format's extension if it was typed too; empty falls back.
+    public static func typedName(_ text: String, fileExtension: String, fallback: String) -> String {
+        var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = "." + fileExtension.lowercased()
+        if name.lowercased().hasSuffix(suffix) { name.removeLast(suffix.count) }
+        return cleaned(name) ?? fallback
     }
 
     /// Returns "base.ext", or "base 2.ext", "base 3.ext", ... for the first name that isn't taken.

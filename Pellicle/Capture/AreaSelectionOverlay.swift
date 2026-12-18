@@ -5,48 +5,92 @@ import Utilities
 enum SelectionPurpose {
     case screenshot
     case window
+    case fullscreen
     case text
     case recording
     case scrolling
+    case selfTimer
 
     var hint: String {
         switch self {
         case .screenshot: "Drag to capture an area, or click a window"
         case .window: "Click a window to capture it"
+        case .fullscreen: "Click to capture this display"
         case .text: "Drag over the text you want to copy"
         case .recording: "Drag to record an area, click a window, or press Return for the whole screen"
         case .scrolling: "Drag over the area that scrolls"
+        case .selfTimer: "Drag an area or click a window to start the timer"
         }
     }
 
     var keyHints: [(key: String, label: String)] {
-        guard allowsDrag else { return [("esc", "Cancel")] }
-        return [("⇧", "Square"), ("⌥", "From center"), ("space", "Move"), ("esc", "Cancel")]
+        let copy = copiesWithControl ? [(key: "⌃", label: "Copy")] : []
+        guard allowsDrag else { return copy + [("esc", "Cancel")] }
+        return [("⇧", "Square"), ("⌥", "From center")] + copy + [("space", "Move"), ("esc", "Cancel")]
     }
 
     var confirmTitle: String {
         switch self {
-        case .screenshot, .window: "Capture"
+        case .screenshot, .window, .fullscreen: "Capture"
         case .text: "Copy Text"
         case .recording: "Record"
         case .scrolling: "Start"
+        case .selfTimer: "Start Timer"
         }
     }
 
     var allowsWindowClick: Bool {
         switch self {
-        case .screenshot, .window, .recording: true
-        case .text, .scrolling: false
+        case .screenshot, .window, .recording, .selfTimer: true
+        case .fullscreen, .text, .scrolling: false
         }
     }
 
     var allowsDrag: Bool {
-        self != .window
+        self != .window && self != .fullscreen
     }
 
     /// Recording and scrolling need the live screen; stills can be cut from the frame taken when the overlay opened.
+    /// The self-timer captures once it runs out, so it never freezes.
     var canFreeze: Bool {
-        self == .screenshot || self == .text
+        self == .screenshot || self == .text || self == .fullscreen
+    }
+
+    /// Holding Control as the capture is confirmed copies it instead of running the after-capture actions.
+    var copiesWithControl: Bool {
+        switch self {
+        case .screenshot, .window, .fullscreen, .selfTimer: true
+        case .text, .recording, .scrolling: false
+        }
+    }
+}
+
+extension CaptureMode {
+    var title: String {
+        switch self {
+        case .area: "Area"
+        case .window: "Window"
+        case .fullscreen: "Fullscreen"
+        case .scrolling: "Scrolling"
+        case .text: "Text"
+        case .video: "Record Video"
+        case .gif: "Record GIF"
+        }
+    }
+
+    var purpose: SelectionPurpose {
+        switch self {
+        case .area: .screenshot
+        case .window: .window
+        case .fullscreen: .fullscreen
+        case .scrolling: .scrolling
+        case .text: .text
+        case .video, .gif: .recording
+        }
+    }
+
+    var confirmTitle: String {
+        self == .gif ? "Record GIF" : purpose.confirmTitle
     }
 }
 
@@ -58,6 +102,12 @@ struct AreaSelection {
     var windowID: CGWindowID?
     /// The area cut from the frozen frame, when the screen was frozen while selecting.
     var frozenCapture: Capture?
+    /// Control was held as the capture was confirmed: copy it instead of the usual after-capture actions.
+    var copy = false
+    /// The mode picked in All-In-One.
+    var mode: CaptureMode?
+    /// Seconds of self-timer picked in All-In-One; 0 captures straight away.
+    var timer = 0
 }
 
 enum SelectionPhase {
@@ -77,11 +127,29 @@ final class AreaSelectionOverlay {
     /// then activates Pellicle for the overlay when `activating` and hands focus back afterwards.
     static func select(purpose: SelectionPurpose, activating: Bool) async -> AreaSelection? {
         guard current == nil else { return nil }
-        let overlay = AreaSelectionOverlay(purpose: purpose)
+        return await run(AreaSelectionOverlay(purpose: purpose), activating: activating)
+    }
+
+    /// The overlay with the mode picker, opening in the last mode used and on the last area.
+    static func selectAllInOne(activating: Bool) async -> AreaSelection? {
+        guard current == nil else { return nil }
+        let settings = SettingsStore.shared
+        let overlay = AreaSelectionOverlay(mode: settings.allInOneMode, timer: settings.allInOneTimer)
+        if let last = settings.lastArea.map(Displays.appKitRect(fromGlobal:)), let screen = Displays.screen(mostlyContaining: last) {
+            let area = SelectionGeometry.snapped(last.intersection(screen.frame))
+            if area.width >= 2, area.height >= 2 {
+                if overlay.mode.usesArea { overlay.selection = area } else { overlay.stashedSelection = area }
+            }
+        }
+        return await run(overlay, activating: activating)
+    }
+
+    private static func run(_ overlay: AreaSelectionOverlay, activating: Bool) async -> AreaSelection? {
         current = overlay
-        if purpose.canFreeze && SettingsStore.shared.freezeScreen && Permissions.hasScreenRecording {
+        let freezes = overlay.isAllInOne || overlay.purpose.canFreeze
+        if freezes && SettingsStore.shared.freezeScreen && Permissions.hasScreenRecording {
             overlay.snapshots = await CaptureService.shared.snapshots(of: NSScreen.screens)
-            overlay.isFrozen = !overlay.snapshots.isEmpty
+            overlay.hasFrozenFrame = !overlay.snapshots.isEmpty
         }
         let previous = activating ? NSWorkspace.shared.frontmostApplication : nil
         if activating { NSApp.activate() }
@@ -99,12 +167,20 @@ final class AreaSelectionOverlay {
         case resizing(ResizeHandle, from: NSRect)
     }
 
-    let purpose: SelectionPurpose
+    private(set) var purpose: SelectionPurpose
+    let isAllInOne: Bool
+    private(set) var mode: CaptureMode
+    /// Self-timer seconds picked in All-In-One; 0 is off.
+    private(set) var timer: Int
     private(set) var mouse: NSPoint = NSEvent.mouseLocation
     private(set) var selection: NSRect?
     private(set) var hoveredWindow: WindowPicker.Item?
     private(set) var snapshots: [CGDirectDisplayID: CGImage] = [:]
-    private(set) var isFrozen = false
+    /// The display the All-In-One mode picker sits on.
+    private(set) var homeScreen: NSScreen?
+    private var hasFrozenFrame = false
+    /// Keeps the area while a window or fullscreen mode is picked, to bring it back on the way out.
+    private var stashedSelection: NSRect?
     private(set) var aspect: AspectRatio?
     private(set) var isEditingSize = false
     private(set) var copiedColor: String?
@@ -127,6 +203,31 @@ final class AreaSelectionOverlay {
 
     private init(purpose: SelectionPurpose) {
         self.purpose = purpose
+        isAllInOne = false
+        mode = .area
+        timer = 0
+    }
+
+    private init(mode: CaptureMode, timer: Int) {
+        purpose = mode.purpose
+        isAllInOne = true
+        self.mode = mode
+        self.timer = timer
+    }
+
+    /// Showing the frame taken when the overlay opened; modes that need the live screen show it instead.
+    var isFrozen: Bool {
+        hasFrozenFrame && (purpose.canFreeze || isPresentation)
+    }
+
+    /// Control turns the confirm button into Copy for still captures.
+    var controlCopies: Bool {
+        purpose.copiesWithControl && modifiers.contains(.control)
+    }
+
+    var confirmTitle: String {
+        let title = controlCopies ? "Copy" : isAllInOne ? mode.confirmTitle : purpose.confirmTitle
+        return isAllInOne && timer > 0 && mode.supportsTimer ? "\(title) in \(timer)s" : title
     }
 
     var phase: SelectionPhase {
@@ -140,7 +241,8 @@ final class AreaSelectionOverlay {
 
     private func begin(_ continuation: CheckedContinuation<AreaSelection?, Never>) {
         self.continuation = continuation
-        windows = purpose.allowsWindowClick ? WindowPicker.windowsOnScreen() : []
+        windows = purpose.allowsWindowClick || isAllInOne ? WindowPicker.windowsOnScreen() : []
+        homeScreen = isAllInOne ? Displays.screenUnderMouse() : nil
         updateHover()
         panels = NSScreen.screens.map { OverlayPanel(screen: $0, overlay: self) }
         update()
@@ -242,8 +344,7 @@ final class AreaSelectionOverlay {
     func flagsChanged(_ event: NSEvent) {
         guard !isPresentation else { return }
         modifiers = event.modifierFlags
-        guard drag != nil else { return }
-        applyDrag()
+        if drag != nil { applyDrag() }
         update()
     }
 
@@ -260,8 +361,12 @@ final class AreaSelectionOverlay {
         case 123, 124, 125, 126:
             arrow(event)
         default:
-            if event.charactersIgnoringModifiers?.lowercased() == "c", event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                  let character = event.charactersIgnoringModifiers?.lowercased().first else { return }
+            if character == "c" {
                 copyColor()
+            } else if isAllInOne, let mode = CaptureMode(key: character) {
+                setMode(mode)
             }
         }
     }
@@ -282,9 +387,31 @@ final class AreaSelectionOverlay {
             finish(area: selection)
         } else if let hoveredWindow {
             finish(window: hoveredWindow)
-        } else if purpose.allowsDrag {
-            finish(area: Displays.screenUnderMouse().frame)
+        } else if purpose.allowsDrag || purpose == .fullscreen {
+            finish(area: screen(containing: mouse).frame)
         }
+    }
+
+    /// Switches the All-In-One mode. Window and fullscreen set the area aside; the area modes bring it back.
+    func setMode(_ new: CaptureMode) {
+        guard isAllInOne, new != mode, drag == nil else { return }
+        if mode.usesArea, !new.usesArea {
+            stashedSelection = selection
+            selection = nil
+            isEditingSize = false
+        } else if !mode.usesArea, new.usesArea, selection == nil {
+            selection = stashedSelection
+        }
+        mode = new
+        purpose = new.purpose
+        updateHover()
+        update()
+    }
+
+    func cycleTimer() {
+        guard isAllInOne, mode.supportsTimer else { return }
+        timer = SelfTimer.next(after: timer)
+        update()
     }
 
     func cancel() {
@@ -460,13 +587,15 @@ final class AreaSelectionOverlay {
     }
 
     private func clickWindow() {
-        if purpose.allowsWindowClick, let window = WindowPicker.item(at: mouse, in: windows) {
+        if purpose == .fullscreen {
+            finish(area: screen(containing: mouse).frame)
+        } else if purpose.allowsWindowClick, let window = WindowPicker.item(at: mouse, in: windows) {
             finish(window: window)
         }
     }
 
     private func updateHover() {
-        hoveredWindow = selection == nil && drag == nil ? WindowPicker.item(at: mouse, in: windows) : nil
+        hoveredWindow = purpose.allowsWindowClick && selection == nil && drag == nil ? WindowPicker.item(at: mouse, in: windows) : nil
     }
 
     private func update(animated: Bool = false) {
@@ -519,6 +648,15 @@ final class AreaSelectionOverlay {
     private func finish(_ result: AreaSelection?) {
         guard let continuation, !isPresentation else { return }
         self.continuation = nil
+        var result = result
+        result?.copy = controlCopies
+        if isAllInOne {
+            result?.mode = mode
+            result?.timer = mode.supportsTimer ? timer : 0
+            let settings = SettingsStore.shared
+            settings.allInOneMode = mode
+            settings.allInOneTimer = timer
+        }
         copiedTask?.cancel()
         if managesCursor { NSCursor.pop() }
         panels.forEach { $0.orderOut(nil) }
@@ -550,16 +688,22 @@ extension AreaSelectionOverlay {
         var copied = false
         /// Seconds after which a drawing scene lets go of the mouse, to watch the bar open.
         var releaseAfter: Double?
+        /// Opens the All-In-One picker in this mode.
+        var mode: CaptureMode?
+        var timer = 0
+        var control = false
     }
 
     /// Shows the overlay on the main display in a fixed state over `background`, for screenshots. It takes no input.
     static func present(_ scene: DebugScene) {
         guard let screen = NSScreen.screens.first else { return }
-        let overlay = AreaSelectionOverlay(purpose: scene.purpose)
+        let overlay = scene.mode.map { AreaSelectionOverlay(mode: $0, timer: scene.timer) } ?? AreaSelectionOverlay(purpose: scene.purpose)
         current = overlay
         overlay.isPresentation = true
+        overlay.homeScreen = overlay.isAllInOne ? screen : nil
         overlay.snapshots[screen.displayID] = fill(scene.background, screen: screen)
-        overlay.isFrozen = true
+        overlay.hasFrozenFrame = true
+        if scene.control { overlay.modifiers = .control }
         overlay.bounds = screen.frame
         overlay.mouse = NSPoint(x: scene.mouse.x, y: Displays.mainHeight - scene.mouse.y)
         overlay.aspect = scene.aspect

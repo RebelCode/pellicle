@@ -9,6 +9,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let recentItem = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
     private let pinsMenu = NSMenu()
     private let pinsItem = NSMenuItem(title: "Pinned Screenshots", action: nil, keyEquivalent: "")
+    private let timerMenu = NSMenu()
     private static let recentLimit = 8
 
     override init() {
@@ -18,12 +19,28 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         for group in [Hotkeys.Group.capture, .record] {
             if group != .capture { menu.addItem(.separator()) }
             menu.addItem(.sectionHeader(title: group.title))
-            for binding in Hotkeys.bindings(in: group) {
+            for binding in Hotkeys.bindings(in: group) where binding.name != .selfTimer {
                 let item = menuItem(title: binding.title) {
                     AppCoordinator.shared.perform(binding.action, userInitiated: true)
                 }
                 item.setShortcut(for: binding.name)
                 menu.addItem(item)
+            }
+            if group == .capture {
+                let timerItem = NSMenuItem(title: "Self-Timer", action: nil, keyEquivalent: "")
+                timerItem.submenu = timerMenu
+                menu.addItem(timerItem)
+                let thenItem = NSMenuItem(title: Hotkeys.Group.areaThen.title, action: nil, keyEquivalent: "")
+                let thenMenu = NSMenu()
+                for binding in Hotkeys.bindings(in: .areaThen) {
+                    let item = menuItem(title: binding.title) {
+                        AppCoordinator.shared.perform(binding.action, userInitiated: true)
+                    }
+                    item.setShortcut(for: binding.name)
+                    thenMenu.addItem(item)
+                }
+                thenItem.submenu = thenMenu
+                menu.addItem(thenItem)
             }
         }
         menu.addItem(.separator())
@@ -65,8 +82,24 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func refresh() {
+        rebuildTimer()
         rebuildRecent()
         rebuildPins()
+    }
+
+    /// One item per delay; the one picked last is ticked and carries the Self-Timer shortcut.
+    private func rebuildTimer() {
+        timerMenu.removeAllItems()
+        let current = SettingsStore.shared.selfTimerSeconds
+        for seconds in SelfTimer.choices {
+            let item = menuItem(title: "\(seconds) Seconds") {
+                SettingsStore.shared.selfTimerSeconds = seconds
+                AppCoordinator.shared.perform(.selfTimer(seconds: seconds), userInitiated: true)
+            }
+            item.state = seconds == current ? .on : .off
+            if seconds == current { item.setShortcut(for: .selfTimer) }
+            timerMenu.addItem(item)
+        }
     }
 
     private func rebuildRecent() {

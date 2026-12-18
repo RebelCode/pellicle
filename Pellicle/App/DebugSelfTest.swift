@@ -33,6 +33,7 @@ enum DebugSelfTest {
             case "selection": await selection()
             case "documents": await documents()
             case "beautify": beautify()
+            case "modes": await modes()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1093,6 +1094,144 @@ enum DebugSelfTest {
         }
         check("session ended", !controller.isActive, "")
         panel?.dismiss(animated: false)
+    }
+
+    // MARK: All-In-One and self-timer
+
+    /// Drives the All-In-One picker with keys handed to its view: remembered area, mode keys, timer, Control to copy.
+    private static func modes() async {
+        let settings = SettingsStore.shared
+        settings.freezeScreen = false
+        settings.allInOneMode = .area
+        settings.allInOneTimer = 0
+        let remembered = CGRect(x: 300, y: 200, width: 400, height: 300)
+        settings.lastArea = remembered
+
+        func open(_ body: @escaping () async -> AreaSelection?) async -> (Task<AreaSelection?, Never>, OverlayPanel, AreaSelectionOverlay)? {
+            let task = Task { await body() }
+            guard let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }),
+                  let overlay = AreaSelectionOverlay.active else {
+                check("overlay opens", false, "no overlay panel")
+                task.cancel()
+                return nil
+            }
+            return (task, panel, overlay)
+        }
+        func key(_ panel: OverlayPanel, _ characters: String, code: UInt16 = 0, _ flags: NSEvent.ModifierFlags = []) {
+            panel.overlayView.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            )!)
+        }
+        func flags(_ panel: OverlayPanel, _ flags: NSEvent.ModifierFlags) {
+            panel.overlayView.flagsChanged(with: NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: 59
+            )!)
+        }
+        func show(_ rect: CGRect?) -> String { rect.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none" }
+        func current(_ overlay: AreaSelectionOverlay) -> CGRect? { overlay.selection.map(Displays.globalRect(fromAppKit:)) }
+
+        guard let (task, panel, overlay) = await open({ await AreaSelectionOverlay.selectAllInOne(activating: false) }) else { return }
+        check("opens as All-In-One in the last mode", overlay.isAllInOne && overlay.mode == .area, "\(overlay.mode)")
+        check("opens on the remembered area", current(overlay) == remembered, show(current(overlay)))
+        check("confirm reads Capture", overlay.confirmTitle == "Capture", overlay.confirmTitle)
+
+        key(panel, "w")
+        check("W picks Window and sets the area aside", overlay.mode == .window && overlay.selection == nil && overlay.purpose == .window, "\(overlay.mode)")
+        key(panel, "a")
+        check("A brings the area back", overlay.mode == .area && current(overlay) == remembered, show(current(overlay)))
+        key(panel, "f")
+        check("F picks Fullscreen", overlay.mode == .fullscreen && overlay.selection == nil && !overlay.showsLoupe, "\(overlay.mode)")
+        key(panel, "g")
+        check("G picks GIF on the same area", overlay.mode == .gif && current(overlay) == remembered && overlay.confirmTitle == "Record GIF", overlay.confirmTitle)
+        overlay.cycleTimer()
+        check("the timer stays off for recordings", overlay.timer == 0, "\(overlay.timer)")
+        key(panel, "x")
+        check("an unmapped key changes nothing", overlay.mode == .gif, "\(overlay.mode)")
+        key(panel, "t", [.command])
+        check("a key with Command changes nothing", overlay.mode == .gif, "\(overlay.mode)")
+        key(panel, "a")
+        overlay.cycleTimer()
+        overlay.cycleTimer()
+        check("the timer steps 3 then 5", overlay.timer == 5 && overlay.confirmTitle == "Capture in 5s", overlay.confirmTitle)
+        flags(panel, [.control])
+        check("Control turns confirm into Copy", overlay.controlCopies && overlay.confirmTitle == "Copy in 5s", overlay.confirmTitle)
+        key(panel, "\r", code: 36, [.control])
+        let result = await task.value
+        check("Return with Control copies", result?.copy == true, "\(String(describing: result?.copy))")
+        check("the result carries mode, timer and area", result?.mode == .area && result?.timer == 5 && result?.rect == remembered, "\(String(describing: result?.mode)) \(result?.timer ?? -1) \(show(result?.rect))")
+        check("mode and timer are remembered", settings.allInOneMode == .area && settings.allInOneTimer == 5, "\(settings.allInOneMode) \(settings.allInOneTimer)")
+        await pause(0.3)
+
+        settings.allInOneTimer = 0
+        settings.allInOneMode = .fullscreen
+        guard let (fullTask, fullPanel, fullOverlay) = await open({ await AreaSelectionOverlay.selectAllInOne(activating: false) }) else { return }
+        check("fullscreen opens with no area", fullOverlay.mode == .fullscreen && fullOverlay.selection == nil, show(current(fullOverlay)))
+        let top = fullPanel.frame.maxY
+        let click = NSPoint(x: fullPanel.frame.minX + 200, y: top - 200)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(
+                with: type, location: fullPanel.convertPoint(fromScreen: click), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: fullPanel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+            type == .leftMouseDown ? fullPanel.overlayView.mouseDown(with: event) : fullPanel.overlayView.mouseUp(with: event)
+        }
+        let full = await fullTask.value
+        let expected = Displays.globalRect(fromAppKit: fullPanel.screen?.frame ?? .zero)
+        check("a click captures the whole display", full?.mode == .fullscreen && full?.rect == expected && full?.copy == false, show(full?.rect))
+        await pause(0.3)
+
+        guard let (timerTask, timerPanel, timerOverlay) = await open({ await AreaSelectionOverlay.select(purpose: .selfTimer, activating: false) }) else { return }
+        check("self-timer picker says Start Timer", timerOverlay.confirmTitle == "Start Timer" && !timerOverlay.isFrozen, timerOverlay.confirmTitle)
+        key(timerPanel, "\r", code: 36)
+        let timed = await timerTask.value
+        check("Return with nothing drawn takes the hovered window or the display", timed?.windowID != nil || timed?.rect.size == expected.size, show(timed?.rect))
+
+        let rect = cornerRect(width: 300, height: 200)
+        let cancelRun = Task { await SelfTimerCountdown.run(around: rect, seconds: 3) }
+        let dial = await waitFor(2, { NSApp.windows.compactMap { $0 as? CountdownWindow }.first { $0.isVisible } })
+        check("the countdown shows", dial != nil, "\(dial != nil)")
+        let cancelStart = Date()
+        dial?.onCancel?()
+        let cancelled = await cancelRun.value
+        check("a click cancels within a beat", !cancelled && Date().timeIntervalSince(cancelStart) < 0.3, String(format: "%.2fs", Date().timeIntervalSince(cancelStart)))
+        let runStart = Date()
+        let finished = await SelfTimerCountdown.run(around: rect, seconds: 1)
+        let took = Date().timeIntervalSince(runStart)
+        check("a one-second timer runs out", finished && took > 0.95 && took < 1.6, String(format: "%.2fs", took))
+        check("the dial is gone before the capture", !NSApp.windows.contains { $0 is CountdownWindow && $0.isVisible }, "")
+
+        let named = Task { await NamePromptPanel.ask(defaultName: "Default", fileExtension: "png", thumbnail: nil, on: NSScreen.screens[0]) }
+        let prompt = await waitFor(2, { NamePromptPanel.debugCurrent })
+        prompt?.debugType("Login bug", confirm: true)
+        check("the name prompt returns what was typed", await named.value == "Login bug", "")
+        let skipped = Task { await NamePromptPanel.ask(defaultName: "Default", fileExtension: "png", thumbnail: nil, on: NSScreen.screens[0]) }
+        let second = await waitFor(2, { NamePromptPanel.debugCurrent })
+        second?.debugType("ignored", confirm: false)
+        check("Don't Save returns nothing", await skipped.value == nil, "")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-modes-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        settings.saveFolder = folder
+        settings.afterCaptureShowQuickAccess = true
+        settings.afterCaptureCopy = false
+        let image = NSImage(size: NSSize(width: 40, height: 30), flipped: false) { rect in
+            NSColor.systemTeal.setFill()
+            rect.fill()
+            return true
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let panelsBefore = quickAccessPanels.count
+        for format in ImageFormat.allCases {
+            settings.imageFormat = format
+            await AppCoordinator.shared.deliver(Capture(kind: .image(image, scale: 2)), then: .save)
+        }
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        let readable = files.filter { Capture(contentsOf: folder.appendingPathComponent($0))?.image?.width == image.width }
+        check("Area and Save writes every format", files.count == ImageFormat.allCases.count && readable.count == files.count, files.joined(separator: ", "))
+        check("Area and Save skips Quick Access", quickAccessPanels.count == panelsBefore, "\(quickAccessPanels.count - panelsBefore) new")
     }
 
     // MARK: Area selection

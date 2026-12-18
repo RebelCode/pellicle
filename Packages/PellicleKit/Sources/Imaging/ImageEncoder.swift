@@ -1,16 +1,30 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import libwebp
 import UniformTypeIdentifiers
 
 public enum ImageFormat: String, Sendable, CaseIterable, Codable {
     case png
     case jpeg
+    case webp
+    case heic
+
+    public var title: String {
+        switch self {
+        case .png: "PNG"
+        case .jpeg: "JPEG"
+        case .webp: "WebP"
+        case .heic: "HEIC"
+        }
+    }
 
     public var fileExtension: String {
         switch self {
         case .png: "png"
         case .jpeg: "jpg"
+        case .webp: "webp"
+        case .heic: "heic"
         }
     }
 
@@ -18,13 +32,22 @@ public enum ImageFormat: String, Sendable, CaseIterable, Codable {
         switch self {
         case .png: .png
         case .jpeg: .jpeg
+        case .webp: .webP
+        case .heic: .heic
         }
+    }
+
+    /// Formats that take a quality setting. WebP at full quality is written lossless.
+    public var isLossy: Bool {
+        self != .png
     }
 
     public init?(fileExtension: String) {
         switch fileExtension.lowercased() {
         case "png": self = .png
         case "jpg", "jpeg": self = .jpeg
+        case "webp": self = .webp
+        case "heic", "heif": self = .heic
         default: return nil
         }
     }
@@ -34,12 +57,14 @@ public enum ImageEncodingError: Error {
     case cannotCreateDestination
     case cannotFinalize
     case cannotFlatten
+    case cannotReadPixels
 }
 
 public enum ImageEncoder {
     /// Encodes the image, writing DPI metadata of 72 × scale so a 2x capture opens at its point size.
-    /// JPEG output is flattened onto white, since JPEG has no alpha.
+    /// JPEG output is flattened onto white, since JPEG has no alpha. WebP carries no DPI.
     public static func encode(_ image: CGImage, as format: ImageFormat, quality: Double = 0.9, scale: CGFloat = 1) throws -> Data {
+        if format == .webp { return try webp(image, quality: quality) }
         let source = format == .jpeg ? try flattened(image) : image
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, format.utType.identifier as CFString, 1, nil) else {
@@ -49,7 +74,7 @@ public enum ImageEncoder {
             kCGImagePropertyDPIWidth: 72 * scale,
             kCGImagePropertyDPIHeight: 72 * scale,
         ]
-        if format == .jpeg {
+        if format.isLossy {
             properties[kCGImageDestinationLossyCompressionQuality] = min(max(quality, 0), 1)
         }
         CGImageDestinationAddImage(destination, source, properties as CFDictionary)
@@ -71,6 +96,39 @@ public enum ImageEncoder {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let dpi = (properties?[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
         return (image, max(1, (dpi / 72).rounded()))
+    }
+
+    /// ImageIO reads WebP but can't write it, so this goes through libwebp. Quality 1 is lossless.
+    static func webp(_ image: CGImage, quality: Double) throws -> Data {
+        let width = image.width, height = image.height, stride = width * 4
+        var pixels = [UInt8](repeating: 0, count: stride * height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: stride,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { throw ImageEncodingError.cannotReadPixels }
+        // libwebp takes straight alpha; CoreGraphics only draws premultiplied.
+        for index in Swift.stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Int(pixels[index + 3])
+            guard alpha > 0, alpha < 255 else { continue }
+            for channel in 0..<3 {
+                pixels[index + channel] = UInt8(min(255, (Int(pixels[index + channel]) * 255 + alpha / 2) / alpha))
+            }
+        }
+        var output: UnsafeMutablePointer<UInt8>?
+        let size = pixels.withUnsafeBufferPointer { buffer in
+            let base = buffer.baseAddress!
+            return quality >= 1
+                ? WebPEncodeLosslessRGBA(base, Int32(width), Int32(height), Int32(stride), &output)
+                : WebPEncodeRGBA(base, Int32(width), Int32(height), Int32(stride), Float(min(max(quality, 0), 1) * 100), &output)
+        }
+        defer { WebPFree(output) }
+        guard size > 0, let output else { throw ImageEncodingError.cannotFinalize }
+        return Data(bytes: output, count: size)
     }
 
     static func flattened(_ image: CGImage) throws -> CGImage {

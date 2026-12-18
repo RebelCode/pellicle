@@ -25,25 +25,30 @@ final class OutputService {
         }
     }
 
+    /// The extension a save to the folder gives this capture.
+    func fileExtension(for capture: Capture) -> String {
+        capture.mediaURL?.pathExtension ?? settings.imageFormat.fileExtension
+    }
+
     func baseName(for capture: Capture) -> String {
         FilenameTemplate(settings.filenameTemplate).expand(date: capture.createdAt)
     }
 
-    /// Writes the capture to url, or to the save folder under the filename template when url is nil.
+    /// Writes the capture to url, or to the save folder under `name` or the filename template when url is nil.
     @discardableResult
-    func save(_ capture: Capture, to url: URL? = nil) throws -> URL {
+    func save(_ capture: Capture, to url: URL? = nil, name: String? = nil) throws -> URL {
         let fileManager = FileManager.default
         switch capture.kind {
         case .image(let image, let scale):
             let format = url.flatMap { ImageFormat(fileExtension: $0.pathExtension) } ?? settings.imageFormat
-            let destination = url ?? uniqueURL(in: settings.saveFolder, base: baseName(for: capture), fileExtension: format.fileExtension)
+            let destination = url ?? uniqueURL(in: settings.saveFolder, base: name ?? baseName(for: capture), fileExtension: format.fileExtension)
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try ImageEncoder.encode(image, as: format, quality: settings.jpegQuality, scale: scale)
+            let data = try ImageEncoder.encode(image, as: format, quality: settings.imageQuality, scale: scale)
             try data.write(to: destination, options: .atomic)
             return destination
         case .video:
             let video = capture.mediaURL!
-            let destination = url ?? uniqueURL(in: settings.saveFolder, base: baseName(for: capture), fileExtension: video.pathExtension)
+            let destination = url ?? uniqueURL(in: settings.saveFolder, base: name ?? baseName(for: capture), fileExtension: video.pathExtension)
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fileManager.copyItem(at: video, to: destination)
             return destination

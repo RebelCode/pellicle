@@ -1,4 +1,5 @@
 import KeyboardShortcuts
+import Utilities
 
 extension KeyboardShortcuts.Name {
     static let captureArea = Self("captureArea", initial: .init(.four, modifiers: [.option, .shift]))
@@ -8,6 +9,12 @@ extension KeyboardShortcuts.Name {
     static let captureText = Self("captureText", initial: .init(.two, modifiers: [.option, .shift]))
     static let recordScreen = Self("recordScreen", initial: .init(.r, modifiers: [.option, .shift]))
     static let captureScrolling = Self("captureScrolling", initial: .init(.s, modifiers: [.option, .shift]))
+    static let allInOne = Self("allInOne", initial: .init(.a, modifiers: [.option, .shift]))
+    static let selfTimer = Self("selfTimer")
+    static let captureAreaCopy = Self("captureAreaCopy")
+    static let captureAreaSave = Self("captureAreaSave")
+    static let captureAreaAnnotate = Self("captureAreaAnnotate")
+    static let captureAreaPin = Self("captureAreaPin")
     static let recordGIF = Self("recordGIF")
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
@@ -16,11 +23,12 @@ extension KeyboardShortcuts.Name {
 
 enum Hotkeys {
     enum Group: CaseIterable {
-        case capture, record, quickAccess, pins
+        case capture, areaThen, record, quickAccess, pins
 
         var title: String {
             switch self {
             case .capture: "Screenshots"
+            case .areaThen: "Capture Area and Then"
             case .record: "Recording"
             case .quickAccess: "Quick Access"
             case .pins: "Pinned Screenshots"
@@ -42,6 +50,12 @@ enum Hotkeys {
         Binding(title: "Capture Previous Area", name: .capturePreviousArea, action: .capturePreviousArea, group: .capture),
         Binding(title: "Scrolling Capture", name: .captureScrolling, action: .captureScrolling, group: .capture),
         Binding(title: "Capture Text", name: .captureText, action: .captureText, group: .capture),
+        Binding(title: "All-In-One", name: .allInOne, action: .allInOne, group: .capture),
+        Binding(title: "Self-Timer", name: .selfTimer, action: .selfTimer(seconds: nil), group: .capture),
+        Binding(title: "Copy", name: .captureAreaCopy, action: .captureAreaThen(.copy), group: .areaThen),
+        Binding(title: "Save", name: .captureAreaSave, action: .captureAreaThen(.save), group: .areaThen),
+        Binding(title: "Annotate", name: .captureAreaAnnotate, action: .captureAreaThen(.annotate), group: .areaThen),
+        Binding(title: "Pin", name: .captureAreaPin, action: .captureAreaThen(.pin), group: .areaThen),
         Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
         Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),

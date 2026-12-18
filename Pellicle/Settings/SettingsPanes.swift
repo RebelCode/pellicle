@@ -15,6 +15,12 @@ private extension View {
             .frame(width: paneWidth)
             .fixedSize(horizontal: false, vertical: true)
     }
+
+    /// For panes taller than a small display: a fixed height that scrolls.
+    func scrollingPaneStyle() -> some View {
+        formStyle(.grouped)
+            .frame(width: paneWidth, height: 640)
+    }
 }
 
 struct GeneralPane: View {
@@ -104,7 +110,7 @@ struct ShortcutsPane: View {
                 }
             }
         }
-        .paneStyle()
+        .scrollingPaneStyle()
     }
 }
 
@@ -118,11 +124,15 @@ struct CapturePane: View {
 
     var body: some View {
         Form {
-            Section("After capture") {
+            Section {
                 Toggle("Show Quick Access Overlay", isOn: $settings.afterCaptureShowQuickAccess)
                 Toggle("Copy to clipboard", isOn: $settings.afterCaptureCopy)
                 Toggle("Save to folder", isOn: $settings.afterCaptureSave)
                 Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
+            } header: {
+                Text("After capture")
+            } footer: {
+                Text("Hold Control as you confirm a capture to copy it instead.")
             }
             Section {
                 Picker("Apply default preset", selection: $settings.beautifyAutoApply) {
@@ -166,22 +176,22 @@ struct CapturePane: View {
                     }
                 }
                 Picker("Format", selection: $settings.imageFormat) {
-                    Text("PNG").tag(ImageFormat.png)
-                    Text("JPEG").tag(ImageFormat.jpeg)
+                    ForEach(ImageFormat.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                if settings.imageFormat == .jpeg {
-                    LabeledContent("JPEG quality") {
+                if settings.imageFormat.isLossy {
+                    LabeledContent("Quality") {
                         HStack {
-                            Slider(value: $settings.jpegQuality, in: 0.3...1)
+                            Slider(value: $settings.imageQuality, in: 0.3...1)
                                 .frame(width: 160)
-                            Text("\(Int((settings.jpegQuality * 100).rounded()))%")
+                            Text(qualityLabel)
                                 .monospacedDigit()
-                                .frame(width: 40, alignment: .trailing)
+                                .frame(width: 58, alignment: .trailing)
                         }
                     }
                 }
                 TextField("File name", text: $settings.filenameTemplate)
+                Toggle("Ask for name after capture", isOn: $settings.askForName)
                 LabeledContent("Preview") {
                     Text(preview)
                         .lineLimit(1)
@@ -195,9 +205,12 @@ struct CapturePane: View {
                 Text("Text in braces is a date format, like {yyyy-MM-dd} or {HH.mm.ss}.")
             }
             Section("Options") {
-                Picker("Scale", selection: $settings.captureScale) {
-                    Text("Native (Retina)").tag(CaptureScale.native)
-                    Text("1x").tag(CaptureScale.oneX)
+                Toggle("Downscale Retina captures to 1x", isOn: Binding(
+                    get: { settings.captureScale == .oneX },
+                    set: { settings.captureScale = $0 ? .oneX : .native }
+                ))
+                Picker("Self-timer", selection: $settings.selfTimerSeconds) {
+                    ForEach(withCurrent(SelfTimer.choices, settings.selfTimerSeconds), id: \.self) { Text("\($0) seconds").tag($0) }
                 }
                 Toggle("Include window shadow", isOn: $settings.includeWindowShadow)
                 Toggle("Hide desktop icons", isOn: $settings.hideDesktopIcons)
@@ -208,7 +221,12 @@ struct CapturePane: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .paneStyle()
+        .scrollingPaneStyle()
+    }
+
+    private var qualityLabel: String {
+        if settings.imageFormat == .webp && settings.imageQuality >= 1 { return "Lossless" }
+        return "\(Int((settings.imageQuality * 100).rounded()))%"
     }
 
     private var abbreviatedPath: String {

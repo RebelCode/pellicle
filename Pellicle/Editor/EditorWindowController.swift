@@ -309,10 +309,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     func saveAs() {
         guard let window, let capture = exportCapture() else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowedContentTypes = ImageFormat.allCases.map(\.utType)
         panel.canCreateDirectories = true
         panel.directoryURL = SettingsStore.shared.saveFolder
-        panel.nameFieldStringValue = OutputService.shared.baseName(for: capture) + ".png"
+        panel.nameFieldStringValue = OutputService.shared.baseName(for: capture) + "." + SettingsStore.shared.imageFormat.fileExtension
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
             do {
