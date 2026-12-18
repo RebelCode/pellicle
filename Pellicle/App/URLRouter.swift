@@ -78,6 +78,25 @@ enum URLRouter {
             renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+        case "debug/menu":
+            let seed = fileURL("seed")
+            seedHistory(directory: seed, show: false)
+            if let capture = loadCapture(fileURL("pin")) {
+                PinController.shared.pin(capture: capture, sendToBack: true)
+                PinController.shared.applyDebug(scale: 0.3, opacity: nil, locked: value("locked") == "1", hover: false, label: false)
+            }
+            let out = fileURL("out")
+            Task {
+                try? await Task.sleep(for: .seconds(seed == nil ? 0.5 : 3))
+                let text = StatusMenu().describe()
+                if let out { try? text.write(to: out, atomically: true, encoding: .utf8) }
+            }
+        case "debug/onboarding":
+            ScreenAccess.shared.debugState = value("access").flatMap(ScreenAccess.State.init(rawValue:))
+            OnboardingWindowController.show(step: value("step").flatMap(OnboardingStep.init(rawValue:)) ?? .welcome, behindOthers: true)
+        case "debug/permission":
+            ScreenAccess.shared.debugState = value("access").flatMap(ScreenAccess.State.init(rawValue:))
+            PermissionWindowController.show(behindOthers: true)
         case "debug/about":
             AboutWindowController.show(behindOthers: true)
         case "debug/show-qao":
@@ -89,7 +108,10 @@ enum URLRouter {
         case "debug/pin":
             guard let capture = loadCapture(fileURL("file")) else { return }
             PinController.shared.pin(capture: capture, sendToBack: true)
-            PinController.shared.applyDebug(scale: value("scale").flatMap(Double.init), opacity: value("opacity").flatMap(Double.init), locked: value("locked") == "1")
+            PinController.shared.applyDebug(
+                scale: value("scale").flatMap(Double.init), opacity: value("opacity").flatMap(Double.init),
+                locked: value("locked") == "1", hover: value("hover") == "1", label: value("label") == "1"
+            )
         case "debug/history-seed":
             switch value("appearance") {
             case "light": NSApp.appearance = NSAppearance(named: .aqua)
