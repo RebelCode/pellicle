@@ -14,7 +14,12 @@ final class RecordingController {
         case idle, selecting, setup, countdown, recording, paused, finishing
     }
 
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle {
+        didSet {
+            let wasCapturing = oldValue == .recording || oldValue == .paused
+            if isCapturing != wasCapturing { Hotkeys.setPauseHotkeyActive(isCapturing) }
+        }
+    }
     private(set) var elapsedSeconds = 0
 
     /// True from the countdown until the recording is stopped, so the record hotkey toggles.
@@ -36,6 +41,10 @@ final class RecordingController {
     @ObservationIgnored private var setupContinuation: CheckedContinuation<Bool?, Never>?
     @ObservationIgnored private var controls: RecordingControlsPanel?
     @ObservationIgnored private var clickHighlight: ClickHighlightWindow?
+    @ObservationIgnored private var bubble: CameraBubbleWindow?
+    @ObservationIgnored private var keystrokeOverlay: KeystrokeOverlayWindow?
+    @ObservationIgnored private var keystrokeMonitor: KeystrokeMonitor?
+    @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var countdown: CountdownWindow?
     @ObservationIgnored private var countdownWake: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var countdownWait = 0
@@ -93,6 +102,7 @@ final class RecordingController {
             closeCountdown()
             frame?.orderOut(nil)
             frame = nil
+            closeCamera()
             state = .idle
         case .recording, .paused:
             state = .finishing
@@ -116,6 +126,10 @@ final class RecordingController {
         clock.run(at: Date())
         state = .recording
         refreshControls()
+    }
+
+    func togglePause() {
+        state == .paused ? resume() : pause()
     }
 
     /// Throws away what's recorded so far and starts again on the same stream, after the countdown.
@@ -173,9 +187,11 @@ final class RecordingController {
         let frame = RecordingFrameWindow(globalRect: rect)
         frame.show()
         self.frame = frame
+        syncCamera(area: rect)
         let panel = RecordingSetupPanel(area: rect, gif: gif)
         panel.onRecord = { [weak self] gif in self?.confirmSetup(gif: gif) }
         panel.onCancel = { [weak self] in self?.confirmSetup(gif: nil) }
+        panel.onOptionsChange = { [weak self] in self?.syncCamera(area: rect) }
         setupPanel = panel
         panel.present()
         if focus { panel.makeKey() }
@@ -185,9 +201,43 @@ final class RecordingController {
         if choice == nil {
             frame.orderOut(nil)
             self.frame = nil
+            closeCamera()
             state = .idle
         }
         return choice
+    }
+
+    // MARK: Camera
+
+    /// Shows, updates or closes the camera bubble to match the settings.
+    private func syncCamera(area: CGRect) {
+        #if DEBUG
+        let testPattern = debugCameraTestPattern && settings.recordingCamera
+        #else
+        let testPattern = false
+        #endif
+        let device = !testPattern && settings.recordingCamera && Cameras.access == .granted ? Cameras.resolve(settings.recordingCameraID) : nil
+        guard device != nil || testPattern else { return closeCamera() }
+        if let bubble, bubble.deviceID == device?.id {
+            bubble.applySettings(animated: true)
+            return
+        }
+        closeCamera()
+        let bubble = CameraBubbleWindow(globalArea: area)
+        bubble.onChange = { [weak self] in self?.setupPanel?.refresh() }
+        bubble.onTurnOff = { [weak self] in
+            self?.settings.recordingCamera = false
+            self?.closeCamera()
+            self?.setupPanel?.refresh()
+        }
+        bubble.orderFrontRegardless()
+        self.bubble = bubble
+        Task { await bubble.show(deviceID: device?.id) }
+    }
+
+    private func closeCamera() {
+        bubble?.dismiss()
+        bubble = nil
     }
 
     /// Ends the setup step: a format starts the recording, nil cancels it.
@@ -219,6 +269,7 @@ final class RecordingController {
             frame.show()
             self.frame = frame
         }
+        if bubble == nil { syncCamera(area: job.rect) }
         if countdownSeconds > 0 {
             guard await runCountdown(around: job.rect, seconds: countdownSeconds, attempt: id) else {
                 return restoreFocus(previous)
@@ -306,9 +357,29 @@ final class RecordingController {
             highlight = window
             keptWindows.insert(CGWindowID(window.windowNumber))
         }
+        if let bubble { keptWindows.insert(CGWindowID(bubble.windowNumber)) }
+        var keys: KeystrokeOverlayWindow?
+        #if DEBUG
+        let keystrokesAllowed = KeystrokeAccess.isGranted || debugKeystrokesWithoutAccess
+        #else
+        let keystrokesAllowed = KeystrokeAccess.isGranted
+        #endif
+        if settings.recordingKeystrokes && keystrokesAllowed {
+            let window = KeystrokeOverlayWindow(globalArea: job.rect, mode: settings.recordingKeystrokeMode)
+            window.start()
+            keys = window
+            keptWindows.insert(CGWindowID(window.windowNumber))
+        }
         var committed = false
-        defer { if !committed { highlight?.stop() } }
+        defer {
+            if !committed {
+                highlight?.stop()
+                keys?.stop()
+            }
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard isCurrent(id) else { return }
+        let notifications = settings.recordingHideNotifications ? await notificationCenter() : nil
         guard isCurrent(id) else { return }
         let requested = CGRect(x: job.rect.minX.rounded(), y: job.rect.minY.rounded(), width: job.rect.width.rounded(), height: job.rect.height.rounded())
         guard let display = content.displays.max(by: { overlap($0.frame, requested) < overlap($1.frame, requested) }),
@@ -316,7 +387,12 @@ final class RecordingController {
         let area = requested.intersection(display.frame)
         guard area.width >= 8, area.height >= 8 else { throw RecordingError.emptyArea }
 
-        let filter = CaptureService.shared.displayFilter(display, content: content, keeping: keptWindows)
+        var filter = CaptureService.shared.displayFilter(display, content: content, keeping: keptWindows, hidingNotifications: notifications)
+        #if DEBUG
+        if debugOnlyKeptWindows {
+            filter = SCContentFilter(display: display, including: content.windows.filter { keptWindows.contains($0.windowID) })
+        }
+        #endif
         let scale = CGFloat(filter.pointPixelScale)
 
         let configuration = SCStreamConfiguration()
@@ -377,6 +453,8 @@ final class RecordingController {
 
         committed = true
         clickHighlight = highlight
+        startKeystrokes(keys)
+        activity = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Recording the screen")
         self.session = session
         var job = job
         job.rect = area
@@ -402,6 +480,32 @@ final class RecordingController {
         }
         RunLoop.main.add(timer!, forMode: .common)
         state = .recording
+    }
+
+    /// Shows presses on the overlay; without Input Monitoring it says so once and records without it.
+    private func startKeystrokes(_ overlay: KeystrokeOverlayWindow?) {
+        if settings.recordingKeystrokes && overlay == nil {
+            HUD.show("Keystrokes need Input Monitoring", symbol: "keyboard")
+        }
+        guard let overlay else { return }
+        keystrokeOverlay = overlay
+        #if DEBUG
+        if debugKeystrokesWithoutAccess { return }
+        #endif
+        let monitor = KeystrokeMonitor()
+        overlay.obstacle = { [weak self] in self?.bubble?.frame }
+        monitor.onKey = { [weak overlay] in overlay?.receive($0) }
+        if monitor.start() {
+            keystrokeMonitor = monitor
+        } else {
+            HUD.show("Keystrokes need Input Monitoring", symbol: "keyboard")
+        }
+    }
+
+    /// The process that shows notification banners, so recordings can leave them out.
+    private func notificationCenter() async -> SCRunningApplication? {
+        let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        return content?.applications.first { $0.bundleIdentifier == "com.apple.notificationcenterui" }
     }
 
     private func microphone() async -> Microphones.Device? {
@@ -473,6 +577,13 @@ final class RecordingController {
         controls = nil
         clickHighlight?.stop()
         clickHighlight = nil
+        keystrokeMonitor?.stop()
+        keystrokeMonitor = nil
+        keystrokeOverlay?.stop()
+        keystrokeOverlay = nil
+        closeCamera()
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
         closeCountdown()
         session = nil
         job = nil
@@ -491,6 +602,21 @@ final class RecordingController {
 
     #if DEBUG
     @ObservationIgnored private(set) var debugLastStartError: String?
+    /// Shows a generated picture in the camera bubble, so it can be tested without a camera or camera access.
+    @ObservationIgnored var debugCameraTestPattern = false
+    /// Shows the keystroke overlay without listening to the keyboard; tests feed it through debugKeystroke.
+    @ObservationIgnored var debugKeystrokesWithoutAccess = false
+    /// Records only the windows kept in recordings, so other apps' windows covering them can't hide them from a test.
+    @ObservationIgnored var debugOnlyKeptWindows = false
+    var debugBubble: CameraBubbleWindow? { bubble }
+    var debugKeystrokeOverlay: KeystrokeOverlayWindow? { keystrokeOverlay }
+    var debugNotificationCenter: SCRunningApplication? {
+        get async { await notificationCenter() }
+    }
+
+    func debugKeystroke(_ keystroke: Keystroke) {
+        keystrokeOverlay?.receive(keystroke)
+    }
 
     /// Puts the menu bar item, and with a rect the frame and controls bar, into a recording state
     /// that has no stream behind it, for screenshots.

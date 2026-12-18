@@ -9,6 +9,7 @@ extension KeyboardShortcuts.Name {
     static let recordScreen = Self("recordScreen", initial: .init(.r, modifiers: [.option, .shift]))
     static let captureScrolling = Self("captureScrolling", initial: .init(.s, modifiers: [.option, .shift]))
     static let recordGIF = Self("recordGIF")
+    static let pauseRecording = Self("pauseRecording", initial: .init(.p, modifiers: [.option, .shift]))
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
     static let restoreQuickAccess = Self("restoreQuickAccess")
@@ -44,6 +45,7 @@ enum Hotkeys {
         Binding(title: "Capture Text", name: .captureText, action: .captureText, group: .capture),
         Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
+        Binding(title: "Pause or Resume Recording", name: .pauseRecording, action: .togglePauseRecording, group: .record),
         Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),
         Binding(title: "Show or Hide Pins", name: .togglePins, action: .togglePins, group: .pins),
         Binding(title: "Close All Pins", name: .closeAllPins, action: .closeAllPins, group: .pins),
@@ -58,6 +60,16 @@ enum Hotkeys {
             KeyboardShortcuts.onKeyDown(for: binding.name) {
                 AppCoordinator.shared.perform(binding.action, userInitiated: true)
             }
+        }
+        setPauseHotkeyActive(false)
+    }
+
+    /// The pause shortcut only holds its keys while a recording runs, so they type normally the rest of the time.
+    static func setPauseHotkeyActive(_ active: Bool) {
+        if active {
+            KeyboardShortcuts.enable(.pauseRecording)
+        } else {
+            KeyboardShortcuts.disable(.pauseRecording)
         }
     }
 }

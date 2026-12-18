@@ -2,6 +2,7 @@ import Foundation
 import Imaging
 import Naming
 import Observation
+import Recording
 import Utilities
 
 enum CaptureScale: String, CaseIterable {
@@ -12,6 +13,17 @@ enum CaptureScale: String, CaseIterable {
 enum RecordingCodec: String, CaseIterable {
     case h264
     case hevc
+}
+
+enum CameraShape: String, CaseIterable {
+    case circle
+    case roundedRect
+}
+
+enum CameraSize: String, CaseIterable {
+    case small
+    case medium
+    case large
 }
 
 enum QuickAccessCorner: String, CaseIterable {
@@ -75,6 +87,26 @@ final class SettingsStore {
     var recordingMicrophoneID: String? { didSet { defaults.set(recordingMicrophoneID, forKey: "recordingMicrophoneID") } }
     /// Seconds of countdown before a recording starts; 0 starts straight away.
     var recordingCountdown: Int { didSet { defaults.set(recordingCountdown, forKey: "recordingCountdown") } }
+    var recordingCamera: Bool { didSet { defaults.set(recordingCamera, forKey: "recordingCamera") } }
+    /// Unique ID of the chosen camera; nil uses the first one connected.
+    var recordingCameraID: String? { didSet { defaults.set(recordingCameraID, forKey: "recordingCameraID") } }
+    var recordingCameraShape: CameraShape { didSet { defaults.set(recordingCameraShape.rawValue, forKey: "recordingCameraShape") } }
+    var recordingCameraSize: CameraSize { didSet { defaults.set(recordingCameraSize.rawValue, forKey: "recordingCameraSize") } }
+    var recordingCameraMirror: Bool { didSet { defaults.set(recordingCameraMirror, forKey: "recordingCameraMirror") } }
+    /// Where the bubble sits in the recorded area, as a BubblePlacement anchor; nil is the bottom-right corner.
+    var recordingCameraAnchor: CGPoint? {
+        didSet {
+            if let recordingCameraAnchor {
+                defaults.set([recordingCameraAnchor.x, recordingCameraAnchor.y], forKey: "recordingCameraAnchor")
+            } else {
+                defaults.removeObject(forKey: "recordingCameraAnchor")
+            }
+        }
+    }
+    var recordingKeystrokes: Bool { didSet { defaults.set(recordingKeystrokes, forKey: "recordingKeystrokes") } }
+    var recordingKeystrokeMode: KeystrokeFeed.Mode { didSet { defaults.set(recordingKeystrokeMode.rawValue, forKey: "recordingKeystrokeMode") } }
+    /// Leaves notification banners out of recordings.
+    var recordingHideNotifications: Bool { didSet { defaults.set(recordingHideNotifications, forKey: "recordingHideNotifications") } }
     var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
     var gifMaxWidth: Int { didSet { defaults.set(gifMaxWidth, forKey: "gifMaxWidth") } }
 
@@ -121,6 +153,19 @@ final class SettingsStore {
         recordingMicrophone = bool("recordingMicrophone", false)
         recordingMicrophoneID = defaults.string(forKey: "recordingMicrophoneID")
         recordingCountdown = defaults.object(forKey: "recordingCountdown") as? Int ?? 3
+        recordingCamera = bool("recordingCamera", false)
+        recordingCameraID = defaults.string(forKey: "recordingCameraID")
+        recordingCameraShape = defaults.string(forKey: "recordingCameraShape").flatMap(CameraShape.init) ?? .circle
+        recordingCameraSize = defaults.string(forKey: "recordingCameraSize").flatMap(CameraSize.init) ?? .medium
+        recordingCameraMirror = bool("recordingCameraMirror", true)
+        if let values = defaults.array(forKey: "recordingCameraAnchor") as? [Double], values.count == 2 {
+            recordingCameraAnchor = CGPoint(x: values[0], y: values[1])
+        } else {
+            recordingCameraAnchor = nil
+        }
+        recordingKeystrokes = bool("recordingKeystrokes", false)
+        recordingKeystrokeMode = defaults.string(forKey: "recordingKeystrokeMode").flatMap(KeystrokeFeed.Mode.init) ?? .shortcuts
+        recordingHideNotifications = bool("recordingHideNotifications", true)
         gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
         gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
         videoExportFormat = defaults.string(forKey: "videoExportFormat") ?? "mp4"

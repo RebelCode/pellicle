@@ -1,0 +1,470 @@
+import AppKit
+import AVFoundation
+import OSLog
+import Recording
+
+/// The camera in a circle or rounded rectangle inside the recorded area. It's a real window over the area, so the
+/// recording holds it exactly as it looks on screen. Drag it anywhere; it settles inside the edges and remembers
+/// where it was. Hovering shows a small bar for shape, size and mirroring, which is never recorded.
+final class CameraBubbleWindow: NSPanel {
+    var onChange: (() -> Void)?
+    var onTurnOff: (() -> Void)?
+
+    private let settings = SettingsStore.shared
+    private let bubble = BubbleView()
+    private var area: NSRect
+    private var feed: CameraFeed?
+    private var bar: CameraBubbleBar?
+    private var hoverTimer: Timer?
+    private var outsideTicks = 0
+    private(set) var deviceID: String?
+
+    init(globalArea: CGRect) {
+        area = Displays.appKitRect(fromGlobal: globalArea)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        becomesKeyOnlyIfNeeded = true
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        setAccessibilityLabel("Camera")
+        contentView = bubble
+        bubble.onHover = { [weak self] in self?.showBar() }
+        bubble.onDragBegan = { [weak self] in self?.hideBar() }
+        bubble.onDragEnded = { [weak self] in self?.settle() }
+        alphaValue = 0
+        applySettings(animated: false)
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    /// Opens the camera and fades the bubble in once frames arrive; nil shows the debug test pattern.
+    func show(deviceID: String?) async {
+        self.deviceID = deviceID
+        orderFrontRegardless()
+        guard let deviceID else {
+            #if DEBUG
+            bubble.showTestPattern()
+            #endif
+            fadeIn()
+            return
+        }
+        let feed = CameraFeed()
+        self.feed = feed
+        bubble.showPlaceholder()
+        fadeIn()
+        do {
+            try await feed.start(deviceID: deviceID)
+            guard self.feed === feed else { return feed.stop() }
+            bubble.showPreview(of: feed.session)
+        } catch {
+            guard self.feed === feed else { return }
+            Logger.pellicle.error("Camera failed: \(error.localizedDescription, privacy: .public)")
+            HUD.show("Couldn't open the camera", symbol: "video.slash")
+            onTurnOff?()
+        }
+    }
+
+    func dismiss() {
+        hideBar(animated: false)
+        feed?.stop()
+        feed = nil
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduced ? 0 : 0.15
+            animator().alphaValue = 0
+        } completionHandler: {
+            MainActor.assumeIsolated { self.orderOut(nil) }
+        }
+    }
+
+    func setArea(_ globalArea: CGRect) {
+        area = Displays.appKitRect(fromGlobal: globalArea)
+        applySettings(animated: false)
+    }
+
+    /// Size, shape, mirroring and position from the settings.
+    func applySettings(animated: Bool) {
+        let aspect: CGFloat = settings.recordingCameraShape == .circle ? 1 : 4 / 3
+        let preferred: CGFloat = switch settings.recordingCameraSize {
+        case .small: 128
+        case .medium: 184
+        case .large: 256
+        }
+        let height = BubblePlacement.fittedHeight(preferred: preferred, aspect: aspect, area: area.size)
+        let size = CGSize(width: (height * aspect).rounded(), height: height)
+        let target = BubblePlacement.frame(size: size, in: area, anchor: settings.recordingCameraAnchor)
+        let radius = settings.recordingCameraShape == .circle ? height / 2 : (height * 0.16).rounded()
+        bubble.mirrored = settings.recordingCameraMirror
+        let animate = animated && isVisible && !Motion.reduced
+        bubble.setCornerRadius(radius, animated: animate)
+        if animate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.22
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                animator().setFrame(target, display: true)
+            } completionHandler: {
+                MainActor.assumeIsolated { self.invalidateShadow() }
+            }
+        } else {
+            setFrame(target, display: true)
+            invalidateShadow()
+        }
+        bar?.refresh()
+        if bar?.isVisible == true { bar?.sit(on: target) }
+    }
+
+    private func fadeIn() {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduced ? 0 : 0.2
+            animator().alphaValue = 1
+        }
+    }
+
+    private func settle() {
+        let settled = BubblePlacement.settle(frame, in: area)
+        settings.recordingCameraAnchor = BubblePlacement.anchor(for: settled, in: area)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduced ? 0 : 0.18
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().setFrame(settled, display: true)
+        }
+    }
+
+    // MARK: Hover bar
+
+    func showBar() {
+        guard !bubble.isDragging else { return }
+        outsideTicks = 0
+        if bar == nil {
+            let bar = CameraBubbleBar()
+            bar.onChange = { [weak self] in
+                self?.applySettings(animated: true)
+                self?.onChange?()
+            }
+            bar.onTurnOff = { [weak self] in self?.onTurnOff?() }
+            self.bar = bar
+        }
+        guard let bar, !bar.isVisible || bar.alphaValue < 1 else { return }
+        if bar.parent == nil { addChildWindow(bar, ordered: .above) }
+        bar.present()
+        bar.sit(on: frame)
+        hoverTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkHover() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hoverTimer = timer
+    }
+
+    private func checkHover() {
+        let mouse = NSEvent.mouseLocation
+        let inside = frame.insetBy(dx: -6, dy: -6).contains(mouse) || (bar?.frame.insetBy(dx: -6, dy: -6).contains(mouse) ?? false)
+        outsideTicks = inside ? 0 : outsideTicks + 1
+        if outsideTicks >= 3 { hideBar() }
+    }
+
+    private func hideBar(animated: Bool = true) {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        guard let bar, bar.isVisible else { return }
+        removeChildWindow(bar)
+        if animated { bar.dismiss() } else { bar.orderOut(nil) }
+    }
+
+    #if DEBUG
+    var debugBar: CameraBubbleBar? { bar }
+
+    func debugShowBar() {
+        showBar()
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+    }
+    #endif
+}
+
+/// Draws the bubble: the camera picture clipped to the shape, a hairline edge and a placeholder until the
+/// first frames arrive. Dragging it moves the window.
+private final class BubbleView: NSView {
+    var onHover: (() -> Void)?
+    var onDragBegan: (() -> Void)?
+    var onDragEnded: (() -> Void)?
+    private(set) var isDragging = false
+
+    var mirrored = true {
+        didSet { applyMirror() }
+    }
+
+    private let clip = CALayer()
+    private let placeholder = CALayer()
+    private let edge = CALayer()
+    private var picture: CALayer?
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        clip.masksToBounds = true
+        clip.cornerCurve = .continuous
+        placeholder.contentsGravity = .center
+        edge.cornerCurve = .continuous
+        edge.borderWidth = 1
+        clip.addSublayer(placeholder)
+        layer?.addSublayer(clip)
+        layer?.addSublayer(edge)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Camera")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for sublayer in [clip, edge] { sublayer.frame = bounds }
+        placeholder.frame = clip.bounds
+        picture?.frame = clip.bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            clip.backgroundColor = NSColor(white: 0.16, alpha: 1).cgColor
+            edge.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        }
+        let symbol = NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 22, weight: .medium).applying(.init(paletteColors: [NSColor(white: 1, alpha: 0.35)])))
+        placeholder.contents = symbol
+        placeholder.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    func setCornerRadius(_ radius: CGFloat, animated: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        CATransaction.setAnimationDuration(0.22)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        clip.cornerRadius = radius
+        edge.cornerRadius = radius
+        CATransaction.commit()
+    }
+
+    func showPlaceholder() {
+        placeholder.opacity = 1
+    }
+
+    func showPreview(of session: AVCaptureSession) {
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.videoGravity = .resizeAspectFill
+        show(preview)
+    }
+
+    #if DEBUG
+    func showTestPattern() {
+        show(CameraTestPattern())
+    }
+    #endif
+
+    private func show(_ layer: CALayer) {
+        picture?.removeFromSuperlayer()
+        layer.frame = clip.bounds
+        layer.opacity = 0
+        clip.addSublayer(layer)
+        picture = layer
+        applyMirror()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Motion.reduced ? 0 : 0.25)
+        layer.opacity = 1
+        placeholder.opacity = 0
+        CATransaction.commit()
+    }
+
+    private func applyMirror() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture?.setAffineTransform(mirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        NSCursor.openHand.set()
+        onHover?()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if !isDragging { NSCursor.openHand.set() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !isDragging { NSCursor.arrow.set() }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        dragStart = (NSEvent.mouseLocation, window.frame.origin)
+        NSCursor.closedHand.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragStart, let window else { return }
+        if !isDragging {
+            isDragging = true
+            onDragBegan?()
+        }
+        let mouse = NSEvent.mouseLocation
+        window.setFrameOrigin(NSPoint(x: dragStart.origin.x + mouse.x - dragStart.mouse.x, y: dragStart.origin.y + mouse.y - dragStart.mouse.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragStart = nil
+        NSCursor.openHand.set()
+        guard isDragging else { return }
+        isDragging = false
+        onDragEnded?()
+        onHover?()
+    }
+}
+
+/// Shape, size and mirroring for the camera, shown under the bubble while the pointer is over it.
+final class CameraBubbleBar: RecordingBarPanel {
+    var onChange: (() -> Void)?
+    var onTurnOff: (() -> Void)?
+
+    private let settings = SettingsStore.shared
+    private let circle = BarButton(symbol: "circle", help: "Circle", style: .toggle)
+    private let rounded = BarButton(symbol: "rectangle", help: "Rounded rectangle", style: .toggle)
+    private let size = BarSegmentedControl(titles: ["S", "M", "L"], help: "Camera size")
+    private let mirror = BarButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Mirror", style: .toggle)
+    private let off = BarButton(symbol: "video.slash", help: "Turn off camera")
+
+    override init() {
+        super.init()
+        for (button, action) in [(circle, #selector(circlePressed)), (rounded, #selector(roundedPressed)),
+                                 (mirror, #selector(mirrorPressed)), (off, #selector(offPressed))] {
+            button.target = self
+            button.action = action
+        }
+        size.target = self
+        size.action = #selector(sizeChanged)
+        let sizeHolder = NSStackView(views: [size])
+        sizeHolder.edgeInsets = NSEdgeInsets(top: 0, left: 3, bottom: 0, right: 3)
+        for view in [circle, rounded, Self.separator(), sizeHolder, Self.separator(), mirror, off] as [NSView] {
+            stack.addArrangedSubview(view)
+        }
+        isMovableByWindowBackground = false
+        refresh()
+    }
+
+    /// Floats over the lower part of the bubble, where it reads as the bubble's own controls.
+    func sit(on bubble: NSRect) {
+        relayout()
+        let screen = NSScreen.screens.first { $0.frame.intersects(bubble) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let visible = screen.visibleFrame
+        var origin = NSPoint(x: (bubble.midX - frame.width / 2).rounded(), y: bubble.minY + 10)
+        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - frame.width - 8)
+        origin.y = max(origin.y, visible.minY + 8)
+        setFrameOrigin(origin)
+    }
+
+    func refresh() {
+        circle.isOn = settings.recordingCameraShape == .circle
+        rounded.isOn = settings.recordingCameraShape == .roundedRect
+        size.selectedIndex = CameraSize.allCases.firstIndex(of: settings.recordingCameraSize) ?? 1
+        mirror.isOn = settings.recordingCameraMirror
+        mirror.toolTip = settings.recordingCameraMirror ? "Mirrored" : "Not mirrored"
+    }
+
+    @objc private func circlePressed() { update { $0.recordingCameraShape = .circle } }
+    @objc private func roundedPressed() { update { $0.recordingCameraShape = .roundedRect } }
+    @objc private func mirrorPressed() { update { $0.recordingCameraMirror.toggle() } }
+    @objc private func sizeChanged() { update { $0.recordingCameraSize = CameraSize.allCases[self.size.selectedIndex] } }
+    @objc private func offPressed() { onTurnOff?() }
+
+    private func update(_ change: (SettingsStore) -> Void) {
+        change(settings)
+        refresh()
+        onChange?()
+    }
+}
+
+#if DEBUG
+/// Stands in for a camera in tests and screenshots: a warm gradient with a dot sweeping across its top,
+/// so moving frames are easy to see and its colour is easy to find in a recording.
+nonisolated private final class CameraTestPattern: CAGradientLayer {
+    private let dot = CALayer()
+    private let label = CATextLayer()
+
+    override init() {
+        super.init()
+        colors = [NSColor(srgbRed: 0.84, green: 0.14, blue: 0.43, alpha: 1).cgColor, NSColor(srgbRed: 0.95, green: 0.42, blue: 0.23, alpha: 1).cgColor]
+        startPoint = CGPoint(x: 0, y: 0)
+        endPoint = CGPoint(x: 1, y: 1)
+        dot.backgroundColor = NSColor.white.cgColor
+        addSublayer(dot)
+        label.string = "TEST CAMERA"
+        label.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+        label.fontSize = 11
+        label.alignmentMode = .center
+        label.foregroundColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        label.contentsScale = 2
+        addSublayer(label)
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layoutSublayers() {
+        super.layoutSublayers()
+        let side = (bounds.height * 0.14).rounded()
+        dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        dot.cornerRadius = side / 2
+        dot.position = CGPoint(x: bounds.midX, y: bounds.maxY - bounds.height * 0.22)
+        label.frame = CGRect(x: 0, y: bounds.height * 0.16, width: bounds.width, height: 16)
+        guard dot.animation(forKey: "sweep") == nil else { return }
+        let sweep = CABasicAnimation(keyPath: "position.x")
+        sweep.fromValue = bounds.width * 0.3
+        sweep.toValue = bounds.width * 0.7
+        sweep.duration = 1.2
+        sweep.autoreverses = true
+        sweep.repeatCount = .infinity
+        sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        dot.add(sweep, forKey: "sweep")
+    }
+}
+#endif

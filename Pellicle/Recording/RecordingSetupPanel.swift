@@ -1,21 +1,27 @@
 import AppKit
+import AVFoundation
 
-/// The bar shown once an area is chosen: format, audio, cursor and countdown, then Record.
+/// The bar shown once an area is chosen: format, audio, camera, cursor, keystrokes and countdown, then Record.
 /// Every choice except the format is saved as it's made, so the next recording starts the same way.
 final class RecordingSetupPanel: RecordingBarPanel {
     var onRecord: ((_ gif: Bool) -> Void)?
     var onCancel: (() -> Void)?
+    /// The camera or keystroke choice changed, so the bubble can follow.
+    var onOptionsChange: (() -> Void)?
 
     private let settings = SettingsStore.shared
     private let sizeLabel = NSTextField(labelWithString: "")
     private let format = BarSegmentedControl(titles: ["Video", "GIF"], help: "Format")
     private let microphone = BarButton(symbol: "mic.fill", help: "Microphone", style: .toggle)
     private let systemAudio = BarButton(symbol: "speaker.wave.2.fill", help: "Record system audio", style: .toggle)
+    private let camera = BarButton(symbol: "video.fill", help: "Camera", style: .toggle)
     private let cursor = BarButton(symbol: "cursorarrow", help: "Show cursor", style: .toggle)
     private let clicks = BarButton(symbol: "cursorarrow.click.2", help: "Highlight clicks", style: .toggle)
+    private let keystrokes = BarButton(symbol: "keyboard", help: "Show keystrokes", style: .toggle)
     private let countdown = BarButton(symbol: "timer", help: "Countdown")
     private let cancel = BarButton(symbol: "xmark", help: "Cancel (Esc)")
     private let record = BarPrimaryButton(title: "Record", symbol: "circle.fill", fill: .systemRed, help: "Start recording (Return)")
+    private var notice: RecordingNotice?
 
     init(area: CGRect, gif: Bool) {
         super.init()
@@ -30,10 +36,11 @@ final class RecordingSetupPanel: RecordingBarPanel {
         format.target = self
         format.action = #selector(formatChanged)
         microphone.showsChevron = true
+        camera.showsChevron = true
         countdown.showsChevron = true
         for (button, action) in [
-            (microphone, #selector(showMicrophones)), (systemAudio, #selector(toggleSystemAudio)),
-            (cursor, #selector(toggleCursor)), (clicks, #selector(toggleClicks)),
+            (microphone, #selector(showMicrophones)), (systemAudio, #selector(toggleSystemAudio)), (camera, #selector(showCameras)),
+            (cursor, #selector(toggleCursor)), (clicks, #selector(toggleClicks)), (keystrokes, #selector(toggleKeystrokes)),
             (countdown, #selector(showCountdowns)), (cancel, #selector(cancelPressed)),
         ] {
             button.target = self
@@ -44,8 +51,8 @@ final class RecordingSetupPanel: RecordingBarPanel {
 
         let formatHolder = NSStackView(views: [format])
         formatHolder.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
-        for view in [sizeHolder, Self.separator(), formatHolder, Self.separator(), microphone, systemAudio, cursor, clicks,
-                     Self.separator(), countdown, Self.separator(), cancel] as [NSView] {
+        for view in [sizeHolder, Self.separator(), formatHolder, Self.separator(), microphone, systemAudio, camera, Self.separator(),
+                     cursor, clicks, keystrokes, Self.separator(), countdown, Self.separator(), cancel] as [NSView] {
             stack.addArrangedSubview(view)
         }
         stack.addArrangedSubview(record)
@@ -70,7 +77,13 @@ final class RecordingSetupPanel: RecordingBarPanel {
 
     var isGIF: Bool { format.selectedIndex == 1 }
 
-    private func refresh() {
+    override func dismiss() {
+        notice?.dismiss()
+        notice = nil
+        super.dismiss()
+    }
+
+    func refresh() {
         let device = settings.recordingMicrophone ? Microphones.resolve(settings.recordingMicrophoneID) : nil
         microphone.isOn = device != nil && !isGIF
         microphone.symbol = device == nil ? "mic.slash.fill" : "mic.fill"
@@ -85,10 +98,17 @@ final class RecordingSetupPanel: RecordingBarPanel {
         cursor.toolTip = settings.recordingShowCursor ? "Cursor shown" : "Cursor hidden"
         clicks.isOn = settings.recordingHighlightClicks
         clicks.toolTip = settings.recordingHighlightClicks ? "Clicks highlighted" : "Clicks not highlighted"
+        let cameraDevice = settings.recordingCamera ? Cameras.resolve(settings.recordingCameraID) : nil
+        camera.isOn = cameraDevice != nil
+        camera.symbol = cameraDevice == nil ? "video.slash.fill" : "video.fill"
+        camera.toolTip = cameraDevice.map { "Camera: \($0.name)" } ?? "Camera off"
+        keystrokes.isOn = settings.recordingKeystrokes
+        keystrokes.toolTip = !settings.recordingKeystrokes ? "Keystrokes not shown"
+            : KeystrokeAccess.isGranted ? "Keystrokes shown" : "Keystrokes need Input Monitoring"
         let seconds = settings.recordingCountdown
         countdown.label = seconds > 0 ? "\(seconds)s" : "Off"
         countdown.toolTip = seconds > 0 ? "\(seconds) second countdown" : "No countdown"
-        [microphone, systemAudio, cursor, clicks].forEach { $0.setAccessibilityHelp($0.toolTip) }
+        [microphone, systemAudio, camera, cursor, clicks, keystrokes].forEach { $0.setAccessibilityHelp($0.toolTip) }
         if isVisible { relayout() }
     }
 
@@ -132,6 +152,103 @@ final class RecordingSetupPanel: RecordingBarPanel {
             })
         }
         pop(menu, from: microphone)
+    }
+
+    @objc private func toggleKeystrokes() {
+        settings.recordingKeystrokes.toggle()
+        refresh()
+        onOptionsChange?()
+        if settings.recordingKeystrokes && !KeystrokeAccess.isGranted {
+            showNotice(.keystrokes)
+        } else {
+            notice?.dismiss()
+        }
+    }
+
+    @objc private func showCameras() {
+        let menu = NSMenu()
+        let current = settings.recordingCamera ? Cameras.resolve(settings.recordingCameraID)?.id : nil
+        menu.addItem(MenuChoice.item("No Camera", checked: current == nil) { [weak self] in
+            self?.settings.recordingCamera = false
+            self?.cameraChanged()
+        })
+        menu.addItem(.separator())
+        let devices = Cameras.all
+        if devices.isEmpty {
+            let none = NSMenuItem(title: "No cameras found", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        for device in devices {
+            menu.addItem(MenuChoice.item(device.name, checked: device.id == current) { [weak self] in
+                self?.turnOnCamera(device)
+            })
+        }
+        menu.addItem(.separator())
+        for (shape, title) in [(CameraShape.circle, "Circle"), (.roundedRect, "Rounded Rectangle")] {
+            menu.addItem(MenuChoice.item(title, checked: settings.recordingCameraShape == shape) { [weak self] in
+                self?.settings.recordingCameraShape = shape
+                self?.cameraChanged()
+            })
+        }
+        menu.addItem(.separator())
+        for (size, title) in [(CameraSize.small, "Small"), (.medium, "Medium"), (.large, "Large")] {
+            menu.addItem(MenuChoice.item(title, checked: settings.recordingCameraSize == size) { [weak self] in
+                self?.settings.recordingCameraSize = size
+                self?.cameraChanged()
+            })
+        }
+        menu.addItem(.separator())
+        menu.addItem(MenuChoice.item("Mirror", checked: settings.recordingCameraMirror) { [weak self] in
+            self?.settings.recordingCameraMirror.toggle()
+            self?.cameraChanged()
+        })
+        pop(menu, from: camera)
+    }
+
+    private func turnOnCamera(_ device: Cameras.Device) {
+        settings.recordingCameraID = device.id
+        switch Cameras.access {
+        case .granted:
+            settings.recordingCamera = true
+            cameraChanged()
+        case .undetermined:
+            Task {
+                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                settings.recordingCamera = granted
+                cameraChanged()
+                if !granted { showNotice(.camera) }
+            }
+        case .denied:
+            showNotice(.camera)
+        }
+    }
+
+    private func cameraChanged() {
+        refresh()
+        onOptionsChange?()
+    }
+
+    enum Notice {
+        case keystrokes, camera
+    }
+
+    func showNotice(_ kind: Notice) {
+        notice?.dismiss()
+        let notice = switch kind {
+        case .keystrokes:
+            RecordingNotice(symbol: "keyboard", message: "Showing keystrokes needs Input Monitoring for Pellicle.", action: "Allow\u{2026}")
+        case .camera:
+            RecordingNotice(symbol: "video.slash", message: "Camera access is off for Pellicle.", action: "Open Settings\u{2026}")
+        }
+        notice.onOpen = {
+            switch kind {
+            case .keystrokes: KeystrokeAccess.requestOrOpenSettings()
+            case .camera: NSWorkspace.shared.open(Cameras.settingsURL)
+            }
+        }
+        notice.present(under: self)
+        self.notice = notice
     }
 
     @objc private func showCountdowns() {

@@ -1,4 +1,5 @@
 import AppKit
+import KeyboardShortcuts
 import Recording
 
 /// The bar under the area while recording: time, pause, restart, discard, what's being heard, and stop.
@@ -99,7 +100,8 @@ final class RecordingControlsPanel: RecordingBarPanel {
         isPaused = paused
         time.textColor = paused ? .secondaryLabelColor : .labelColor
         pause.symbol = paused ? "play.fill" : "pause.fill"
-        pause.toolTip = paused ? "Resume" : "Pause"
+        let shortcut = KeyboardShortcuts.getShortcut(for: .pauseRecording).map { " (\($0))" } ?? ""
+        pause.toolTip = (paused ? "Resume" : "Pause") + shortcut
         pause.setAccessibilityLabel(pause.toolTip)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             dot.layer?.backgroundColor = (paused ? NSColor.systemOrange : NSColor.systemRed).cgColor

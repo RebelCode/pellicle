@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import Naming
 import OSLog
+import Recording
 
 enum DebugRecording {
     nonisolated(unsafe) private static var preview: [NSWindow] = []
@@ -23,13 +24,72 @@ enum DebugRecording {
         preview = [frame, countdown]
     }
 
-    static func showSetup(rect: CGRect, gif: Bool) {
+    static func showSetup(rect: CGRect, gif: Bool, camera: Bool = false, notice: RecordingSetupPanel.Notice? = nil) {
         let frame = RecordingFrameWindow(globalRect: rect)
         keepFullBounds(frame)
         frame.show()
+        var windows: [NSWindow] = [frame]
+        if camera {
+            let bubble = CameraBubbleWindow(globalArea: rect)
+            Task { await bubble.show(deviceID: nil) }
+            windows.append(bubble)
+        }
         let panel = RecordingSetupPanel(area: rect, gif: gif)
         panel.present()
-        preview = [frame, panel]
+        if let notice { panel.showNotice(notice) }
+        preview = windows + [panel]
+    }
+
+    /// The camera bubble on its test pattern, optionally with its hover bar, inside a recording frame.
+    static func showBubble(rect: CGRect, hover: Bool, frame showsFrame: Bool = true) {
+        let bubble = CameraBubbleWindow(globalArea: rect)
+        if showsFrame {
+            let frame = RecordingFrameWindow(globalRect: rect)
+            frame.apply(.recording, animated: false)
+            keepFullBounds(frame)
+            frame.show()
+            preview = [frame, bubble]
+        } else {
+            preview.append(bubble)
+        }
+        Task {
+            await bubble.show(deviceID: nil)
+            if hover { bubble.debugShowBar() }
+        }
+    }
+
+    /// The keystroke overlay holding what `spec` presses, e.g. "cmd+shift+4" or "text:Hello".
+    static func showKeystrokes(rect: CGRect, spec: String, mode: KeystrokeFeed.Mode) {
+        let overlay = KeystrokeOverlayWindow(globalArea: rect, mode: mode)
+        let bubble = preview.compactMap { $0 as? CameraBubbleWindow }.first
+        overlay.obstacle = { bubble?.frame }
+        overlay.start()
+        for keystroke in keystrokes(spec) { overlay.receive(keystroke) }
+        overlay.debugHold()
+        preview.append(overlay)
+    }
+
+    /// Comma-separated presses: "cmd+shift+4", "return", "z", or "text:Some words" for typing.
+    static func keystrokes(_ spec: String) -> [Keystroke] {
+        let names: [String: UInt16] = [
+            "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126, "f1": 122,
+        ]
+        let modifierNames: [String: KeyModifiers] = ["ctrl": .control, "opt": .option, "shift": .shift, "cmd": .command]
+        return spec.split(separator: ",").flatMap { item -> [Keystroke] in
+            if item.hasPrefix("text:") {
+                return item.dropFirst(5).map { character in
+                    let typed = String(character)
+                    return Keystroke(keyCode: character == " " ? 49 : 0, base: typed.lowercased(), typed: typed,
+                                     modifiers: character.isUppercase ? [.shift] : [])
+                }
+            }
+            var modifiers: KeyModifiers = []
+            var key = ""
+            for part in item.split(separator: "+").map({ $0.lowercased() }) {
+                if let modifier = modifierNames[part] { modifiers.insert(modifier) } else { key = part }
+            }
+            return [Keystroke(keyCode: names[key] ?? 0, base: key, modifiers: modifiers)]
+        }
     }
 
     static func showFrame(rect: CGRect, style: RecordingFrameWindow.Style) {
