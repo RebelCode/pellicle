@@ -1,3 +1,4 @@
+import Annotation
 import CoreGraphics
 import Foundation
 import Imaging
@@ -13,6 +14,16 @@ struct Capture: Identifiable {
     var kind: Kind
     var fileURL: URL?
     var sourceRect: CGRect?
+    /// Straight from the screen, so the default beautify preset may apply; files and history entries aren't.
+    var isFresh = false
+    var isWindow = false
+    /// The capture as taken, before a preset's background was rendered into it. The editor reopens this with the style.
+    var unstyled: Unstyled?
+
+    struct Unstyled {
+        let image: CGImage
+        let style: BeautifyStyle
+    }
 
     init(kind: Kind, fileURL: URL? = nil, sourceRect: CGRect? = nil, createdAt: Date = Date()) {
         id = UUID()
@@ -25,6 +36,22 @@ struct Capture: Identifiable {
     init?(contentsOf url: URL) {
         guard let loaded = ImageEncoder.load(contentsOf: url) else { return nil }
         self.init(kind: .image(loaded.image, scale: loaded.scale), fileURL: url)
+    }
+
+    /// Renders the style into the image, keeping the original so the editor can still change or remove it.
+    mutating func applyStyle(_ style: BeautifyStyle) {
+        guard case .image(let image, let scale) = kind else { return }
+        var document = AnnotationDocument(image: image, scale: scale)
+        document.style = style
+        document.style.enabled = true
+        guard let styled = AnnotationRenderer.render(document, baseImage: image) else { return }
+        unstyled = Unstyled(image: image, style: document.style)
+        kind = .image(styled, scale: scale)
+        if let source = sourceRect {
+            // A pin of the framed capture still lines the capture up with where it was taken.
+            let layout = AnnotationRenderer.layout(for: document)
+            sourceRect = CGRect(origin: CGPoint(x: source.minX - layout.imageRect.minX, y: source.minY - layout.imageRect.minY), size: layout.canvasSize)
+        }
     }
 
     var image: CGImage? {

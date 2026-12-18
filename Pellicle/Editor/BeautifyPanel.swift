@@ -1,0 +1,698 @@
+import Annotation
+import AppKit
+import SwiftUI
+
+struct BeautifyPanel: View {
+    @Bindable var model: EditorModel
+    @State private var pictures = BeautifyImages.recent()
+    /// What Auto Balance returns to when switched off.
+    @State private var backgroundBeforeBalance: BeautifyStyle.Background?
+
+    private var style: BeautifyStyle { model.document.style }
+    private let colours: [BeautifyStyle.Background] = [.none] + BeautifyStyle.gradients + BeautifyStyle.solids
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Toggle(isOn: Binding(get: { style.enabled }, set: { model.setBeautifyEnabled($0) })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Beautify").font(.system(size: 13, weight: .semibold))
+                        Text("Frame the image for sharing").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(EditorSwitchStyle())
+
+                BeautifyPresetList(model: model)
+
+                Group {
+                    backgroundSection
+                    frameSection
+                    aspectSection
+                    positionSection
+                }
+                .opacity(style.enabled ? 1 : 0.55)
+            }
+            .padding(16)
+        }
+        .defaultScrollAnchor(scrollAnchor)
+        .background(.background)
+    }
+
+    private var scrollAnchor: UnitPoint {
+        #if DEBUG
+        model.debugScrollsBeautifyToEnd ? .bottom : .top
+        #else
+        .top
+        #endif
+    }
+
+    // MARK: Background
+
+    private var backgroundSection: some View {
+        SidebarSection(title: "Background") {
+            Toggle(isOn: Binding(get: { style.background == .balanced }, set: setBalanced)) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Auto Balance")
+                    Text("Match the capture's edges").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(EditorSwitchStyle())
+            .padding(.bottom, 2)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(BeautifyWallpaper.all) { wallpaper in
+                    BackdropTile(background: .wallpaper(wallpaper.id), title: wallpaper.name, isSelected: style.background == .wallpaper(wallpaper.id)) {
+                        setBackground(.wallpaper(wallpaper.id))
+                    }
+                }
+                ForEach(pictures, id: \.self) { url in
+                    BackdropTile(background: .image(url), title: "Picture", isSelected: style.background == .image(url)) {
+                        setBackground(.image(url))
+                    }
+                    .contextMenu {
+                        Button("Remove Picture") { removePicture(url) }
+                            .disabled(SettingsStore.shared.beautifyPresets.presets.contains { $0.style.background == .image(url) })
+                    }
+                }
+                ChoosePictureTile(action: choosePicture)
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), alignment: .leading, spacing: 4) {
+                ForEach(Array(colours.enumerated()), id: \.offset) { _, background in
+                    ColourSwatch(background: background, isSelected: style.background == background) { setBackground(background) }
+                }
+                Button {
+                    var initial = RGBAColor.white
+                    if case .solid(let color) = style.background { initial = color }
+                    ColorPanelBridge.shared.open(initial: initial, target: .background, for: model)
+                } label: {
+                    Circle()
+                        .strokeBorder(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red], center: .center), lineWidth: 3)
+                        .overlay(Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary))
+                        .frame(width: 24, height: 24)
+                        .padding(3)
+                        .overlay(Circle().strokeBorder(isCustomColour ? Color.accentColor : .clear, lineWidth: 2))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Custom colour")
+                .accessibilityLabel("Custom colour")
+            }
+        }
+    }
+
+    private var isCustomColour: Bool {
+        if case .solid = style.background { return !colours.contains(style.background) }
+        return false
+    }
+
+    private func setBackground(_ background: BeautifyStyle.Background) {
+        model.updateStyle { $0.background = background }
+    }
+
+    private func setBalanced(_ on: Bool) {
+        if on {
+            if style.background != .balanced { backgroundBeforeBalance = style.background }
+            setBackground(.balanced)
+        } else {
+            setBackground(backgroundBeforeBalance ?? BeautifyStyle.gradients[0])
+        }
+    }
+
+    private func choosePicture() {
+        guard let url = BeautifyImages.choose() else { return }
+        pictures = BeautifyImages.recent()
+        setBackground(.image(url))
+    }
+
+    private func removePicture(_ url: URL) {
+        if style.background == .image(url) { setBackground(BeautifyStyle.gradients[0]) }
+        BeautifyImages.remove(url)
+        pictures = BeautifyImages.recent()
+    }
+
+    // MARK: Frame
+
+    private var frameSection: some View {
+        SidebarSection(title: "Frame") {
+            VStack(alignment: .leading, spacing: 6) {
+                sliderRow("Padding", \.padding, 0...160)
+                sliderRow("Inset", \.inset, 0...48)
+                sliderRow("Corners", \.cornerRadius, 0...40)
+                sliderRow("Border", \.border, 0...16)
+                if style.border > 0 {
+                    HStack(spacing: 10) {
+                        Text("Tone")
+                            .font(.system(size: 12))
+                            .frame(width: 52, alignment: .leading)
+                        Picker("Border tone", selection: Binding(get: { style.borderTone }, set: { value in model.updateStyle { $0.borderTone = value } })) {
+                            Text("Light").tag(BeautifyStyle.BorderTone.light)
+                            Text("Dark").tag(BeautifyStyle.BorderTone.dark)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(.snappy(duration: 0.18), value: style.border > 0)
+            Toggle("Drop shadow", isOn: Binding(get: { style.shadow }, set: { value in model.updateStyle { $0.shadow = value } }))
+                .toggleStyle(EditorSwitchStyle())
+                .padding(.top, 2)
+        }
+    }
+
+    private func sliderRow(_ title: String, _ keyPath: WritableKeyPath<BeautifyStyle, CGFloat>, _ range: ClosedRange<CGFloat>) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.system(size: 12))
+                .frame(width: 52, alignment: .leading)
+            SliderRow(
+                value: style[keyPath: keyPath], range: Double(range.lowerBound)...Double(range.upperBound), unit: " pt",
+                set: { value in model.updateStyle(checkpointFirst: false) { $0[keyPath: keyPath] = value } },
+                editingChanged: { editing in
+                    if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
+                }
+            )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    // MARK: Aspect ratio
+
+    private var aspectSection: some View {
+        SidebarSection(title: "Aspect ratio") {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(BeautifyStyle.Aspect.allCases, id: \.self) { aspect in
+                    AspectChip(aspect: aspect, customRatio: style.customRatio, isSelected: style.aspect == aspect) {
+                        model.updateStyle { $0.aspect = aspect }
+                    }
+                }
+            }
+            if style.aspect == .custom {
+                HStack(spacing: 6) {
+                    RatioField(value: style.customRatio.width, label: "Width") { value in model.updateStyle { $0.customRatio.width = value } }
+                    Text(":").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    RatioField(value: style.customRatio.height, label: "Height") { value in model.updateStyle { $0.customRatio.height = value } }
+                    Spacer(minLength: 0)
+                    Button {
+                        model.updateStyle { $0.customRatio = CGSize(width: $0.customRatio.height, height: $0.customRatio.width) }
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(width: 28, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ChipButtonStyle())
+                    .help("Swap width and height")
+                    .accessibilityLabel("Swap width and height")
+                }
+            }
+        }
+    }
+
+    // MARK: Position
+
+    private var positionSection: some View {
+        SidebarSection(title: "Position") {
+            HStack(spacing: 14) {
+                AlignmentPad(selection: style.alignment) { value in model.updateStyle { $0.alignment = value } }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(style.alignment.title)
+                        .font(.system(size: 12, weight: .medium))
+                    Text(style.alignment == .center ? "Even space all round" : "Flush against the edge")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Presets
+
+private struct BeautifyPresetList: View {
+    @Bindable var model: EditorModel
+    @Bindable private var settings = SettingsStore.shared
+
+    private var library: BeautifyPresetLibrary { settings.beautifyPresets }
+    private var current: BeautifyPreset? { model.document.style.enabled ? library.preset(matching: model.document.style) : nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Presets")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(action: save) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ChipButtonStyle())
+                .disabled(current != nil)
+                .help(current == nil ? "Save this style as a preset" : "This style is saved as \u{201C}\(current?.name ?? "")\u{201D}")
+                .accessibilityLabel("Save as preset")
+            }
+            if library.presets.isEmpty {
+                Text("Save a style to use it on any capture, or to apply it automatically from Settings.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 1) {
+                    ForEach(library.presets) { preset in
+                        PresetRow(model: model, preset: preset, isCurrent: preset.id == current?.id, isDefault: preset.id == library.defaultID)
+                    }
+                }
+            }
+            if let undo = model.presetUndo {
+                HStack(spacing: 6) {
+                    Text("Deleted “\(undo.name)”")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Button("Undo") {
+                        settings.beautifyPresets = undo.library
+                        model.presetUndo = nil
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 6)
+                .transition(.opacity)
+                .task(id: undo.id) {
+                    try? await Task.sleep(for: .seconds(8))
+                    if model.presetUndo?.id == undo.id { model.presetUndo = nil }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: model.presetUndo?.id)
+    }
+
+    private func save() {
+        let preset = settings.beautifyPresets.save(model.document.style)
+        if !model.document.style.enabled { model.applyPreset(preset) }
+        model.renamingPresetID = preset.id
+    }
+}
+
+private struct PresetRow: View {
+    @Bindable var model: EditorModel
+    let preset: BeautifyPreset
+    let isCurrent: Bool
+    let isDefault: Bool
+
+    @State private var isHovering = false
+    @State private var draft = ""
+    @FocusState private var nameFocused: Bool
+
+    private var settings: SettingsStore { .shared }
+    private var isRenaming: Bool { model.renamingPresetID == preset.id }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            PresetThumbnail(style: preset.style)
+            if isRenaming {
+                TextField("Preset name", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1))
+                    .focused($nameFocused)
+                    .onSubmit(commitRename)
+                    .onExitCommand { model.renamingPresetID = nil }
+                    .onAppear {
+                        draft = preset.name
+                        nameFocused = true
+                    }
+                    .onChange(of: nameFocused) { _, focused in if !focused && isRenaming { commitRename() } }
+            } else {
+                Text(preset.name)
+                    .font(.system(size: 12, weight: isCurrent ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if isDefault {
+                    Text("Default")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                }
+                Menu {
+                    menuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .opacity(isHovering || isCurrent ? 1 : 0)
+                .help("Preset options")
+                .accessibilityLabel("Options for \(preset.name)")
+            }
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 4)
+        .frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(rowFill))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture { if !isRenaming { model.applyPreset(preset) } }
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .contextMenu { menuItems }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { model.applyPreset(preset) }
+    }
+
+    private var rowFill: Color {
+        if isCurrent { return Color.accentColor.opacity(0.14) }
+        return Color.primary.opacity(isHovering ? 0.06 : 0)
+    }
+
+    @ViewBuilder private var menuItems: some View {
+        Button("Apply") { model.applyPreset(preset) }
+        Button("Rename\u{2026}") { model.renamingPresetID = preset.id }
+        if isDefault {
+            Button("Stop Using as Default") { settings.beautifyPresets.setDefault(nil) }
+        } else {
+            Button("Use as Default") { settings.beautifyPresets.setDefault(preset.id) }
+        }
+        Button("Update to Current Style") { settings.beautifyPresets.update(preset.id, to: model.document.style) }
+            .disabled(isCurrent || !model.document.style.enabled)
+        Divider()
+        Button("Delete", role: .destructive) {
+            if model.renamingPresetID == preset.id { model.renamingPresetID = nil }
+            model.presetUndo = EditorModel.PresetUndo(name: preset.name, library: settings.beautifyPresets)
+            settings.beautifyPresets.delete(preset.id)
+        }
+    }
+
+    private func commitRename() {
+        settings.beautifyPresets.rename(preset.id, to: draft)
+        model.renamingPresetID = nil
+    }
+}
+
+/// A miniature of the framed result: background, padding, corners and shadow.
+private struct PresetThumbnail: View {
+    let style: BeautifyStyle
+
+    var body: some View {
+        let inset = min(7, 3 + style.padding / 24)
+        BeautifyBackgroundFill(background: style.background, showsSymbol: false)
+            .overlay {
+                RoundedRectangle(cornerRadius: min(3.5, style.cornerRadius / 4 + 1), style: .continuous)
+                    .fill(Color.white)
+                    .overlay(RoundedRectangle(cornerRadius: min(3.5, style.cornerRadius / 4 + 1), style: .continuous).strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(style.shadow ? 0.25 : 0), radius: 1.5, y: 0.8)
+                    .padding(inset)
+            }
+            .frame(width: 32, height: 22)
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+    }
+}
+
+// MARK: Swatches
+
+struct BeautifyBackgroundFill: View {
+    let background: BeautifyStyle.Background
+    var showsSymbol = true
+
+    var body: some View {
+        switch background {
+        case .none:
+            ZStack {
+                Color.primary.opacity(0.05)
+                if showsSymbol {
+                    Image(systemName: "circle.slash").font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+            }
+        case .solid(let color):
+            color.swiftUIColor
+        case .gradient(let from, let to):
+            LinearGradient(colors: [from.swiftUIColor, to.swiftUIColor], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .balanced:
+            LinearGradient(colors: [Color(white: 0.9), Color(white: 0.66)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .wallpaper(let id):
+            if let image = BeautifyThumbnails.wallpaper(id) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                Color.primary.opacity(0.08)
+            }
+        case .image(let url):
+            if let image = BeautifyThumbnails.picture(url) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Color.primary.opacity(0.06)
+                    if showsSymbol {
+                        Image(systemName: "photo").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct BackdropTile: View {
+    let background: BeautifyStyle.Background
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            BeautifyBackgroundFill(background: background)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+                .padding(2)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(isHovering ? 0.2 : 0), lineWidth: 2)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct ChoosePictureTile: View {
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(isHovering ? 0.09 : 0.05))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                .overlay(Image(systemName: "photo.badge.plus").font(.system(size: 14)).foregroundStyle(.secondary))
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .padding(2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .help("Choose a picture\u{2026}")
+        .accessibilityLabel("Choose a picture")
+    }
+}
+
+private struct ColourSwatch: View {
+    let background: BeautifyStyle.Background
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            BeautifyBackgroundFill(background: background)
+                .frame(width: 26, height: 26)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5))
+                .padding(2)
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var helpText: String {
+        switch background {
+        case .none: "No background"
+        case .gradient: "Gradient"
+        default: "Solid colour"
+        }
+    }
+}
+
+// MARK: Aspect and position controls
+
+private struct AspectChip: View {
+    let aspect: BeautifyStyle.Aspect
+    let customRatio: CGSize
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                glyph.frame(width: 14, height: 14)
+                Text(aspect.title)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChipButtonStyle(isSelected: isSelected))
+        .help(aspect == .auto ? "Fit the image" : aspect == .custom ? "Your own ratio" : "\(aspect.title) canvas")
+        .accessibilityLabel(aspect == .auto ? "Automatic aspect ratio" : aspect.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var glyph: some View {
+        switch aspect {
+        case .auto:
+            Image(systemName: "aspectratio").font(.system(size: 11))
+        case .custom:
+            Image(systemName: "slider.horizontal.3").font(.system(size: 11))
+        default:
+            let ratio = aspect.ratio ?? 1
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .strokeBorder(lineWidth: 1.3)
+                .frame(width: ratio >= 1 ? 14 : 14 * ratio, height: ratio >= 1 ? 14 / ratio : 14)
+        }
+    }
+}
+
+struct ChipButtonStyle: ButtonStyle {
+    var isSelected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        ChipButtonBody(configuration: configuration, isSelected: isSelected)
+    }
+}
+
+private struct ChipButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isSelected: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
+            .opacity(isEnabled ? 1 : 0.35)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1))
+            .onHover { isHovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+    }
+
+    private var fill: Color {
+        if isSelected { return Color.accentColor.opacity(configuration.isPressed ? 0.22 : 0.14) }
+        guard isEnabled else { return Color.primary.opacity(0.04) }
+        if configuration.isPressed { return Color.primary.opacity(0.14) }
+        return Color.primary.opacity(isHovering ? 0.09 : 0.05)
+    }
+}
+
+private struct RatioField: View {
+    let value: CGFloat
+    let label: String
+    let set: (CGFloat) -> Void
+
+    var body: some View {
+        TextField(label, value: Binding(get: { Double(value) }, set: { set(CGFloat(min(max($0, 0.1), 100))) }), format: .number.precision(.fractionLength(0...2)))
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+            .multilineTextAlignment(.center)
+            .frame(width: 52)
+            .accessibilityLabel("Custom ratio \(label.lowercased())")
+    }
+}
+
+/// Nine positions for the image on the canvas.
+private struct AlignmentPad: View {
+    let selection: BeautifyStyle.Alignment
+    let set: (BeautifyStyle.Alignment) -> Void
+
+    var body: some View {
+        Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(0..<3) { row in
+                GridRow {
+                    ForEach(0..<3) { column in
+                        let alignment = BeautifyStyle.Alignment.allCases[row * 3 + column]
+                        AlignmentCell(alignment: alignment, isSelected: alignment == selection) { set(alignment) }
+                    }
+                }
+            }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+    }
+}
+
+private struct AlignmentCell: View {
+    let alignment: BeautifyStyle.Alignment
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.accentColor)
+                        .frame(width: 16, height: 11)
+                } else {
+                    Circle()
+                        .fill(Color.primary.opacity(isHovering ? 0.55 : 0.28))
+                        .frame(width: isHovering ? 6 : 5, height: isHovering ? 6 : 5)
+                }
+            }
+            .frame(width: 24, height: 18)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.snappy(duration: 0.16), value: isHovering)
+        .animation(.snappy(duration: 0.2), value: isSelected)
+        .help(alignment.title)
+        .accessibilityLabel(alignment.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}

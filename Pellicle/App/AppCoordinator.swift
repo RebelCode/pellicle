@@ -66,7 +66,7 @@ final class AppCoordinator {
     /// Returns the capture with fileURL set when the save setting wrote it.
     @discardableResult
     func didCapture(_ capture: Capture, showQuickAccess: Bool = true) -> Capture {
-        var capture = capture
+        var capture = fresh(capture)
         let output = OutputService.shared
         if settings.playSound {
             output.playShutter()
@@ -92,6 +92,16 @@ final class AppCoordinator {
         }
         if settings.afterCaptureAnnotate && !capture.isVideo {
             perform(.annotate(capture), userInitiated: lastActionUserInitiated)
+        }
+        return capture
+    }
+
+    /// Marks a capture as just taken and, when the setting asks for it, renders the default preset into it.
+    func fresh(_ capture: Capture) -> Capture {
+        var capture = capture
+        capture.isFresh = true
+        if settings.beautifyAutoApplyOutside, let style = settings.autoBeautifyStyle(for: capture) {
+            capture.applyStyle(style)
         }
         return capture
     }

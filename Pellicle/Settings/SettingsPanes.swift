@@ -1,3 +1,4 @@
+import Annotation
 import AppKit
 import Imaging
 import KeyboardShortcuts
@@ -122,6 +123,31 @@ struct CapturePane: View {
                 Toggle("Copy to clipboard", isOn: $settings.afterCaptureCopy)
                 Toggle("Save to folder", isOn: $settings.afterCaptureSave)
                 Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
+            }
+            Section {
+                Picker("Apply default preset", selection: $settings.beautifyAutoApply) {
+                    Text("Never").tag(BeautifyAutoApply.never)
+                    Text("To window captures").tag(BeautifyAutoApply.windows)
+                    Text("To every capture").tag(BeautifyAutoApply.all)
+                }
+                Picker("Default preset", selection: Binding(
+                    get: { settings.beautifyPresets.defaultID },
+                    set: { settings.beautifyPresets.setDefault($0) }
+                )) {
+                    Text("None").tag(UUID?.none)
+                    ForEach(settings.beautifyPresets.presets) { preset in
+                        Text(preset.name).tag(UUID?.some(preset.id))
+                    }
+                }
+                .disabled(settings.beautifyAutoApply == .never)
+                Toggle("Apply when copying and saving", isOn: $settings.beautifyAutoApplyOutside)
+                    .disabled(settings.beautifyAutoApply == .never)
+            } header: {
+                Text("Beautify")
+            } footer: {
+                Text(settings.beautifyAutoApplyOutside
+                    ? "Copies, saves and the thumbnail get the background straight away. The editor still opens with it as a style you can change or remove."
+                    : "The editor opens with the preset applied, ready to change or remove. Save presets in the editor's Beautify panel.")
             }
             Section {
                 LabeledContent("Save folder") {

@@ -60,7 +60,9 @@ final class CaptureService {
         configuration.width = Int((filter.contentRect.width * scale).rounded())
         configuration.height = Int((filter.contentRect.height * scale).rounded())
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        return Capture(kind: .image(image, scale: scale), sourceRect: window.frame)
+        var capture = Capture(kind: .image(image, scale: scale), sourceRect: window.frame)
+        capture.isWindow = true
+        return capture
     }
 
     /// Native-resolution images of each display, for the selection loupe and for freezing the screen.

@@ -732,7 +732,7 @@ final class DragSourceView: NSView, NSDraggingSource {
 
 // MARK: Sidebar
 
-private struct SidebarSection<Content: View>: View {
+struct SidebarSection<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
 
@@ -747,7 +747,7 @@ private struct SidebarSection<Content: View>: View {
     }
 }
 
-private struct SliderRow: View {
+struct SliderRow: View {
     let value: Double
     let range: ClosedRange<Double>
     var step: Double = 1
@@ -991,146 +991,6 @@ private struct ShortcutList: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-}
-
-// MARK: Beautify
-
-private struct BeautifyPanel: View {
-    @Bindable var model: EditorModel
-
-    private var style: BeautifyStyle { model.document.style }
-    private let backgrounds: [BeautifyStyle.Background] = [.none] + BeautifyStyle.gradients + BeautifyStyle.solids
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Toggle(isOn: Binding(
-                    get: { style.enabled },
-                    set: { value in
-                        model.checkpoint()
-                        model.document.style.enabled = value
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Beautify").font(.system(size: 13, weight: .semibold))
-                        Text("Frame the image for sharing").font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(EditorSwitchStyle())
-
-                Group {
-                    SidebarSection(title: "Background") {
-                        let columns = Array(repeating: GridItem(.fixed(30), spacing: 3), count: 7)
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
-                            ForEach(Array(backgrounds.enumerated()), id: \.offset) { _, background in
-                                BackgroundSwatch(background: background, isSelected: style.background == background) { setBackground(background) }
-                            }
-                            Button {
-                                var initial = RGBAColor.white
-                                if case .solid(let color) = style.background { initial = color }
-                                ColorPanelBridge.shared.open(initial: initial, target: .background, for: model)
-                            } label: {
-                                Circle()
-                                    .strokeBorder(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red], center: .center), lineWidth: 3)
-                                    .overlay(Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary))
-                                    .frame(width: 24, height: 24)
-                                    .padding(3)
-                                    .overlay(Circle().strokeBorder(!backgrounds.contains(style.background) ? Color.accentColor : .clear, lineWidth: 2))
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Custom colour")
-                            .accessibilityLabel("Custom colour")
-                        }
-                    }
-
-                    SidebarSection(title: "Padding") {
-                        slider(value: \.padding, range: 0...160)
-                    }
-                    SidebarSection(title: "Corner radius") {
-                        slider(value: \.cornerRadius, range: 0...40)
-                    }
-                    Toggle("Drop shadow", isOn: Binding(
-                        get: { style.shadow },
-                        set: { value in model.updateStyle { $0.shadow = value } }
-                    ))
-                    .toggleStyle(EditorSwitchStyle())
-
-                    SidebarSection(title: "Aspect ratio") {
-                        Picker("Aspect ratio", selection: Binding(
-                            get: { style.aspect },
-                            set: { value in model.updateStyle { $0.aspect = value } }
-                        )) {
-                            ForEach(BeautifyStyle.Aspect.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-                }
-                .opacity(style.enabled ? 1 : 0.55)
-            }
-            .padding(16)
-        }
-        .background(.background)
-    }
-
-    private func setBackground(_ background: BeautifyStyle.Background) {
-        model.updateStyle { $0.background = background }
-    }
-
-    private func slider(value keyPath: WritableKeyPath<BeautifyStyle, CGFloat>, range: ClosedRange<CGFloat>) -> some View {
-        SliderRow(
-            value: style[keyPath: keyPath], range: Double(range.lowerBound)...Double(range.upperBound), unit: " pt",
-            set: { value in model.updateStyle(checkpointFirst: false) { $0[keyPath: keyPath] = value } },
-            editingChanged: { editing in
-                if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
-            }
-        )
-    }
-}
-
-private struct BackgroundSwatch: View {
-    let background: BeautifyStyle.Background
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            fill
-                .frame(width: 26, height: 26)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5))
-                .padding(2)
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(helpText)
-        .accessibilityLabel(helpText)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    @ViewBuilder private var fill: some View {
-        switch background {
-        case .none:
-            ZStack {
-                Color.primary.opacity(0.05)
-                Image(systemName: "circle.slash").font(.system(size: 13)).foregroundStyle(.secondary)
-            }
-        case .solid(let color):
-            color.swiftUIColor
-        case .gradient(let from, let to):
-            LinearGradient(colors: [from.swiftUIColor, to.swiftUIColor], startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-    }
-
-    private var helpText: String {
-        switch background {
-        case .none: "No background"
-        case .solid: "Solid colour"
-        case .gradient: "Gradient"
         }
     }
 }
