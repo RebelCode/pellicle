@@ -104,7 +104,7 @@ struct AnnotationRendererTests {
     @Test func textWithBackgroundDrawsAPill() throws {
         let base = try Canvas.solid(width: 300, height: 100, gray: 255)
         var document = AnnotationDocument(image: base, scale: 1)
-        let item = AnnotationItem(kind: .text, start: CGPoint(x: 10, y: 10), color: blue, text: "Hello", fontSize: 30, textBackground: true)
+        let item = AnnotationItem(kind: .text, start: CGPoint(x: 10, y: 10), color: blue, text: "Hello", fontSize: 30, textStyle: .pill)
         document.items = [item]
         let box = AnnotationRenderer.textBounds(of: item)
         #expect(box.width > 60 && box.height > 30)

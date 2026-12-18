@@ -3,7 +3,7 @@ import AppKit
 import Observation
 
 enum EditorTool: String, CaseIterable, Identifiable {
-    case select, arrow, line, rectangle, ellipse, text, highlighter, pen, counter, pixelate, blur, spotlight, crop
+    case select, arrow, line, rectangle, ellipse, text, highlighter, pen, counter, pixelate, blur, spotlight, blackout, crop
 
     var id: String { rawValue }
 
@@ -21,6 +21,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .pixelate: .pixelate
         case .blur: .blur
         case .spotlight: .spotlight
+        case .blackout: .blackout
         }
     }
 
@@ -38,6 +39,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .pixelate: "x"
         case .blur: "b"
         case .spotlight: "s"
+        case .blackout: "k"
         case .crop: "c"
         }
     }
@@ -56,6 +58,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .pixelate: "checkerboard.rectangle"
         case .blur: "drop.halffull"
         case .spotlight: "camera.metering.spot"
+        case .blackout: "rectangle.inset.filled"
         case .crop: "crop"
         }
     }
@@ -74,6 +77,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .pixelate: "Pixelate"
         case .blur: "Blur"
         case .spotlight: "Spotlight"
+        case .blackout: "Redact"
         case .crop: "Crop"
         }
     }
@@ -137,11 +141,25 @@ final class EditorModel {
     }
 
     var color = PaletteColor.presets[0].color
+    /// Redaction boxes keep their own colour, so they stay ink when the pen colour changes.
+    var blackoutColor = PaletteColor.presets[8].color
     var strokeWidth: CGFloat = 4
     var fontSize: CGFloat = 24
     var filled = false
-    var roundedCorners = true
-    var textBackground = false
+    var cornerRadius: CGFloat = 8
+    var dash: AnnotationItem.LineDash = .solid
+    var arrowStyle: AnnotationItem.ArrowStyle = .standard
+    var curvedArrows = false
+    var textStyle: AnnotationItem.TextStyle = .shadowed
+    var fontWeight: AnnotationItem.TextWeight = .bold
+    var textAlignment: AnnotationItem.TextAlignment = .left
+    var counterStyle: AnnotationItem.CounterStyle = .filled
+    var counterFormat: AnnotationItem.CounterFormat = .numbers
+    var straightensHighlighter = true
+    /// Colours picked outside the palette, newest first, shared by every editor.
+    var recentColors: [RGBAColor] = SettingsStore.shared.recentAnnotationColors {
+        didSet { SettingsStore.shared.recentAnnotationColors = recentColors }
+    }
     var selectedIDs: Set<UUID> = [] {
         didSet {
             guard selectedIDs != oldValue else { return }
@@ -335,21 +353,49 @@ final class EditorModel {
     // MARK: Style
 
     private func adoptStyle(of item: AnnotationItem) {
-        guard item.kind != .pixelate && item.kind != .blur && item.kind != .spotlight else { return }
-        color = item.color
-        if item.kind == .text {
+        if item.kind.hasCorners { cornerRadius = item.cornerRadius }
+        if item.kind.hasDash { dash = item.dash }
+        switch item.kind {
+        case .pixelate, .blur:
+            strokeWidth = item.lineWidth
+            return
+        case .spotlight:
+            return
+        case .blackout:
+            blackoutColor = item.color
+            return
+        case .text:
             fontSize = item.fontSize
-        } else {
+            textStyle = item.textStyle
+            fontWeight = item.fontWeight
+            textAlignment = item.textAlignment
+        case .arrow:
+            strokeWidth = item.lineWidth
+            arrowStyle = item.arrowStyle
+            curvedArrows = item.control != nil
+        case .counter:
+            strokeWidth = item.lineWidth
+            counterStyle = item.counterStyle
+            counterFormat = item.counterFormat
+        case .rectangle, .ellipse:
+            strokeWidth = item.lineWidth
+            filled = item.filled
+        case .line, .highlighter, .pen:
             strokeWidth = item.lineWidth
         }
-        if item.kind == .rectangle || item.kind == .ellipse { filled = item.filled }
-        if item.kind == .rectangle { roundedCorners = item.cornerRadius > 0 }
-        if item.kind == .text { textBackground = item.textBackground }
+        color = item.color
     }
+
+    /// The colour the colour controls show and set: the redaction colour while redaction is in play.
+    var displayColor: RGBAColor { styleKind == .blackout ? blackoutColor : color }
 
     /// Coalescing keeps a run of live colour-panel changes to one undo step.
     func setColor(_ newColor: RGBAColor, coalescing: Bool = false) {
-        color = newColor
+        if styleKind == .blackout {
+            blackoutColor = newColor.withAlpha(1)
+        } else {
+            color = newColor
+        }
         let key = selectedIDs.isEmpty ? nil : "color-" + selectedIDs.map(\.uuidString).sorted().joined()
         if coalescing, let key, key == history.coalescingKey {
             applyToSelection(checkpointFirst: false) { $0.color = newColor }
@@ -363,6 +409,15 @@ final class EditorModel {
     /// A palette pick changes the hue and keeps the current opacity.
     func pickPreset(_ preset: RGBAColor) {
         setColor(preset.withAlpha(color.alpha))
+    }
+
+    /// Puts a colour from outside the palette at the front of the recent colours. A live colour panel passes the colour
+    /// it added last, so one session with the panel leaves one entry.
+    func noteRecentColor(_ custom: RGBAColor, replacing previous: RGBAColor? = nil) {
+        var list = recentColors
+        if let previous, list.first?.isClose(to: previous) == true { list.removeFirst() }
+        list = RecentColors.adding(custom, to: list, excluding: PaletteColor.presets.map(\.color))
+        if list != recentColors { recentColors = list }
     }
 
     func setOpacity(_ alpha: Double, live: Bool = false) {
@@ -393,14 +448,71 @@ final class EditorModel {
         applyToSelection { if $0.kind == .rectangle || $0.kind == .ellipse { $0.filled = value } }
     }
 
-    func setRoundedCorners(_ value: Bool) {
-        roundedCorners = value
-        applyToSelection { if $0.kind == .rectangle { $0.cornerRadius = value ? Self.cornerRadius : 0 } }
+    func setCornerRadius(_ radius: CGFloat, live: Bool = false) {
+        cornerRadius = radius
+        applyToSelection(checkpointFirst: !live) { if $0.kind.hasCorners { $0.cornerRadius = radius } }
     }
 
-    func setTextBackground(_ value: Bool) {
-        textBackground = value
-        applyToSelection { if $0.kind == .text { $0.textBackground = value } }
+    /// The tapered arrow has no even shaft to dash, so dashing one turns it into the filled style.
+    func setDash(_ value: AnnotationItem.LineDash) {
+        dash = value
+        if value != .solid, styleKind == .arrow, arrowStyle == .standard { arrowStyle = .filled }
+        applyToSelection { item in
+            guard item.kind.hasDash else { return }
+            item.dash = value
+            if item.kind == .arrow, value != .solid, item.arrowStyle == .standard { item.arrowStyle = .filled }
+        }
+    }
+
+    func setArrowStyle(_ value: AnnotationItem.ArrowStyle) {
+        arrowStyle = value
+        if value == .standard { dash = .solid }
+        applyToSelection { item in
+            guard item.kind == .arrow else { return }
+            item.arrowStyle = value
+            if value == .standard { item.dash = .solid }
+        }
+    }
+
+    /// Bends straight arrows by the default amount, or straightens curved ones.
+    func setCurvedArrows(_ value: Bool) {
+        curvedArrows = value
+        applyToSelection { item in
+            guard item.kind == .arrow, (item.control != nil) != value else { return }
+            item.control = value ? ArrowGeometry.defaultControl(start: item.start, end: item.end) : nil
+        }
+    }
+
+    func setTextStyle(_ value: AnnotationItem.TextStyle) {
+        textStyle = value
+        applyToSelection { if $0.kind == .text { $0.textStyle = value } }
+    }
+
+    func setFontWeight(_ value: AnnotationItem.TextWeight) {
+        fontWeight = value
+        applyToSelection { if $0.kind == .text { $0.fontWeight = value } }
+    }
+
+    func setTextAlignment(_ value: AnnotationItem.TextAlignment) {
+        textAlignment = value
+        applyToSelection { if $0.kind == .text { $0.textAlignment = value } }
+    }
+
+    func setCounterStyle(_ value: AnnotationItem.CounterStyle) {
+        counterStyle = value
+        applyToSelection { if $0.kind == .counter { $0.counterStyle = value } }
+    }
+
+    func setCounterFormat(_ value: AnnotationItem.CounterFormat) {
+        counterFormat = value
+        applyToSelection { if $0.kind == .counter { $0.counterFormat = value } }
+    }
+
+    func setCounterStart(_ value: Int) {
+        let start = min(max(value, 0), 999)
+        guard start != document.counterStart else { return }
+        checkpoint()
+        document.counterStart = start
     }
 
     /// Moves or resizes the single selected item so its bounds become rect, in points.
@@ -441,13 +553,16 @@ final class EditorModel {
     func makeItem(_ kind: AnnotationItem.Kind, at point: CGPoint) -> AnnotationItem {
         AnnotationItem(
             kind: kind, start: point, end: point, points: kind.isFreehand ? [point] : [],
-            color: color, lineWidth: strokeWidth, filled: filled && (kind == .rectangle || kind == .ellipse),
-            cornerRadius: kind == .rectangle && roundedCorners ? Self.cornerRadius : (kind.isBox && kind != .rectangle ? 6 : 0),
-            fontSize: fontSize, textBackground: textBackground
+            color: kind == .blackout ? blackoutColor : color, lineWidth: strokeWidth,
+            filled: filled && (kind == .rectangle || kind == .ellipse),
+            cornerRadius: kind.hasCorners ? cornerRadius : 0, fontSize: fontSize,
+            arrowStyle: arrowStyle, dash: kind.hasDash ? dash : .solid,
+            textStyle: textStyle, fontWeight: fontWeight, textAlignment: textAlignment,
+            counterStyle: counterStyle, counterFormat: counterFormat
         )
     }
 
-    static let cornerRadius: CGFloat = 8
+    static let cornerRadii: [CGFloat] = [0, 4, 8, 16]
 
     static func fontSize(forStrokeWidth width: CGFloat) -> CGFloat {
         switch width {
@@ -481,10 +596,13 @@ final class EditorModel {
 
     // MARK: Rendering
 
-    /// The document as the canvas shows it: without the item being edited, and uncropped while cropping.
+    /// The document as the canvas shows it: uncropped while cropping, and with text being typed drawn even while it's
+    /// empty, so a label shows its pill from the first keystroke.
     var displayDocument: AnnotationDocument {
         var display = document
-        if let editingID { display.items.removeAll { $0.id == editingID } }
+        if let editingID, let index = display.items.firstIndex(where: { $0.id == editingID }), display.items[index].text.isEmpty {
+            display.items[index].text = " "
+        }
         if tool == .crop {
             display.crop = nil
             display.style.enabled = false

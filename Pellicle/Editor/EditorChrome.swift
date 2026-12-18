@@ -30,19 +30,21 @@ extension EditorTool {
         [.select],
         [.arrow, .line, .rectangle, .ellipse],
         [.text, .counter, .pen, .highlighter],
-        [.pixelate, .blur, .spotlight],
+        [.pixelate, .blur, .spotlight, .blackout],
         [.crop],
     ]
 
     var hint: String? {
         switch self {
         case .select: "Shift-click to add to the selection, Option-drag to duplicate"
-        case .arrow, .line: "Hold Shift to snap to 45°"
+        case .arrow: "Hold Shift to snap to 45°, drag the middle handle to bend"
+        case .line: "Hold Shift to snap to 45°"
         case .rectangle: "Hold Shift for a square"
         case .ellipse: "Hold Shift for a circle"
-        case .highlighter: "Hold Shift for a straight stroke"
+        case .highlighter: "Level strokes snap straight, hold Shift for any angle"
         case .counter: "Each click places the next number"
         case .spotlight: "Dims everything outside the box"
+        case .blackout: "Covers the area with a solid box"
         case .crop: "Return applies, Esc cancels"
         case .text, .pen, .pixelate, .blur: nil
         }
@@ -68,6 +70,7 @@ extension AnnotationItem.Kind {
         case .pixelate: "Pixelate"
         case .blur: "Blur"
         case .spotlight: "Spotlight"
+        case .blackout: "Redact"
         }
     }
 
@@ -76,7 +79,8 @@ extension AnnotationItem.Kind {
     }
 
     var usesColor: Bool { self != .pixelate && self != .blur && self != .spotlight }
-    var usesSize: Bool { self != .spotlight }
+    var usesOpacity: Bool { usesColor && self != .blackout }
+    var usesSize: Bool { self != .spotlight && self != .blackout }
 }
 
 // MARK: Shared controls
@@ -258,7 +262,7 @@ private struct OptionsBar: View {
     private var kind: AnnotationItem.Kind? { model.styleKind }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if model.tool == .crop {
                 hint("Drag the handles to crop. Return applies, Esc cancels.")
             } else if let kind {
@@ -269,7 +273,7 @@ private struct OptionsBar: View {
                     if kind.usesColor { divider }
                     SizePicker(model: model, kind: kind)
                 }
-                toggles(for: kind)
+                options(for: kind)
                 if kind == .spotlight {
                     hint("Drag over the part to keep bright.")
                 }
@@ -297,26 +301,56 @@ private struct OptionsBar: View {
         Text(text)
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
+            .lineLimit(1)
             .padding(.leading, 4)
     }
 
-    @ViewBuilder private func toggles(for kind: AnnotationItem.Kind) -> some View {
-        if kind == .rectangle || kind == .ellipse {
+    @ViewBuilder private func options(for kind: AnnotationItem.Kind) -> some View {
+        switch kind {
+        case .arrow:
+            divider
+            ArrowStylePicker(model: model)
+            Button { model.setCurvedArrows(!model.curvedArrows) } label: { CurveGlyph() }
+                .buttonStyle(BarButtonStyle(isOn: model.curvedArrows))
+                .help(model.curvedArrows ? "Curved (drag the middle handle to change the bend)" : "Curved")
+                .accessibilityLabel("Curved")
+                .accessibilityAddTraits(model.curvedArrows ? .isSelected : [])
+            divider
+            DashPicker(model: model)
+        case .line:
+            divider
+            DashPicker(model: model)
+        case .rectangle, .ellipse:
             divider
             OptionChip(title: "Fill", symbol: model.filled ? "square.fill" : "square", isOn: model.filled) {
                 model.setFilled(!model.filled)
             }
-        }
-        if kind == .rectangle {
-            OptionChip(title: "Rounded", symbol: "square.dashed", isOn: model.roundedCorners) {
-                model.setRoundedCorners(!model.roundedCorners)
-            }
-        }
-        if kind == .text {
+            if kind == .rectangle { CornerPicker(model: model) }
+            DashPicker(model: model)
+                .disabled(model.filled)
+        case .text:
             divider
-            OptionChip(title: "Background", symbol: "character.textbox", isOn: model.textBackground) {
-                model.setTextBackground(!model.textBackground)
+            TextStylePicker(model: model)
+            WeightPicker(model: model)
+            AlignmentPicker(model: model)
+        case .counter:
+            divider
+            CounterStylePicker(model: model)
+            CounterFormatPicker(model: model)
+            divider
+            CounterStartStepper(model: model)
+        case .highlighter:
+            divider
+            OptionChip(title: "Straighten", symbol: "wand.and.stars", isOn: model.straightensHighlighter) {
+                model.straightensHighlighter.toggle()
             }
+            .help("Level strokes snap to a straight line")
+        case .blackout:
+            divider
+            CornerPicker(model: model)
+            hint("Covers what's underneath with solid colour.")
+        case .pen, .pixelate, .blur, .spotlight:
+            EmptyView()
         }
     }
 }
@@ -325,9 +359,9 @@ private struct ColorRow: View {
     @Bindable var model: EditorModel
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(PaletteColor.presets) { preset in
-                Swatch(color: preset.color, isSelected: model.color.sameHue(as: preset.color), size: 18, help: preset.name) {
+                Swatch(color: preset.color, isSelected: model.displayColor.sameHue(as: preset.color), size: 18, help: preset.name) {
                     model.pickPreset(preset.color)
                 }
             }
@@ -348,13 +382,14 @@ private struct Swatch: View {
         Button(action: action) {
             Circle()
                 .fill(color.withAlpha(1).swiftUIColor)
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5))
                 .frame(width: size, height: size)
-                .scaleEffect(isHovering && !isSelected ? 1.08 : 1)
+                .scaleEffect(isHovering && !isSelected ? 1.1 : 1)
                 .padding(3)
                 .overlay(Circle().strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
                 .contentShape(Circle())
                 .animation(.easeOut(duration: 0.12), value: isHovering)
+                .animation(.easeOut(duration: 0.12), value: isSelected)
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
@@ -370,7 +405,7 @@ private struct CustomColorWell: View {
     let size: CGFloat
     @State private var showsPopover = false
 
-    private var isCustom: Bool { !PaletteColor.presets.contains { $0.color.sameHue(as: model.color) } }
+    private var isCustom: Bool { !PaletteColor.presets.contains { $0.color.sameHue(as: model.displayColor) } }
 
     var body: some View {
         Button { showsPopover.toggle() } label: {
@@ -378,7 +413,7 @@ private struct CustomColorWell: View {
                 Circle()
                     .strokeBorder(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red], center: .center), lineWidth: 2.5)
                 if isCustom {
-                    Circle().fill(model.color.withAlpha(1).swiftUIColor).padding(4)
+                    Circle().fill(model.displayColor.withAlpha(1).swiftUIColor).padding(4)
                 } else {
                     Image(systemName: "plus").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
                 }
@@ -393,7 +428,28 @@ private struct CustomColorWell: View {
         .accessibilityLabel("More colours and opacity")
         .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
             ColorPopover(model: model)
-        }    }
+        }
+    }
+}
+
+/// Colours picked outside the palette, newest first; hidden until there is one.
+private struct RecentColorsRow: View {
+    @Bindable var model: EditorModel
+    let size: CGFloat
+
+    var body: some View {
+        if !model.recentColors.isEmpty {
+            HStack(spacing: 2) {
+                ForEach(model.recentColors, id: \.self) { color in
+                    Swatch(color: color, isSelected: model.displayColor.sameHue(as: color), size: size, help: color.hexString) {
+                        model.pickPreset(color)
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Recent colours")
+        }
+    }
 }
 
 private struct ColorPopover: View {
@@ -403,25 +459,34 @@ private struct ColorPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 4), count: 9), spacing: 4) {
                 ForEach(PaletteColor.presets) { preset in
-                    Swatch(color: preset.color, isSelected: model.color.sameHue(as: preset.color), size: 20, help: preset.name) {
+                    Swatch(color: preset.color, isSelected: model.displayColor.sameHue(as: preset.color), size: 20, help: preset.name) {
                         model.pickPreset(preset.color)
                     }
                 }
             }
-            OpacitySlider(model: model)
+            if !model.recentColors.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recent").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    RecentColorsRow(model: model, size: 20)
+                }
+            }
+            if model.styleKind?.usesOpacity ?? true { OpacitySlider(model: model) }
             HStack(spacing: 8) {
                 Button {
                     let model = model
                     NSColorSampler().show { picked in
                         guard let picked, let color = RGBAColor(picked) else { return }
-                        Task { @MainActor in model.pickPreset(color.withAlpha(1)) }
+                        Task { @MainActor in
+                            model.noteRecentColor(color)
+                            model.pickPreset(color.withAlpha(1))
+                        }
                     }
                 } label: {
                     Label("Pick from Screen", systemImage: "eyedropper")
                 }
                 Spacer()
                 Button("More Colours…") {
-                    ColorPanelBridge.shared.open(initial: model.color, target: .annotation, for: model)
+                    ColorPanelBridge.shared.open(initial: model.displayColor, target: .annotation, for: model)
                 }
             }
             .controlSize(.small)
@@ -451,63 +516,116 @@ private struct OpacitySlider: View {
     }
 }
 
-/// Four preset weights, drawn as what they produce: line weights, text sizes or strengths.
-private struct SizePicker: View {
-    @Bindable var model: EditorModel
-    let kind: AnnotationItem.Kind
+// MARK: Glyph pickers
+
+/// A row of choices drawn as what each produces, with a knob that slides to the chosen one.
+private struct GlyphPicker<Value: Hashable, Glyph: View>: View {
+    let values: [Value]
+    let selection: Value?
+    /// Fixed segment width; nil shares the available width.
+    var segmentWidth: CGFloat? = 30
+    let title: (Value) -> String
+    let select: (Value) -> Void
+    @ViewBuilder let glyph: (Value) -> Glyph
     @Namespace private var namespace
-
-    private var isText: Bool { kind == .text }
-
-    private func isSelected(_ width: CGFloat) -> Bool {
-        isText ? model.fontSize == EditorModel.fontSize(forStrokeWidth: width) : model.strokeWidth == width
-    }
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(Array(EditorModel.strokeWidths.enumerated()), id: \.offset) { index, width in
-                Button {
-                    if isText {
-                        model.setFontSize(EditorModel.fontSize(forStrokeWidth: width))
-                    } else {
-                        model.setStrokeWidth(width)
-                    }
-                } label: {
-                    glyph(index: index, width: width)
-                        .frame(width: 30, height: 24)
-                        .background {
-                            if isSelected(width) {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color(nsColor: .controlColor))
-                                    .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
-                                    .matchedGeometryEffect(id: "knob", in: namespace)
-                            }
-                        }
-                        .contentShape(Rectangle())
+            ForEach(values, id: \.self) { value in
+                GlyphSegment(isSelected: value == selection, width: segmentWidth, namespace: namespace, action: { select(value) }) {
+                    glyph(value)
                 }
-                .buttonStyle(.plain)
-                .help(label(index: index, width: width))
-                .accessibilityLabel(label(index: index, width: width))
-                .accessibilityAddTraits(isSelected(width) ? .isSelected : [])
+                .help(title(value))
+                .accessibilityLabel(title(value))
+                .accessibilityAddTraits(value == selection ? .isSelected : [])
             }
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
-        .animation(.snappy(duration: 0.2), value: isText ? model.fontSize : model.strokeWidth)
+        .opacity(isEnabled ? 1 : 0.4)
+        .animation(.snappy(duration: 0.2), value: selection)
+        .fixedSize(horizontal: segmentWidth != nil, vertical: false)
+    }
+}
+
+private struct GlyphSegment<Glyph: View>: View {
+    let isSelected: Bool
+    let width: CGFloat?
+    let namespace: Namespace.ID
+    let action: () -> Void
+    @ViewBuilder let glyph: Glyph
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            glyph
+                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: width, height: 24)
+                .frame(maxWidth: width == nil ? .infinity : nil)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color(nsColor: .controlColor))
+                            .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
+                            .matchedGeometryEffect(id: "knob", in: namespace)
+                    } else if isHovering {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+    }
+}
+
+/// Four preset weights, drawn as what they produce: line weights, text sizes or strengths.
+private struct SizePicker: View {
+    @Bindable var model: EditorModel
+    let kind: AnnotationItem.Kind
+
+    private var isText: Bool { kind == .text }
+
+    private var selection: CGFloat? {
+        if isText { return EditorModel.strokeWidths.first { EditorModel.fontSize(forStrokeWidth: $0) == model.fontSize } }
+        return EditorModel.strokeWidths.first { $0 == model.strokeWidth }
     }
 
-    @ViewBuilder private func glyph(index: Int, width: CGFloat) -> some View {
+    var body: some View {
+        GlyphPicker(
+            values: EditorModel.strokeWidths, selection: selection,
+            title: { label(index: index(of: $0), width: $0) },
+            select: { width in
+                if isText {
+                    model.setFontSize(EditorModel.fontSize(forStrokeWidth: width))
+                } else {
+                    model.setStrokeWidth(width)
+                }
+            }
+        ) { width in
+            glyph(index: index(of: width))
+        }
+    }
+
+    private func index(of width: CGFloat) -> Int {
+        EditorModel.strokeWidths.firstIndex(of: width) ?? 0
+    }
+
+    @ViewBuilder private func glyph(index: Int) -> some View {
         switch kind {
         case .text:
             Text("A").font(.system(size: [9, 11.5, 14, 16.5][index], weight: .semibold))
         case .counter:
-            Circle().fill(Color.primary).frame(width: 5 + CGFloat(index) * 3, height: 5 + CGFloat(index) * 3)
+            Circle().frame(width: 5 + CGFloat(index) * 3, height: 5 + CGFloat(index) * 3)
         case .pixelate:
             Image(systemName: "checkerboard.rectangle").font(.system(size: [9, 11, 13, 15][index]))
         case .blur:
             Image(systemName: "drop.halffull").font(.system(size: [9, 11, 13, 15][index]))
         default:
-            Capsule().fill(Color.primary).frame(width: 16, height: [1.5, 2.5, 4, 6][index])
+            Capsule().frame(width: 16, height: [1.5, 2.5, 4, 6][index])
         }
     }
 
@@ -516,6 +634,360 @@ private struct SizePicker: View {
         if isText { return "\(names[index]) text, \(Int(EditorModel.fontSize(forStrokeWidth: width))) pt" }
         if kind == .pixelate || kind == .blur { return ["Light", "Medium", "Strong", "Strongest"][index] }
         return "\(names[index]), \(Int(width)) pt"
+    }
+}
+
+private struct ArrowStylePicker: View {
+    @Bindable var model: EditorModel
+    var segmentWidth: CGFloat? = 30
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.ArrowStyle.allCases, selection: model.arrowStyle, segmentWidth: segmentWidth,
+            title: \.title, select: model.setArrowStyle
+        ) { style in
+            ArrowStyleGlyph(style: style).frame(width: 20, height: 12)
+        }
+    }
+}
+
+private struct DashPicker: View {
+    @Bindable var model: EditorModel
+    var segmentWidth: CGFloat? = 30
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.LineDash.allCases, selection: model.dash, segmentWidth: segmentWidth,
+            title: \.title, select: model.setDash
+        ) { dash in
+            DashGlyph(dash: dash).frame(width: 18, height: 4)
+        }
+    }
+}
+
+private struct CornerPicker: View {
+    @Bindable var model: EditorModel
+
+    var body: some View {
+        GlyphPicker(
+            values: EditorModel.cornerRadii, selection: EditorModel.cornerRadii.first { $0 == model.cornerRadius },
+            title: { $0 == 0 ? "Square corners" : "Corner radius \(Int($0)) pt" },
+            select: { model.setCornerRadius($0) }
+        ) { radius in
+            RoundedRectangle(cornerRadius: [0, 2, 3.5, 5.5][EditorModel.cornerRadii.firstIndex(of: radius) ?? 0], style: .continuous)
+                .strokeBorder(lineWidth: 1.5)
+                .frame(width: 14, height: 14)
+        }
+    }
+}
+
+private struct TextStylePicker: View {
+    @Bindable var model: EditorModel
+    var segmentWidth: CGFloat? = 30
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.TextStyle.allCases, selection: model.textStyle, segmentWidth: segmentWidth,
+            title: \.title, select: model.setTextStyle
+        ) { style in
+            TextStyleGlyph(style: style)
+        }
+    }
+}
+
+private struct WeightPicker: View {
+    @Bindable var model: EditorModel
+
+    var body: some View {
+        Picker("Weight", selection: Binding(get: { model.fontWeight }, set: { model.setFontWeight($0) })) {
+            ForEach(AnnotationItem.TextWeight.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("Weight")
+    }
+}
+
+private struct AlignmentPicker: View {
+    @Bindable var model: EditorModel
+    var segmentWidth: CGFloat? = 30
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.TextAlignment.allCases, selection: model.textAlignment, segmentWidth: segmentWidth,
+            title: \.title, select: model.setTextAlignment
+        ) { alignment in
+            Image(systemName: alignment.symbol).font(.system(size: 12, weight: .medium))
+        }
+    }
+}
+
+private struct CounterStylePicker: View {
+    @Bindable var model: EditorModel
+    var segmentWidth: CGFloat? = 30
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.CounterStyle.allCases, selection: model.counterStyle, segmentWidth: segmentWidth,
+            title: \.title, select: model.setCounterStyle
+        ) { style in
+            CounterStyleGlyph(style: style)
+        }
+    }
+}
+
+private struct CounterFormatPicker: View {
+    @Bindable var model: EditorModel
+    var segmentWidth: CGFloat? = 30
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.CounterFormat.allCases, selection: model.counterFormat, segmentWidth: segmentWidth,
+            title: \.title, select: model.setCounterFormat
+        ) { format in
+            Text(format == .numbers ? "12" : "AB")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+        }
+    }
+}
+
+/// The value the first counter shows, in the format new counters use.
+private struct CounterStartStepper: View {
+    @Bindable var model: EditorModel
+    var showsLabel = true
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if showsLabel {
+                Text("Start")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Text(model.counterFormat.label(for: max(model.document.counterStart, 1)))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .frame(minWidth: 18)
+            Stepper("Start", value: Binding(get: { model.document.counterStart }, set: { model.setCounterStart($0) }), in: 1...999)
+                .labelsHidden()
+                .controlSize(.small)
+        }
+        .fixedSize()
+        .help("Number the first counter starts from")
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: Glyphs
+
+/// The arrow styles drawn left to right in a 20 × 12 box.
+private struct ArrowStyleGlyph: View {
+    let style: AnnotationItem.ArrowStyle
+
+    var body: some View {
+        Canvas { context, size in
+            let mid = size.height / 2
+            var path = Path()
+            switch style {
+            case .standard:
+                path.addLines([
+                    CGPoint(x: 0, y: mid - 0.2), CGPoint(x: 12.5, y: mid - 1.4), CGPoint(x: 9.5, y: mid - 5.5),
+                    CGPoint(x: size.width, y: mid), CGPoint(x: 9.5, y: mid + 5.5), CGPoint(x: 12.5, y: mid + 1.4), CGPoint(x: 0, y: mid + 0.2),
+                ])
+                path.closeSubpath()
+            case .filled, .double:
+                let from: CGFloat = style == .double ? 6 : 1
+                path.addRoundedRect(in: CGRect(x: from, y: mid - 0.8, width: 14 - from, height: 1.6), cornerSize: CGSize(width: 0.8, height: 0.8))
+                path.addLines([CGPoint(x: size.width, y: mid), CGPoint(x: 12.5, y: mid - 4.5), CGPoint(x: 12.5, y: mid + 4.5)])
+                path.closeSubpath()
+                if style == .double {
+                    path.addLines([CGPoint(x: 0, y: mid), CGPoint(x: 7.5, y: mid - 4.5), CGPoint(x: 7.5, y: mid + 4.5)])
+                    path.closeSubpath()
+                }
+            case .dot:
+                path.addRoundedRect(in: CGRect(x: 1, y: mid - 0.8, width: 15, height: 1.6), cornerSize: CGSize(width: 0.8, height: 0.8))
+                path.addEllipse(in: CGRect(x: size.width - 6, y: mid - 3, width: 6, height: 6))
+            }
+            context.fill(path, with: .foreground)
+        }
+    }
+}
+
+private struct CurveGlyph: View {
+    var body: some View {
+        Canvas { context, size in
+            var curve = Path()
+            curve.move(to: CGPoint(x: 1.5, y: size.height - 2))
+            curve.addQuadCurve(to: CGPoint(x: size.width - 4, y: 4.5), control: CGPoint(x: 3, y: 2))
+            context.stroke(curve, with: .foreground, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            var head = Path()
+            head.addLines([CGPoint(x: size.width, y: 6.5), CGPoint(x: size.width - 7.5, y: 1), CGPoint(x: size.width - 6, y: 10)])
+            head.closeSubpath()
+            context.fill(head, with: .foreground)
+        }
+        .frame(width: 18, height: 14)
+    }
+}
+
+private struct DashGlyph: View {
+    let dash: AnnotationItem.LineDash
+
+    var body: some View {
+        Canvas { context, size in
+            var line = Path()
+            line.move(to: CGPoint(x: 1, y: size.height / 2))
+            line.addLine(to: CGPoint(x: size.width - 1, y: size.height / 2))
+            let pattern: [CGFloat] = switch dash {
+            case .solid: []
+            case .dashed: [3.5, 3.5]
+            case .dotted: [0, 3.5]
+            }
+            context.stroke(line, with: .foreground, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: pattern))
+        }
+    }
+}
+
+/// A capital A in each text style, built from the font's own outline so the outline style can be shown hollow.
+private struct TextStyleGlyph: View {
+    let style: AnnotationItem.TextStyle
+
+    var body: some View {
+        switch style {
+        case .plain:
+            LetterShape().fill()
+                .frame(width: 14, height: 14)
+        case .outlined:
+            LetterShape().stroke(style: StrokeStyle(lineWidth: 1.1, lineJoin: .round))
+                .frame(width: 14, height: 14)
+        case .pill:
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .frame(width: 20, height: 15)
+                .overlay(LetterShape(size: 10).fill().blendMode(.destinationOut).frame(width: 12, height: 12))
+                .compositingGroup()
+        case .shadowed:
+            LetterShape().fill()
+                .shadow(color: .black.opacity(0.55), radius: 0.8, y: 1)
+                .frame(width: 14, height: 14)
+        }
+    }
+}
+
+nonisolated private struct LetterShape: Shape {
+    var size: CGFloat = 14
+
+    func path(in rect: CGRect) -> Path {
+        let font = AnnotationRenderer.textFont(size: size, weight: .heavy)
+        var characters: [UniChar] = Array("A".utf16)
+        var glyph = CGGlyph()
+        guard CTFontGetGlyphsForCharacters(font, &characters, &glyph, 1), let outline = CTFontCreatePathForGlyph(font, glyph, nil) else { return Path() }
+        let box = outline.boundingBoxOfPath
+        var transform = CGAffineTransform(translationX: rect.midX - box.midX, y: rect.midY + box.midY).scaledBy(x: 1, y: -1)
+        return Path(outline.copy(using: &transform) ?? outline)
+    }
+}
+
+private struct CounterStyleGlyph: View {
+    let style: AnnotationItem.CounterStyle
+
+    var body: some View {
+        switch style {
+        case .filled:
+            Circle()
+                .frame(width: 15, height: 15)
+                .overlay(Text("1").font(.system(size: 9, weight: .bold, design: .rounded)).blendMode(.destinationOut))
+                .compositingGroup()
+        case .outlined:
+            Circle()
+                .strokeBorder(lineWidth: 1.5)
+                .frame(width: 15, height: 15)
+                .overlay(Text("1").font(.system(size: 9, weight: .bold, design: .rounded)))
+        }
+    }
+}
+
+extension AnnotationItem.ArrowStyle {
+    var title: String {
+        switch self {
+        case .standard: "Tapered"
+        case .filled: "Solid head"
+        case .double: "Double-headed"
+        case .dot: "Line to a dot"
+        }
+    }
+}
+
+extension AnnotationItem.LineDash {
+    var title: String {
+        switch self {
+        case .solid: "Solid line"
+        case .dashed: "Dashed line"
+        case .dotted: "Dotted line"
+        }
+    }
+}
+
+extension AnnotationItem.TextStyle {
+    var title: String {
+        switch self {
+        case .plain: "Plain"
+        case .outlined: "Outlined"
+        case .pill: "Label"
+        case .shadowed: "Shadow"
+        }
+    }
+}
+
+extension AnnotationItem.TextWeight {
+    var title: String {
+        switch self {
+        case .regular: "Regular"
+        case .medium: "Medium"
+        case .bold: "Bold"
+        case .heavy: "Heavy"
+        }
+    }
+}
+
+extension AnnotationItem.TextAlignment {
+    var title: String {
+        switch self {
+        case .left: "Align left"
+        case .center: "Align centre"
+        case .right: "Align right"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .left: "text.alignleft"
+        case .center: "text.aligncenter"
+        case .right: "text.alignright"
+        }
+    }
+}
+
+extension AnnotationItem.CounterStyle {
+    var title: String {
+        switch self {
+        case .filled: "Filled"
+        case .outlined: "Outlined"
+        }
+    }
+}
+
+extension AnnotationItem.CounterFormat {
+    var title: String {
+        switch self {
+        case .numbers: "Numbers"
+        case .letters: "Letters"
+        }
+    }
+}
+
+extension RGBAColor {
+    var hexString: String {
+        func byte(_ value: Double) -> String { String(format: "%02X", Int((value * 255).rounded())) }
+        return "#" + byte(red) + byte(green) + byte(blue)
     }
 }
 
@@ -798,16 +1270,23 @@ private struct InspectorPanel: View {
         SidebarSection(title: "Colour") {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 1), count: 9), alignment: .leading, spacing: 4) {
                 ForEach(PaletteColor.presets) { preset in
-                    Swatch(color: preset.color, isSelected: model.color.sameHue(as: preset.color), size: 16, help: preset.name) {
+                    Swatch(color: preset.color, isSelected: model.displayColor.sameHue(as: preset.color), size: 16, help: preset.name) {
                         model.pickPreset(preset.color)
                     }
                 }
             }
-            HStack {
+            HStack(spacing: 6) {
                 CustomColorWell(model: model, size: 16)
-                Text("Custom").font(.system(size: 12)).foregroundStyle(.secondary)
+                if model.recentColors.isEmpty {
+                    Text("Custom").font(.system(size: 12)).foregroundStyle(.secondary)
+                } else {
+                    Divider().frame(height: 16).padding(.horizontal, 2)
+                    RecentColorsRow(model: model, size: 16)
+                }
             }
-            OpacitySlider(model: model)
+            if kind?.usesOpacity ?? items.contains(where: { $0.kind.usesOpacity }) {
+                OpacitySlider(model: model)
+            }
         }
     }
 
@@ -842,10 +1321,13 @@ private struct InspectorPanel: View {
         return model.tool.kind == nil ? "Select an item to edit it" : "Style for new items"
     }
 
-    @ViewBuilder private func sizeSection(_ kind: AnnotationItem.Kind) -> some View {
-        let liveEditing: (Bool) -> Void = { editing in
+    private var liveEditing: (Bool) -> Void {
+        { editing in
             if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
         }
+    }
+
+    @ViewBuilder private func sizeSection(_ kind: AnnotationItem.Kind) -> some View {
         switch kind {
         case .text:
             SidebarSection(title: "Text size") {
@@ -863,21 +1345,74 @@ private struct InspectorPanel: View {
     }
 
     @ViewBuilder private func optionsSection(_ kind: AnnotationItem.Kind) -> some View {
-        if kind == .rectangle || kind == .ellipse || kind == .text {
-            SidebarSection(title: "Options") {
-                VStack(spacing: 10) {
-                    if kind == .rectangle || kind == .ellipse {
-                        Toggle("Fill", isOn: Binding(get: { model.filled }, set: { model.setFilled($0) }))
-                    }
-                    if kind == .rectangle {
-                        Toggle("Rounded corners", isOn: Binding(get: { model.roundedCorners }, set: { model.setRoundedCorners($0) }))
-                    }
-                    if kind == .text {
-                        Toggle("Background", isOn: Binding(get: { model.textBackground }, set: { model.setTextBackground($0) }))
-                    }
-                }
-                .toggleStyle(EditorSwitchStyle())
+        switch kind {
+        case .arrow:
+            SidebarSection(title: "Style") {
+                ArrowStylePicker(model: model, segmentWidth: nil)
+                Toggle("Curved", isOn: Binding(get: { model.curvedArrows }, set: { model.setCurvedArrows($0) }))
+                    .toggleStyle(EditorSwitchStyle())
             }
+            SidebarSection(title: "Line") {
+                DashPicker(model: model, segmentWidth: nil)
+            }
+        case .line:
+            SidebarSection(title: "Line") {
+                DashPicker(model: model, segmentWidth: nil)
+            }
+        case .rectangle, .ellipse:
+            SidebarSection(title: "Shape") {
+                Toggle("Fill", isOn: Binding(get: { model.filled }, set: { model.setFilled($0) }))
+                    .toggleStyle(EditorSwitchStyle())
+                DashPicker(model: model, segmentWidth: nil)
+                    .disabled(model.filled)
+            }
+            if kind == .rectangle { cornerSection }
+        case .text:
+            SidebarSection(title: "Style") {
+                TextStylePicker(model: model, segmentWidth: nil)
+            }
+            SidebarSection(title: "Weight") {
+                Picker("Weight", selection: Binding(get: { model.fontWeight }, set: { model.setFontWeight($0) })) {
+                    ForEach(AnnotationItem.TextWeight.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+            }
+            SidebarSection(title: "Alignment") {
+                AlignmentPicker(model: model, segmentWidth: nil)
+            }
+        case .counter:
+            SidebarSection(title: "Style") {
+                CounterStylePicker(model: model, segmentWidth: nil)
+            }
+            SidebarSection(title: "Sequence") {
+                CounterFormatPicker(model: model, segmentWidth: nil)
+                HStack {
+                    Text("Starts at").font(.system(size: 12))
+                    Spacer(minLength: 8)
+                    CounterStartStepper(model: model, showsLabel: false)
+                }
+                Text("Counters number themselves in the order you place them.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .highlighter:
+            SidebarSection(title: "Options") {
+                Toggle("Straighten level strokes", isOn: $model.straightensHighlighter)
+                    .toggleStyle(EditorSwitchStyle())
+            }
+        case .pixelate, .blur, .spotlight, .blackout:
+            cornerSection
+        case .pen:
+            EmptyView()
+        }
+    }
+
+    private var cornerSection: some View {
+        SidebarSection(title: "Corner radius") {
+            SliderRow(value: model.cornerRadius, range: 0...40, unit: " pt", set: { model.setCornerRadius($0, live: true) }, editingChanged: liveEditing)
         }
     }
 
@@ -1142,9 +1677,12 @@ enum ColorPanelTarget {
 /// The shared NSColorPanel edits whichever editor is in front, and only the target that editor last opened it for.
 final class ColorPanelBridge: NSObject {
     static let shared = ColorPanelBridge()
+    /// The recent colour this panel session added, replaced as the colour keeps changing.
+    private var sessionColor: RGBAColor?
 
     func open(initial: RGBAColor, target: ColorPanelTarget, for model: EditorModel) {
         model.colorPanelTarget = target
+        sessionColor = nil
         let panel = NSColorPanel.shared
         panel.setTarget(nil)
         panel.setAction(nil)
@@ -1165,7 +1703,10 @@ final class ColorPanelBridge: NSObject {
         guard let model = EditorWindowController.frontmostModel, let target = model.colorPanelTarget,
               let picked = RGBAColor(sender.color) else { return }
         switch target {
-        case .annotation: model.setColor(picked, coalescing: true)
+        case .annotation:
+            model.setColor(picked, coalescing: true)
+            model.noteRecentColor(picked, replacing: sessionColor)
+            sessionColor = picked.withAlpha(1)
         case .background: model.setBackgroundColor(picked.withAlpha(1))
         }
     }

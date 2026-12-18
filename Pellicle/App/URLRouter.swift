@@ -325,6 +325,10 @@ enum URLRouter {
     private static func configureEditor(_ editor: EditorWindowController, value: (String) -> String?) {
         let model = editor.model
         if value("demo") == "1" { model.document = EditorDemo.document(from: model.document) }
+        if value("demo") == "styles" { model.document = EditorDemo.styles(from: model.document) }
+        if let recent = value("recent") {
+            model.recentColors = recent.split(separator: ",").compactMap { UInt32($0, radix: 16).map { RGBAColor(hex: $0) } }
+        }
         if let appearance = value("appearance") {
             editor.window?.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         }
@@ -339,6 +343,9 @@ enum URLRouter {
         }
         if value("edit") == "1", let text = model.document.items.last(where: { $0.kind == .text }) {
             editor.canvas.beginTextEditing(text.id, isNew: false)
+            if value("caret") == "end", let textView = editor.canvas.debugTextView {
+                textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+            }
         }
         if let size = value("size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2, let window = editor.window {
             window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: size[0], height: size[1])), display: true)

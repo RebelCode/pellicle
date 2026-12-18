@@ -1,3 +1,4 @@
+import Annotation
 import Foundation
 import Imaging
 import Naming
@@ -78,6 +79,11 @@ final class SettingsStore {
     var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
     var gifMaxWidth: Int { didSet { defaults.set(gifMaxWidth, forKey: "gifMaxWidth") } }
 
+    /// Annotation colours picked outside the palette, newest first.
+    var recentAnnotationColors: [RGBAColor] {
+        didSet { defaults.set(try? JSONEncoder().encode(recentAnnotationColors), forKey: "recentAnnotationColors") }
+    }
+
     // Video editor export
     var videoExportFormat: String { didSet { defaults.set(videoExportFormat, forKey: "videoExportFormat") } }
     var videoExportCodec: RecordingCodec { didSet { defaults.set(videoExportCodec.rawValue, forKey: "videoExportCodec") } }
@@ -128,6 +134,7 @@ final class SettingsStore {
         videoExportQuality = defaults.string(forKey: "videoExportQuality") ?? "high"
         videoExportShortSide = defaults.object(forKey: "videoExportShortSide") as? Int ?? 0
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
+        recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
         if let values = defaults.array(forKey: "lastArea") as? [Double], values.count == 4 {
             lastArea = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         } else {

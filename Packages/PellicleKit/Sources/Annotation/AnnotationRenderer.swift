@@ -52,8 +52,9 @@ public enum AnnotationRenderer {
             case .text: drawText(item, in: context, scale: scale)
             case .highlighter: drawHighlighter(item, in: context)
             case .pen: drawPen(item, in: context)
-            case .counter: drawCounter(item, number: document.counterNumber(of: item), in: context, scale: scale)
+            case .counter: drawCounter(item, label: document.counterLabel(of: item), in: context, scale: scale)
             case .pixelate, .blur: drawFilter(item, in: context, scale: scale, imageHeight: height)
+            case .blackout: drawBlackout(item, in: context)
             case .spotlight:
                 guard !spotlightDrawn else { continue }
                 spotlightDrawn = true
@@ -93,11 +94,19 @@ public enum AnnotationRenderer {
     public static func bounds(of item: AnnotationItem) -> CGRect {
         switch item.kind {
         case .arrow:
-            let head = arrowHead(for: item)
-            return item.rect.insetBy(dx: -head.halfWidth - item.lineWidth, dy: -head.halfWidth - item.lineWidth)
+            if item.control == nil && item.arrowStyle == .standard {
+                let head = arrowHead(for: item)
+                return item.rect.insetBy(dx: -head.halfWidth - item.lineWidth, dy: -head.halfWidth - item.lineWidth)
+            }
+            let shape = arrowShape(item)
+            var box = shape.heads?.boundingBoxOfPath ?? .null
+            if let shaft = shape.shaft {
+                box = box.union(shaft.boundingBoxOfPath.insetBy(dx: -item.lineWidth / 2, dy: -item.lineWidth / 2))
+            }
+            return box.isNull ? item.rect : box.insetBy(dx: -item.lineWidth / 2, dy: -item.lineWidth / 2)
         case .line:
             return item.rect.insetBy(dx: -item.lineWidth, dy: -item.lineWidth)
-        case .rectangle, .ellipse, .pixelate, .blur, .spotlight:
+        case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout:
             return item.rect
         case .pen, .highlighter:
             let width = item.kind == .highlighter ? highlighterWidth(item) : item.lineWidth
@@ -118,9 +127,12 @@ public enum AnnotationRenderer {
         max(12, item.lineWidth * 4.5)
     }
 
-    public static func textFont(size: CGFloat) -> CTFont {
+    /// The system font at a weight. CTFont is toll-free bridged to NSFont, so the editor types in exactly this font.
+    public static func textFont(size: CGFloat, weight: AnnotationItem.TextWeight = .bold) -> CTFont {
         let base = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        return CTFontCreateCopyWithSymbolicTraits(base, size, nil, .traitBold, .traitBold) ?? base
+        let traits = [kCTFontWeightTrait: weight.trait] as CFDictionary
+        let descriptor = CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(base), [kCTFontTraitsAttribute: traits] as CFDictionary)
+        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
     }
 
     /// Padding between the text and the edge of its box, also used without a background so the box doesn't jump.
@@ -130,12 +142,12 @@ public enum AnnotationRenderer {
 
     public static func textBounds(of item: AnnotationItem) -> CGRect {
         let insets = textInsets(fontSize: item.fontSize)
-        let size = textSize(item.text.isEmpty ? " " : item.text, fontSize: item.fontSize)
+        let size = textSize(item.text.isEmpty ? " " : item.text, fontSize: item.fontSize, weight: item.fontWeight)
         return CGRect(x: item.start.x, y: item.start.y, width: size.width + insets.width * 2, height: size.height + insets.height * 2)
     }
 
-    public static func textSize(_ text: String, fontSize: CGFloat) -> CGSize {
-        let framesetter = CTFramesetterCreateWithAttributedString(attributedText(text, fontSize: fontSize, color: .black))
+    public static func textSize(_ text: String, fontSize: CGFloat, weight: AnnotationItem.TextWeight = .bold) -> CGSize {
+        let framesetter = CTFramesetterCreateWithAttributedString(attributedText(text, fontSize: fontSize, weight: weight, alignment: .left, color: .black))
         let size = CTFramesetterSuggestFrameSizeWithConstraints(
             framesetter, CFRange(location: 0, length: 0), nil,
             CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude), nil
@@ -148,21 +160,126 @@ public enum AnnotationRenderer {
         color.luminance > 0.62 ? RGBAColor(hex: 0x111111) : .white
     }
 
+    /// Outline drawn behind outlined text, as a fraction of the font size; half of it shows outside the letters.
+    public static let textOutlineWidth: CGFloat = 0.13
+
+    public static func dotRadius(of item: AnnotationItem) -> CGFloat {
+        item.lineWidth * 1.25 + 2
+    }
+
     // MARK: Items
 
     private static func drawArrow(_ item: AnnotationItem, in context: CGContext, scale: CGFloat) {
-        guard let path = arrowPath(item) else { return }
+        let shape = arrowShape(item)
+        guard shape.shaft != nil || shape.heads != nil else { return }
         context.saveGState()
         applyShadow(context, scale: scale)
+        context.setAlpha(item.color.alpha)
         context.beginTransparencyLayer(auxiliaryInfo: nil)
-        context.setFillColor(item.color.cgColor)
-        context.setStrokeColor(item.color.cgColor)
+        let color = item.color.withAlpha(1).cgColor
+        context.setFillColor(color)
+        context.setStrokeColor(color)
         context.setLineJoin(.round)
-        context.setLineWidth(max(1, item.lineWidth * 0.55))
-        context.addPath(path)
-        context.drawPath(using: .fillStroke)
+        if let shaft = shape.shaft {
+            context.setLineWidth(item.lineWidth)
+            context.setLineCap(.round)
+            context.setLineDash(phase: 0, lengths: item.dash.pattern(lineWidth: item.lineWidth))
+            context.addPath(shaft)
+            context.strokePath()
+            context.setLineDash(phase: 0, lengths: [])
+        }
+        if let heads = shape.heads {
+            context.setLineWidth(max(1, item.lineWidth * (item.arrowStyle == .standard ? 0.55 : 0.35)))
+            context.addPath(heads)
+            context.drawPath(using: .fillStroke)
+        }
         context.endTransparencyLayer()
         context.restoreGState()
+    }
+
+    struct ArrowShape {
+        /// Stroked at the line width, dashed when the item is.
+        var shaft: CGPath?
+        /// Filled and outlined with a round join.
+        var heads: CGPath?
+    }
+
+    static func arrowShape(_ item: AnnotationItem) -> ArrowShape {
+        let control = ArrowGeometry.control(of: item)
+        let lengths = ArrowGeometry.arcLengths(start: item.start, control: control, end: item.end)
+        let total = lengths.last ?? 0
+        guard total >= 1 else { return ArrowShape() }
+        let endDirection = ArrowGeometry.tangent(at: 1, start: item.start, control: control, end: item.end)
+        func segment(_ from: CGFloat, _ to: CGFloat) -> CGPath {
+            ArrowGeometry.segment(from: from, to: to, start: item.start, control: control, end: item.end)
+        }
+        switch item.arrowStyle {
+        case .standard:
+            return ArrowShape(heads: item.control == nil ? arrowPath(item) : taperedCurve(item, control: control, lengths: lengths))
+        case .filled, .double:
+            let isDouble = item.arrowStyle == .double
+            let length = min(item.lineWidth * 2.4 + 9, total * (isDouble ? 0.34 : 0.5))
+            let heads = CGMutablePath()
+            heads.addPath(solidHead(tip: item.end, direction: endDirection, length: length))
+            var from: CGFloat = 0
+            if isDouble {
+                let startDirection = ArrowGeometry.tangent(at: 0, start: item.start, control: control, end: item.end)
+                heads.addPath(solidHead(tip: item.start, direction: CGPoint(x: -startDirection.x, y: -startDirection.y), length: length))
+                from = ArrowGeometry.t(atDistance: length * 0.6, in: lengths)
+            }
+            let to = ArrowGeometry.t(atDistance: total - length * 0.6, in: lengths)
+            return ArrowShape(shaft: segment(from, to), heads: heads)
+        case .dot:
+            let radius = dotRadius(of: item)
+            let dot = CGPath(ellipseIn: CGRect(x: item.end.x - radius, y: item.end.y - radius, width: radius * 2, height: radius * 2), transform: nil)
+            return ArrowShape(shaft: segment(0, 1), heads: dot)
+        }
+    }
+
+    /// A solid head with a shallow notch in its base.
+    private static func solidHead(tip: CGPoint, direction: CGPoint, length: CGFloat) -> CGPath {
+        let normal = CGPoint(x: -direction.y, y: direction.x)
+        let halfWidth = length * 0.62
+        func back(_ distance: CGFloat, _ side: CGFloat) -> CGPoint {
+            CGPoint(x: tip.x - direction.x * distance + normal.x * side, y: tip.y - direction.y * distance + normal.y * side)
+        }
+        let path = CGMutablePath()
+        path.addLines(between: [tip, back(length, -halfWidth), back(length * 0.8, 0), back(length, halfWidth)])
+        path.closeSubpath()
+        return path
+    }
+
+    /// The tapered arrow bent along its curve: the shaft follows the curve and the head points along its last stretch.
+    private static func taperedCurve(_ item: AnnotationItem, control: CGPoint, lengths: [CGFloat]) -> CGPath {
+        let total = lengths.last ?? 0
+        let headLength = min(item.lineWidth * 3.4 + 10, total * 0.7)
+        let halfWidth = headLength * 0.6
+        let tail = item.lineWidth * 0.2
+        let neck = max(item.lineWidth * 0.6, 1)
+        let direction = ArrowGeometry.tangent(at: 1, start: item.start, control: control, end: item.end)
+        let normal = CGPoint(x: -direction.y, y: direction.x)
+        func back(_ distance: CGFloat, _ side: CGFloat) -> CGPoint {
+            CGPoint(x: item.end.x - direction.x * distance + normal.x * side, y: item.end.y - direction.y * distance + normal.y * side)
+        }
+        let shaftLength = max(total - headLength * 0.78, 0)
+        let steps = 32
+        var left: [CGPoint] = []
+        var right: [CGPoint] = []
+        for index in 0..<steps {
+            let distance = shaftLength * CGFloat(index) / CGFloat(steps)
+            let t = ArrowGeometry.t(atDistance: distance, in: lengths)
+            let point = ArrowGeometry.point(at: t, start: item.start, control: control, end: item.end)
+            let tangent = ArrowGeometry.tangent(at: t, start: item.start, control: control, end: item.end)
+            let width = tail + (neck - tail) * distance / max(shaftLength, 0.001)
+            left.append(CGPoint(x: point.x + tangent.y * width, y: point.y - tangent.x * width))
+            right.append(CGPoint(x: point.x - tangent.y * width, y: point.y + tangent.x * width))
+        }
+        left.append(back(headLength * 0.78, -neck))
+        right.append(back(headLength * 0.78, neck))
+        let path = CGMutablePath()
+        path.addLines(between: left + [back(headLength, -halfWidth), item.end, back(headLength, halfWidth)] + right.reversed())
+        path.closeSubpath()
+        return path
     }
 
     struct ArrowHead {
@@ -211,6 +328,7 @@ public enum AnnotationRenderer {
         context.setStrokeColor(item.color.cgColor)
         context.setLineWidth(item.lineWidth)
         context.setLineCap(.round)
+        context.setLineDash(phase: 0, lengths: item.dash.pattern(lineWidth: item.lineWidth))
         context.move(to: item.start)
         context.addLine(to: item.end)
         context.strokePath()
@@ -245,8 +363,22 @@ public enum AnnotationRenderer {
             context.setStrokeColor(item.color.cgColor)
             context.setLineWidth(item.lineWidth)
             context.setLineJoin(.round)
+            if item.dash != .solid {
+                context.setLineCap(.round)
+                context.setLineDash(phase: 0, lengths: item.dash.pattern(lineWidth: item.lineWidth))
+            }
             context.strokePath()
         }
+        context.restoreGState()
+    }
+
+    private static func drawBlackout(_ item: AnnotationItem, in context: CGContext) {
+        let rect = item.rect
+        guard rect.width > 0, rect.height > 0 else { return }
+        context.saveGState()
+        context.setFillColor(item.color.withAlpha(1).cgColor)
+        context.addPath(roundedRectPath(rect, radius: item.cornerRadius))
+        context.fillPath()
         context.restoreGState()
     }
 
@@ -297,9 +429,10 @@ public enum AnnotationRenderer {
         guard !item.text.isEmpty else { return }
         let box = textBounds(of: item)
         let insets = textInsets(fontSize: item.fontSize)
-        let textColor: RGBAColor
+        var textColor = item.color
         context.saveGState()
-        if item.textBackground {
+        switch item.textStyle {
+        case .pill:
             context.saveGState()
             applyShadow(context, scale: scale)
             context.setFillColor(item.color.cgColor)
@@ -307,11 +440,11 @@ public enum AnnotationRenderer {
             context.fillPath()
             context.restoreGState()
             textColor = contrastingColor(for: item.color)
-        } else {
+        case .shadowed:
             context.setShadow(offset: CGSize(width: 0, height: -scale), blur: 3 * scale, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35))
-            textColor = item.color
+        case .plain, .outlined:
+            break
         }
-        let text = attributedText(item.text, fontSize: item.fontSize, color: textColor)
         let textRect = CGRect(
             x: box.minX + insets.width, y: box.minY + insets.height,
             width: box.width - insets.width * 2 + 1, height: box.height - insets.height * 2
@@ -319,41 +452,93 @@ public enum AnnotationRenderer {
         context.translateBy(x: textRect.minX, y: textRect.maxY)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
-        let framesetter = CTFramesetterCreateWithAttributedString(text)
-        let frame = CTFramesetterCreateFrame(
-            framesetter, CFRange(location: 0, length: 0),
-            CGPath(rect: CGRect(origin: .zero, size: textRect.size), transform: nil), nil
-        )
-        CTFrameDraw(frame, context)
+        func drawFrame(_ text: CFAttributedString) {
+            let framesetter = CTFramesetterCreateWithAttributedString(text)
+            let frame = CTFramesetterCreateFrame(
+                framesetter, CFRange(location: 0, length: 0),
+                CGPath(rect: CGRect(origin: .zero, size: textRect.size), transform: nil), nil
+            )
+            CTFrameDraw(frame, context)
+        }
+        if item.textStyle == .outlined {
+            context.setAlpha(item.color.alpha)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.setLineJoin(.round)
+            let outline = contrastingColor(for: item.color)
+            drawFrame(attributedText(item.text, fontSize: item.fontSize, weight: item.fontWeight, alignment: item.textAlignment, color: outline, outline: outline))
+            drawFrame(attributedText(item.text, fontSize: item.fontSize, weight: item.fontWeight, alignment: item.textAlignment, color: item.color.withAlpha(1)))
+            context.endTransparencyLayer()
+        } else {
+            drawFrame(attributedText(item.text, fontSize: item.fontSize, weight: item.fontWeight, alignment: item.textAlignment, color: textColor))
+        }
         context.restoreGState()
     }
 
-    private static func attributedText(_ text: String, fontSize: CGFloat, color: RGBAColor) -> CFAttributedString {
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): textFont(size: fontSize),
+    /// Text in the annotation font; with outline set, only the outline is drawn, at textOutlineWidth.
+    private static func attributedText(
+        _ text: String, fontSize: CGFloat, weight: AnnotationItem.TextWeight, alignment: AnnotationItem.TextAlignment,
+        color: RGBAColor, outline: RGBAColor? = nil
+    ) -> CFAttributedString {
+        var value: CTTextAlignment = switch alignment {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        }
+        let paragraph = withUnsafePointer(to: &value) { pointer in
+            var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: pointer)
+            return CTParagraphStyleCreate(&setting, 1)
+        }
+        var attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): textFont(size: fontSize, weight: weight),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
         ]
+        if let outline {
+            attributes[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = textOutlineWidth * 100
+            attributes[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = outline.cgColor
+        }
         return NSAttributedString(string: text, attributes: attributes) as CFAttributedString
     }
 
-    private static func drawCounter(_ item: AnnotationItem, number: Int, in context: CGContext, scale: CGFloat) {
+    private static func drawCounter(_ item: AnnotationItem, label: String, in context: CGContext, scale: CGFloat) {
         let radius = counterRadius(of: item)
         let circle = CGRect(x: item.start.x - radius, y: item.start.y - radius, width: radius * 2, height: radius * 2)
-        context.saveGState()
-        applyShadow(context, scale: scale)
-        context.setFillColor(RGBAColor.white.cgColor)
-        context.fillEllipse(in: circle)
-        context.restoreGState()
-        context.setFillColor(item.color.cgColor)
-        let ring = max(1.5, radius * 0.1)
-        context.fillEllipse(in: circle.insetBy(dx: ring, dy: ring))
+        let labelColor: RGBAColor
+        switch item.counterStyle {
+        case .filled:
+            context.saveGState()
+            applyShadow(context, scale: scale)
+            context.setFillColor(RGBAColor.white.cgColor)
+            context.fillEllipse(in: circle)
+            context.restoreGState()
+            context.setFillColor(item.color.cgColor)
+            let ring = max(1.5, radius * 0.1)
+            context.fillEllipse(in: circle.insetBy(dx: ring, dy: ring))
+            labelColor = contrastingColor(for: item.color)
+        case .outlined:
+            let ring = max(2, radius * 0.16)
+            context.saveGState()
+            applyShadow(context, scale: scale)
+            context.setFillColor(counterInterior(for: item.color).cgColor)
+            context.fillEllipse(in: circle)
+            context.restoreGState()
+            context.setStrokeColor(item.color.cgColor)
+            context.setLineWidth(ring)
+            context.strokeEllipse(in: circle.insetBy(dx: ring / 2, dy: ring / 2))
+            labelColor = item.color.withAlpha(1)
+        }
 
-        let font = textFont(size: (radius * 1.05).rounded())
+        let fit: CGFloat = switch label.count {
+        case ...1: 1.05
+        case 2: 0.86
+        default: 0.66
+        }
+        let font = textFont(size: (radius * fit).rounded())
         let attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): contrastingColor(for: item.color).cgColor,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): labelColor.cgColor,
         ]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "\(number)", attributes: attributes) as CFAttributedString)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: label, attributes: attributes) as CFAttributedString)
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         context.saveGState()
         context.translateBy(x: item.start.x, y: item.start.y)
@@ -362,6 +547,11 @@ public enum AnnotationRenderer {
         context.textPosition = CGPoint(x: -width / 2, y: -CTFontGetCapHeight(font) / 2)
         CTLineDraw(line, context)
         context.restoreGState()
+    }
+
+    /// The inside of an outlined counter: white, or ink when the ring is too light to show on white.
+    public static func counterInterior(for color: RGBAColor) -> RGBAColor {
+        color.luminance > 0.62 ? RGBAColor(hex: 0x1D1F24) : .white
     }
 
     private static func drawFilter(_ item: AnnotationItem, in context: CGContext, scale: CGFloat, imageHeight: Int) {

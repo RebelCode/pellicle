@@ -16,6 +16,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private enum Handle: Equatable {
         case start
         case end
+        /// The bend handle halfway along an arrow.
+        case control
         /// Fractions of the bounding box: 0, 0.5 or 1 on each axis.
         case box(CGFloat, CGFloat)
     }
@@ -33,6 +35,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     let model: EditorModel
     private var drag: Drag?
     private var cropDraft: CGRect?
+    /// The highlighter stroke as drawn, before it is straightened.
+    private var rawStroke: [CGPoint] = []
     private var cachedImage: (cg: CGImage, ns: NSImage)?
     private var textContainer: NSView?
     private var textView: NSTextView?
@@ -288,7 +292,13 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let selected = model.selectedItems
             for item in selected { drawOutline(of: item, g, alpha: 1) }
             if selected.count == 1, let item = selected.first {
-                for (_, point) in handles(for: item) { drawHandle(at: viewPoint(point, g)) }
+                for (handle, point) in handles(for: item) {
+                    if handle == .control {
+                        drawBendHandle(at: viewPoint(point, g))
+                    } else {
+                        drawHandle(at: viewPoint(point, g))
+                    }
+                }
             }
         }
         if case .marquee(let origin, let current, _) = drag {
@@ -335,9 +345,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let accent = NSColor.controlAccentColor.withAlphaComponent(alpha)
         if item.kind.isSegment {
             let path = NSBezierPath()
-            path.move(to: viewPoint(item.start, g))
-            path.line(to: viewPoint(item.end, g))
+            let spine = ArrowGeometry.spine(item)
+            path.move(to: viewPoint(spine[0], g))
+            for point in spine.dropFirst() { path.line(to: viewPoint(point, g)) }
             path.lineWidth = 1
+            path.lineJoinStyle = .round
             accent.setStroke()
             path.stroke()
             return
@@ -364,6 +376,23 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ring.lineWidth = 1.5
         NSColor.controlAccentColor.setStroke()
         ring.stroke()
+    }
+
+    /// Smaller and filled with the accent, so it reads as a different kind of handle from the ends.
+    private func drawBendHandle(at point: CGPoint) {
+        let radius = handleRadius - 1
+        let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
+        shadow.shadowBlurRadius = 2
+        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
+        shadow.set()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: rect).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(ovalIn: rect.insetBy(dx: 1.75, dy: 1.75)).fill()
     }
 
     private func drawCropOverlay(_ g: Geometry) {
@@ -420,9 +449,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func handles(for item: AnnotationItem) -> [(Handle, CGPoint)] {
         switch item.kind {
-        case .arrow, .line:
+        case .arrow:
+            return [(.start, item.start), (.end, item.end), (.control, ArrowGeometry.curveMidpoint(item))]
+        case .line:
             return [(.start, item.start), (.end, item.end)]
-        case .rectangle, .ellipse, .pixelate, .blur, .spotlight:
+        case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout:
             return boxHandles(item.rect)
         case .pen, .highlighter:
             return boxHandles(AnnotationRenderer.pointsBounds(item.points))
@@ -441,7 +472,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             switch item.kind {
             case .arrow, .line:
                 let reach = item.kind == .arrow ? max(item.lineWidth, 8) : item.lineWidth / 2
-                return distance(from: point, toSegment: item.start, item.end) <= reach + tolerance
+                let spine = ArrowGeometry.spine(item)
+                return zip(spine, spine.dropFirst()).contains { distance(from: point, toSegment: $0, $1) <= reach + tolerance }
             case .pen, .highlighter:
                 let width = item.kind == .highlighter ? AnnotationRenderer.highlighterWidth(item) : item.lineWidth
                 let segments = zip(item.points, item.points.dropFirst())
@@ -625,16 +657,24 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 switch item.kind {
                 case .arrow, .line:
                     item.end = shift ? constrainAngle(from: item.start, to: point) : point
+                    if item.kind == .arrow, model.curvedArrows {
+                        item.control = ArrowGeometry.defaultControl(start: item.start, end: item.end)
+                    }
                 case .pen:
                     if let last = item.points.last, hypot(point.x - last.x, point.y - last.y) >= 1.5 / g.zoom {
                         item.points.append(point)
                     }
                 case .highlighter:
+                    if rawStroke.isEmpty { rawStroke = item.points }
                     if shift {
                         item.points = [item.start, constrainAngle(from: item.start, to: point)]
-                    } else if let last = item.points.last, hypot(point.x - last.x, point.y - last.y) >= 1.5 / g.zoom {
-                        item.points.append(point)
+                        return
                     }
+                    if let last = rawStroke.last, hypot(point.x - last.x, point.y - last.y) >= 1.5 / g.zoom {
+                        rawStroke.append(point)
+                    }
+                    let snapped = model.straightensHighlighter ? HighlighterSnap.straightened(rawStroke, width: AnnotationRenderer.highlighterWidth(item)) : nil
+                    item.points = snapped ?? rawStroke
                 default:
                     item.end = shift ? constrainSquare(from: item.start, to: point) : point
                 }
@@ -659,7 +699,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             self.drag = .move(origin: origin, originals: originals, moved: true, duplicatedFrom: duplicatedFrom)
         case .resize(let id, let handle, let original):
             model.updateItem(id) { item in
-                item = resized(original, handle: handle, to: point, shift: shift)
+                item = resized(original, handle: handle, to: point, shift: shift, snap: 6 / g.zoom)
             }
         case .crop(let handle, let origin, let original):
             let bounds = model.document.bounds
@@ -689,6 +729,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func mouseUp(with event: NSEvent) {
         defer {
             drag = nil
+            rawStroke = []
             updateHover(at: convert(event.locationInWindow, from: nil), modifiers: event.modifierFlags)
         }
         guard let drag else { return }
@@ -776,13 +817,26 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     @objc func sendBackward(_ sender: Any?) { model.arrangeSelection(.backward) }
     @objc func sendToBack(_ sender: Any?) { model.arrangeSelection(.back) }
 
-    private func resized(_ original: AnnotationItem, handle: Handle, to point: CGPoint, shift: Bool) -> AnnotationItem {
+    /// snap is how close, in document points, the bend handle must come to the straight line to straighten the arrow.
+    private func resized(_ original: AnnotationItem, handle: Handle, to point: CGPoint, shift: Bool, snap: CGFloat) -> AnnotationItem {
         var item = original
         switch handle {
         case .start:
             item.start = shift ? constrainAngle(from: original.end, to: point) : point
+            item.control = original.control.map { ArrowGeometry.remap($0, from: (original.start, original.end), to: (item.start, item.end)) }
         case .end:
             item.end = shift ? constrainAngle(from: original.start, to: point) : point
+            item.control = original.control.map { ArrowGeometry.remap($0, from: (original.start, original.end), to: (item.start, item.end)) }
+        case .control:
+            var target = point
+            if shift {
+                let dx = original.end.x - original.start.x, dy = original.end.y - original.start.y
+                let lengthSquared = max(dx * dx + dy * dy, 0.0001)
+                let across = ((point.x - original.start.x) * -dy + (point.y - original.start.y) * dx) / lengthSquared
+                target = CGPoint(x: (original.start.x + original.end.x) / 2 - dy * across, y: (original.start.y + original.end.y) / 2 + dx * across)
+            }
+            let straight = distance(from: target, toSegment: original.start, original.end) <= snap
+            item.control = straight ? nil : ArrowGeometry.control(through: target, start: original.start, end: original.end)
         case .box:
             if item.kind.isFreehand {
                 let old = AnnotationRenderer.pointsBounds(original.points)
@@ -981,22 +1035,30 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         textView.selectAll(nil)
     }
 
+    /// The canvas draws the text through the renderer as it's typed, so every style looks exactly as it exports.
+    /// The text view on top supplies the caret, the selection and input, with its own glyphs left clear.
     private func styleTextEditor() {
         guard let container = textContainer, let textView, let id = model.editingID,
               let item = model.document.items.first(where: { $0.id == id }) else { return }
-        let zoom = geometry.zoom
-        let textColor = item.textBackground ? AnnotationRenderer.contrastingColor(for: item.color) : item.color
-        textView.font = NSFont.systemFont(ofSize: item.fontSize * zoom, weight: .bold)
-        textView.textColor = NSColor(cgColor: textColor.cgColor)
-        textView.insertionPointColor = NSColor(cgColor: textColor.cgColor)
-        if item.textBackground {
-            container.layer?.backgroundColor = item.color.cgColor
-            container.layer?.borderWidth = 0
-        } else {
-            container.layer?.backgroundColor = NSColor.clear.cgColor
-            container.layer?.borderWidth = 1
-            container.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
+        let font = AnnotationRenderer.textFont(size: item.fontSize * geometry.zoom, weight: item.fontWeight) as NSFont
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = switch item.textAlignment {
+        case .left: .left
+        case .center: .center
+        case .right: .right
         }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.clear, .paragraphStyle: paragraph]
+        textView.font = font
+        textView.typingAttributes = attributes
+        if let storage = textView.textStorage {
+            storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
+        }
+        let caret = item.textStyle == .pill || item.textStyle == .outlined ? AnnotationRenderer.contrastingColor(for: item.color) : item.color
+        textView.insertionPointColor = NSColor(cgColor: caret.withAlpha(1).cgColor)
+        textView.selectedTextAttributes = [.backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.28)]
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        container.layer?.borderWidth = item.textStyle == .pill ? 0 : 1
+        container.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
         repositionTextEditor()
     }
 
@@ -1007,13 +1069,17 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         item.text = textView.string
         let box = viewRect(AnnotationRenderer.textBounds(of: item), g)
         container.frame = box.insetBy(dx: 0, dy: 0)
-        container.layer?.cornerRadius = item.textBackground ? min(box.height / 2, item.fontSize * 0.5 * g.zoom) : 3
+        container.layer?.cornerRadius = item.textStyle == .pill ? min(box.height / 2, item.fontSize * 0.5 * g.zoom) : 3
         let insets = AnnotationRenderer.textInsets(fontSize: item.fontSize)
         textView.textContainerInset = NSSize(width: insets.width * g.zoom, height: insets.height * g.zoom)
         textView.frame = container.bounds
     }
 
     func textDidChange(_ notification: Notification) {
+        if let id = model.editingID, let textView {
+            let text = textView.string
+            model.updateItem(id) { $0.text = text }
+        }
         repositionTextEditor()
     }
 
