@@ -22,7 +22,7 @@ struct GeneralPane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Launch Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
+                Toggle("Open Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
                 if login.needsApproval {
                     HStack {
                         Text("Approve Pellicle in System Settings to finish.")
@@ -40,6 +40,9 @@ struct GeneralPane: View {
                 }
             }
             Section {
+                ScreenAccessRow()
+            }
+            Section {
                 Toggle("Allow URL automation", isOn: $settings.allowURLAutomation)
             } footer: {
                 Text("Any app or website that opens a pellicle:// link can then start captures and recordings.")
@@ -50,19 +53,51 @@ struct GeneralPane: View {
     }
 }
 
+private struct ScreenAccessRow: View {
+    var access = ScreenAccess.shared
+
+    var body: some View {
+        LabeledContent {
+            switch access.state {
+            case .denied:
+                Button("Open System Settings\u{2026}") { Permissions.requestOrOpenSettings() }
+            case .needsRestart:
+                Button("Restart Pellicle") { Permissions.relaunch() }
+            case .granted:
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Allowed")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } label: {
+            Text("Screen Recording")
+            Text(access.state == .needsRestart ? "Restart to start using the access you gave." : "Needed for screenshots and recordings.")
+        }
+        .task { await access.monitor() }
+    }
+}
+
 struct ShortcutsPane: View {
     var body: some View {
         Form {
-            Section {
-                ForEach(Hotkeys.bindings, id: \.name) { binding in
-                    KeyboardShortcuts.Recorder(binding.title, name: binding.name)
-                }
-            }
-            Section {
-                HStack {
-                    Spacer()
-                    Button("Restore Defaults") {
-                        KeyboardShortcuts.reset(Hotkeys.bindings.map(\.name))
+            ForEach(Hotkeys.Group.allCases, id: \.self) { group in
+                Section {
+                    ForEach(Hotkeys.bindings(in: group), id: \.name) { binding in
+                        KeyboardShortcuts.Recorder(binding.title, name: binding.name)
+                    }
+                } header: {
+                    Text(group.title)
+                } footer: {
+                    if group == Hotkeys.Group.allCases.last {
+                        HStack {
+                            Spacer()
+                            Button("Restore Defaults") {
+                                KeyboardShortcuts.reset(Hotkeys.bindings.map(\.name))
+                            }
+                        }
+                        .padding(.top, 4)
                     }
                 }
             }
@@ -87,14 +122,18 @@ struct CapturePane: View {
                 Toggle("Save to folder", isOn: $settings.afterCaptureSave)
                 Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
             }
-            Section("Saving") {
+            Section {
                 LabeledContent("Save folder") {
-                    HStack {
+                    HStack(spacing: 8) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: settings.saveFolder.path))
+                            .resizable()
+                            .frame(width: 16, height: 16)
                         Text(abbreviatedPath)
                             .lineLimit(1)
                             .truncationMode(.head)
                             .foregroundStyle(.secondary)
-                        Button("Choose…", action: chooseFolder)
+                            .help(settings.saveFolder.path)
+                        Button("Choose\u{2026}", action: chooseFolder)
                     }
                 }
                 Picker("Format", selection: $settings.imageFormat) {
@@ -121,11 +160,12 @@ struct CapturePane: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
-                Text("Anything in braces is a date format, such as {yyyy-MM-dd} or {HH.mm.ss}.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Saving")
+            } footer: {
+                Text("Text in braces is a date format, like {yyyy-MM-dd} or {HH.mm.ss}.")
             }
-            Section("Capture") {
+            Section("Options") {
                 Picker("Scale", selection: $settings.captureScale) {
                     Text("Native (Retina)").tag(CaptureScale.native)
                     Text("1x").tag(CaptureScale.oneX)
