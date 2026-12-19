@@ -72,7 +72,7 @@ final class ScrollAreaOutline: NSPanel {
     /// The edge sits fully outside the area so it can't bleed into the edge pixels of the frames.
     private func updatePaths() {
         guard let bounds = contentView?.bounds else { return }
-        let width: CGFloat = style == .ready ? 1 : 2
+        let width: CGFloat = style == .ready ? 1 : 1.5
         edge.lineWidth = width
         edge.path = CGPath(rect: area.insetBy(dx: -width / 2, dy: -width / 2), transform: nil)
         halo.path = CGPath(rect: area.insetBy(dx: -width - 0.5, dy: -width - 0.5), transform: nil)

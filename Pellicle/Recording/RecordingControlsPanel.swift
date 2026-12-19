@@ -30,13 +30,13 @@ final class RecordingControlsPanel: RecordingBarPanel {
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 4
         dot.translatesAutoresizingMaskIntoConstraints = false
-        time.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        time.font = Design.TextStyle(size: Design.Typography.emphasis.size, weight: .semibold, monospacedDigits: true).nsFont
         time.textColor = .labelColor
         time.alignment = .left
         time.translatesAutoresizingMaskIntoConstraints = false
         let status = NSStackView(views: [dot, time])
-        status.spacing = 7
-        status.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 2)
+        status.spacing = Design.Space.sm
+        status.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.md - Design.Bar.inset, bottom: 0, right: 0)
         status.setAccessibilityElement(true)
         status.setAccessibilityRole(.staticText)
         NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)])
@@ -64,20 +64,22 @@ final class RecordingControlsPanel: RecordingBarPanel {
             stack.addArrangedSubview(view)
         }
         stack.addArrangedSubview(stop)
-        stack.setCustomSpacing(4, after: systemAudio)
         update(elapsed: 0, paused: false)
         place(near: area)
     }
 
     private func configureIndicator(_ view: NSImageView, on: Bool, onSymbol: String, offSymbol: String, help: String) {
         view.image = NSImage(systemSymbolName: on ? onSymbol : offSymbol, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+            .withSymbolConfiguration(Design.IconButton.Size.small.symbolConfiguration)
         view.contentTintColor = on ? .labelColor : .tertiaryLabelColor
         view.toolTip = help
         view.setAccessibilityLabel(help)
         view.imageScaling = .scaleNone
         view.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant: 26), view.heightAnchor.constraint(equalToConstant: 32)])
+        NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(equalToConstant: Design.ControlHeight.small),
+            view.heightAnchor.constraint(equalToConstant: Design.ControlHeight.regular),
+        ])
     }
 
     func setLevel(_ level: Float) {
@@ -202,7 +204,7 @@ private final class LevelMeter: NSView {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: Self.barWidth * 3 + Self.gap * 2 + 6).isActive = true
-        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        heightAnchor.constraint(equalToConstant: Design.ControlHeight.regular).isActive = true
         setAccessibilityElement(false)
     }
 

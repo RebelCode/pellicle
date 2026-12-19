@@ -183,6 +183,9 @@ enum URLRouter {
                 rect: rect, number: value("n").flatMap(Int.init) ?? 3, total: value("of").flatMap(Int.init) ?? 3,
                 kind: value("kind") == "screenshot" ? .screenshot : .recording
             )
+        case "debug/hud":
+            applyAppearance(value("appearance"))
+            HUD.show(value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6)
         case "debug/name-prompt":
             applyAppearance(value("appearance"))
             let image = loadCapture(fileURL("file"))?.image

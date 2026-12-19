@@ -278,13 +278,13 @@ enum Motion {
 /// A floating surface: the shared material, radius and hairline, with the ambient and contact shadows drawn
 /// as layers so they match on every surface. Leave `Design.Floating.shadowOutset` around it inside its window
 /// and turn the window's own shadow off.
-final class FloatingSurface: NSView {
+class FloatingSurface: NSView {
     let content = NSVisualEffectView()
     var cornerRadius: CGFloat {
         didSet { needsLayout = true }
     }
 
-    private let shadowLayers = Design.Floating.shadows.map { _ in CALayer() }
+    let shadowLayers = Design.Floating.shadows.map { _ in CALayer() }
 
     init(cornerRadius: CGFloat = Design.Radius.md) {
         self.cornerRadius = cornerRadius

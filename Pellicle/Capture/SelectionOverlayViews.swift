@@ -125,6 +125,7 @@ final class OverlayView: NSView {
             frozen: overlay.isFrozen ? overlay.snapshots[screen.displayID] : nil,
             selection: selection,
             window: selection == nil ? wholeScreen ?? window.map { local($0.frame) } : nil,
+            windowRadius: wholeScreen != nil || window.map({ $0.frame == screen.frame }) == true ? 0 : Design.Radius.window,
             crosshair: mouseHere && overlay.purpose.allowsDrag && selection == nil && phase != .adjusting ? point : nil,
             handles: selection != nil && phase != .drawing,
             duration: animated ? 0.2 : hoverMorph ? 0.12 : 0
@@ -178,8 +179,8 @@ final class OverlayView: NSView {
         bar.isHidden = false
         bar.update(expanded: phase != .drawing, editing: overlay.isEditingSize)
         let size = bar.preferredSize
-        let gap: CGFloat = 10, margin: CGFloat = 8
-        var origin = NSPoint(x: selection.minX, y: selection.minY - gap - size.height)
+        let gap = Design.Space.md, margin = Design.Space.sm
+        var origin = NSPoint(x: selection.midX - size.width / 2, y: selection.minY - gap - size.height)
         origin.x = min(max(origin.x, margin), bounds.maxX - size.width - margin)
         let modeBarFrame = modeBar.flatMap { $0.isTucked ? nil : $0.frame.insetBy(dx: -margin, dy: -margin) }
         let hitsModeBar = modeBarFrame?.intersects(NSRect(origin: origin, size: size)) ?? false
@@ -188,10 +189,10 @@ final class OverlayView: NSView {
             if origin.y + size.height > bounds.maxY - margin { origin.y = selection.minY + gap }
         }
         let frame = NSRect(origin: NSPoint(x: origin.x.rounded(), y: origin.y.rounded()), size: size)
-        let oldWidth = bar.frame.width
+        let oldFrame = bar.frame, oldRadius = bar.shownRadius
         bar.frame = frame
-        if !wasHidden, size.width > oldWidth, phase != .drawing {
-            bar.reveal(fromWidth: oldWidth)
+        if !wasHidden, size.width > oldFrame.width, phase != .drawing {
+            bar.reveal(from: oldFrame, fromRadius: oldRadius)
         }
         if overlay.isEditingSize, !bar.isEditingFieldFocused {
             bar.focusSizeField()
@@ -255,12 +256,8 @@ private final class SelectionCanvas: NSView {
         crosshairLayer.strokeColor = NSColor(white: 1, alpha: 0.42).cgColor
         crosshairLayer.lineWidth = 1 / scale
         handlesLayer.fillColor = NSColor.white.cgColor
-        handlesLayer.strokeColor = NSColor(white: 0, alpha: 0.22).cgColor
-        handlesLayer.lineWidth = 1 / scale
-        handlesLayer.shadowColor = NSColor.black.cgColor
-        handlesLayer.shadowOpacity = 0.3
-        handlesLayer.shadowRadius = 1.5
-        handlesLayer.shadowOffset = CGSize(width: 0, height: -0.5)
+        handlesLayer.lineWidth = Design.Handle.ringWidth
+        Design.Handle.shadow.apply(to: handlesLayer)
     }
 
     @available(*, unavailable)
@@ -279,7 +276,7 @@ private final class SelectionCanvas: NSView {
         dimLayer.add(fade, forKey: "fadeIn")
     }
 
-    func render(frozen image: CGImage?, selection: NSRect?, window: NSRect?, crosshair: NSPoint?, handles: Bool, duration: CFTimeInterval) {
+    func render(frozen image: CGImage?, selection: NSRect?, window: NSRect?, windowRadius: CGFloat, crosshair: NSPoint?, handles: Bool, duration: CFTimeInterval) {
         CATransaction.begin()
         if duration > 0 {
             CATransaction.setAnimationDuration(duration)
@@ -292,15 +289,20 @@ private final class SelectionCanvas: NSView {
             frozenLayer.contents = image
         }
 
+        var accent = NSColor.controlAccentColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? accent }
+
         let dim = CGMutablePath()
         dim.addRect(bounds)
-        if let cutout = selection ?? window { dim.addRect(cutout) }
+        if let selection {
+            dim.addPath(Self.rounded(selection, radius: 0))
+        } else if let window {
+            dim.addPath(Self.rounded(window, radius: windowRadius))
+        }
         dimLayer.path = dim
 
         if let window {
-            var accent = NSColor.controlAccentColor
-            effectiveAppearance.performAsCurrentDrawingAppearance { accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? accent }
-            highlightLayer.path = CGPath(rect: window.insetBy(dx: 1, dy: 1), transform: nil)
+            highlightLayer.path = Self.rounded(window.insetBy(dx: 1, dy: 1), radius: max(0, windowRadius - 1))
             highlightLayer.fillColor = accent.withAlphaComponent(0.07).cgColor
             highlightLayer.strokeColor = accent.cgColor
             highlightLayer.isHidden = false
@@ -335,39 +337,30 @@ private final class SelectionCanvas: NSView {
             let showEdges = min(selection.width, selection.height) > 48
             for handle in ResizeHandle.corners + (showEdges ? ResizeHandle.edges : []) {
                 let center = handle.point(in: selection)
-                path.addEllipse(in: CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8))
+                path.addEllipse(in: Design.Handle.rect(at: center).insetBy(dx: Design.Handle.ringWidth / 2, dy: Design.Handle.ringWidth / 2))
             }
             handlesLayer.path = path
+            handlesLayer.strokeColor = accent.cgColor
             handlesLayer.isHidden = false
         } else {
             handlesLayer.isHidden = true
         }
         CATransaction.commit()
     }
+
+    /// Always curved corners, even square ones, so the cut-out morphs cleanly between a window and a selection.
+    private static func rounded(_ rect: NSRect, radius: CGFloat) -> CGPath {
+        let radius = min(max(radius, 0.01), rect.width / 2, rect.height / 2)
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
 }
 
-/// A translucent rounded surface that follows the system appearance, with a hairline edge and a soft shadow.
-class HUDSurface: NSView {
-    let content = NSVisualEffectView()
-    var cornerRadius: CGFloat = 9 {
-        didSet { needsLayout = true }
-    }
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.22
-        layer?.shadowRadius = 10
-        layer?.shadowOffset = CGSize(width: 0, height: -3)
-        content.material = .popover
-        content.state = .active
+/// The floating surface for chrome inside the overlay window. It blurs within the window, so the glass
+/// shows the dimmed frozen frame under it rather than the live, undimmed screen behind the overlay.
+class HUDSurface: FloatingSurface {
+    init() {
+        super.init(cornerRadius: Design.Radius.md)
         content.blendingMode = .withinWindow
-        content.wantsLayer = true
-        content.layer?.cornerCurve = .continuous
-        content.layer?.masksToBounds = true
-        content.autoresizingMask = [.width, .height]
-        addSubview(content)
     }
 
     @available(*, unavailable)
@@ -377,50 +370,39 @@ class HUDSurface: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func layout() {
-        super.layout()
-        content.frame = bounds
-        content.layer?.cornerRadius = cornerRadius
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-        updateEdge()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateEdge()
-    }
-
-    /// Opens the surface sideways from `fromWidth` to its current width; contents stay put and are uncovered.
-    func reveal(fromWidth: CGFloat, duration: CFTimeInterval = 0.22) {
+    /// Grows the surface out of the shape it had at `old` (in the superview), carrying the contents
+    /// from where they were, so the readout glides into its place in the open bar and the rest is uncovered.
+    func reveal(from old: NSRect, fromRadius: CGFloat, duration: CFTimeInterval = Motion.entrance) {
         layoutSubtreeIfNeeded()
-        guard let layer, let contentLayer = content.layer else { return }
+        guard !Motion.reduced, let contentLayer = content.layer else { return }
+        let offset = CGPoint(x: old.minX - frame.minX, y: old.minY - frame.minY)
         let timing = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
-        func shape(_ width: CGFloat) -> CGPath {
-            CGPath(roundedRect: CGRect(x: 0, y: 0, width: width, height: bounds.height), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+        func shape(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
+            CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
+        let start = CGRect(origin: .zero, size: old.size), end = CGRect(origin: .zero, size: bounds.size)
         let mask = CAShapeLayer()
         mask.frame = contentLayer.bounds
-        mask.path = shape(bounds.width)
+        mask.path = shape(end, cornerRadius)
         contentLayer.mask = mask
+        func animate(_ layer: CALayer, _ key: String, from: Any, to: Any) {
+            let animation = CABasicAnimation(keyPath: key)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = duration
+            animation.timingFunction = timing
+            layer.add(animation, forKey: "reveal." + key)
+        }
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak contentLayer, weak mask] in
             if contentLayer?.mask === mask { contentLayer?.mask = nil }
         }
-        for (target, key) in [(mask as CALayer, "path"), (layer, "shadowPath")] {
-            let animation = CABasicAnimation(keyPath: key)
-            animation.fromValue = shape(fromWidth)
-            animation.toValue = shape(bounds.width)
-            animation.duration = duration
-            animation.timingFunction = timing
-            target.add(animation, forKey: "reveal")
+        animate(mask, "path", from: shape(start, fromRadius), to: shape(end, cornerRadius))
+        animate(contentLayer, "transform", from: CATransform3DMakeTranslation(offset.x, offset.y, 0), to: CATransform3DIdentity)
+        for layer in shadowLayers {
+            animate(layer, "shadowPath", from: shape(start.offsetBy(dx: offset.x, dy: offset.y), fromRadius), to: shape(end, cornerRadius))
         }
         CATransaction.commit()
-    }
-
-    private func updateEdge() {
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        content.layer?.borderWidth = 1 / (window?.backingScaleFactor ?? 2)
-        content.layer?.borderColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.16 : 0.1).cgColor
     }
 }
 
@@ -435,11 +417,11 @@ private func label(_ text: String, font: NSFont, color: NSColor = .labelColor) -
 /// Hovering a window: its app and size, centred in the highlight.
 private final class WindowLabel: HUDSurface {
     private let icon = NSImageView()
-    private let name = label("", font: .systemFont(ofSize: 13, weight: .semibold))
-    private let size = label("", font: .monospacedDigitSystemFont(ofSize: 12, weight: .regular), color: .secondaryLabelColor)
+    private let name = label("", font: Design.Typography.emphasis.nsFont)
+    private let size = label("", font: Design.Typography.caption.nsFont, color: .secondaryLabelColor)
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    override init() {
+        super.init()
         isHidden = true
         icon.imageScaling = .scaleProportionallyUpOrDown
         [icon, name, size].forEach(content.addSubview)
@@ -453,17 +435,18 @@ private final class WindowLabel: HUDSurface {
         name.sizeToFit()
         size.sizeToFit()
         let hasIcon = icon.image != nil
-        let height: CGFloat = 32
-        var x: CGFloat = hasIcon ? 8 : 12
+        let height = Design.Bar.compactHeight
+        let iconSide: CGFloat = 22
+        var x = hasIcon ? Design.Space.sm : Design.Space.lg
         if hasIcon {
-            icon.frame = NSRect(x: x, y: 6, width: 20, height: 20)
-            x += 26
+            icon.frame = NSRect(x: x, y: ((height - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
+            x += iconSide + Design.Space.xs
         }
         name.frame.origin = NSPoint(x: x, y: ((height - name.frame.height) / 2).rounded())
-        x += name.frame.width + 8
+        x += name.frame.width + Design.Space.sm
         size.frame.origin = NSPoint(x: x, y: ((height - size.frame.height) / 2).rounded())
-        x += size.frame.width + 12
-        cornerRadius = height / 2
+        x += size.frame.width + Design.Space.lg
+        cornerRadius = Design.Radius.capsule(height: height)
         let frame = NSRect(x: (rect.midX - x / 2).rounded(), y: (rect.maxY - height - 16).rounded(), width: x, height: height)
         isHidden = rect.width < x + 24 || rect.height < height + 24
         if animated {
@@ -482,29 +465,29 @@ private final class WindowLabel: HUDSurface {
 private final class HintView: HUDSurface {
     private let stack = NSStackView()
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        stack.spacing = 14
+    override init() {
+        super.init()
+        stack.spacing = Design.Space.md
         stack.alignment = .centerY
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.lg, bottom: 0, right: Design.Space.lg)
         isHidden = true
-        cornerRadius = 18
+        cornerRadius = Design.Radius.capsule(height: Design.Bar.compactHeight)
         content.addSubview(stack)
     }
 
     func configure(text: String, keys: [(key: String, label: String)]) {
-        var views: [NSView] = [label(text, font: .systemFont(ofSize: 13, weight: .medium))]
+        var views: [NSView] = [label(text, font: Design.Typography.body.nsFont)]
         for (index, hint) in keys.enumerated() {
-            let pair = NSStackView(views: [KeyCap(hint.key), label(hint.label, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)])
-            pair.spacing = 5
-            if index == 0 { views.append(Separator()) }
+            let pair = NSStackView(views: [KeyCap(hint.key), label(hint.label, font: Design.Typography.label.nsFont, color: .secondaryLabelColor)])
+            pair.spacing = Design.Space.xs
+            if index == 0 { views.append(BarDivider()) }
             views.append(pair)
         }
         stack.setViews(views, in: .leading)
     }
 
     override var fittingSize: NSSize {
-        NSSize(width: ceil(stack.fittingSize.width), height: 36)
+        NSSize(width: ceil(stack.fittingSize.width), height: Design.Bar.compactHeight)
     }
 
     override func layout() {
@@ -514,22 +497,12 @@ private final class HintView: HUDSurface {
     }
 }
 
-private final class Separator: NSView {
-    override var intrinsicContentSize: NSSize { NSSize(width: 1, height: 16) }
-    override var allowsVibrancy: Bool { true }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
-        let scale = window?.backingScaleFactor ?? 2
-        NSRect(x: 0, y: 0, width: 1 / scale, height: bounds.height).fill()
-    }
-}
-
 private final class KeyCap: NSView {
     private let text: NSAttributedString
 
     init(_ key: String) {
         text = NSAttributedString(string: key, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            .font: Design.Typography.caption.nsFont,
             .foregroundColor: NSColor.labelColor,
         ])
         super.init(frame: .zero)
@@ -546,7 +519,7 @@ private final class KeyCap: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let shape = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+        let shape = NSBezierPath(roundedRect: rect, xRadius: Design.Radius.xs, yRadius: Design.Radius.xs)
         NSColor.labelColor.withAlphaComponent(0.08).setFill()
         shape.fill()
         NSColor.labelColor.withAlphaComponent(0.14).setStroke()
@@ -563,18 +536,19 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
     private let readout = SelectionBarButton(style: .readout)
     private let widthField = SizeField()
     private let heightField = SizeField()
-    private let times = label("×", font: .systemFont(ofSize: 12, weight: .medium), color: .secondaryLabelColor)
-    private let firstSeparator = Separator()
-    private let secondSeparator = Separator()
+    private let times = label("×", font: Design.Typography.labelEmphasis.nsFont, color: .secondaryLabelColor)
+    private let firstSeparator = BarDivider()
+    private let secondSeparator = BarDivider()
     private let ratios: [(AspectRatio?, SelectionBarButton)]
     private let cancelButton = SelectionBarButton(style: .icon)
     private let confirmButton = SelectionBarButton(style: .primary)
     private var expanded = false
     private var editing = false
-    private(set) var preferredSize = NSSize(width: 80, height: 30)
+    private(set) var preferredSize = NSSize(width: 80, height: SelectionBar.height)
+    private(set) var shownRadius: CGFloat = 0
 
-    private static let height: CGFloat = 32
-    private static let inset: CGFloat = 4
+    private static let height = Design.Bar.floatingHeight
+    private static let inset = Design.Bar.inset
 
     init(overlay: AreaSelectionOverlay) {
         self.overlay = overlay
@@ -583,9 +557,9 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
             button.title = ratio?.label ?? "Free"
             return (ratio, button)
         }
-        super.init(frame: .zero)
+        super.init()
         isHidden = true
-        cornerRadius = 10
+        cornerRadius = Design.Radius.lg
         readout.toolTip = "Type an exact size"
         readout.action = { [unowned overlay] in overlay.beginSizeEditing() }
         for (ratio, button) in ratios {
@@ -637,6 +611,9 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
             button.isSelected = ratio == overlay.aspect
         }
         confirmButton.title = overlay.confirmTitle
+        shownRadius = cornerRadius
+        // A lone readout is a pill; the open bar takes the bar radius.
+        cornerRadius = expanded ? Design.Radius.lg : Design.Radius.capsule(height: Self.height)
         self.expanded = expanded
         self.editing = editing && expanded
         layoutItems()
@@ -644,25 +621,27 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
 
     private func layoutItems() {
         let height = Self.height, inset = Self.inset
-        let itemHeight = height - inset * 2
+        let item = Design.ControlHeight.regular, gap = Design.Bar.itemSpacing
         var x = inset
-        func place(_ view: NSView, width: CGFloat, height itemHeight: CGFloat = itemHeight) {
+        func place(_ view: NSView, width: CGFloat, height itemHeight: CGFloat = item) {
             view.frame = NSRect(x: x, y: ((height - itemHeight) / 2).rounded(), width: width, height: itemHeight)
             x += width
+        }
+        func divider(_ separator: NSView) {
+            x += Design.Bar.groupSpacing / 2
+            place(separator, width: 1, height: Design.Bar.dividerHeight)
+            x += Design.Bar.groupSpacing / 2
         }
         let sizeViews: [NSView] = [widthField, times, heightField]
         sizeViews.forEach { $0.isHidden = !editing }
         readout.isHidden = editing
         if editing {
-            x += 2
-            place(widthField, width: 52, height: 22)
+            place(widthField, width: 56, height: Design.ControlHeight.mini)
             times.sizeToFit()
-            x += 4
+            x += gap
             place(times, width: times.frame.width, height: times.frame.height)
-            times.frame.origin.y = ((height - times.frame.height) / 2).rounded()
-            x += 4
-            place(heightField, width: 52, height: 22)
-            x += 2
+            x += gap
+            place(heightField, width: 56, height: Design.ControlHeight.mini)
         } else {
             place(readout, width: readout.preferredWidth)
         }
@@ -670,18 +649,14 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
 
         let controls: [NSView] = [firstSeparator, secondSeparator, cancelButton, confirmButton] + ratios.map(\.1)
         controls.forEach { $0.alphaValue = expanded ? 1 : 0 }
-        x += 6
-        place(firstSeparator, width: 1, height: 16)
-        x += 6
-        for (_, button) in ratios {
+        divider(firstSeparator)
+        for (index, (_, button)) in ratios.enumerated() {
+            if index > 0 { x += gap }
             place(button, width: button.preferredWidth)
-            x += 1
         }
-        x += 5
-        place(secondSeparator, width: 1, height: 16)
-        x += 6
-        place(cancelButton, width: itemHeight)
-        x += 4
+        divider(secondSeparator)
+        place(cancelButton, width: item)
+        x += gap
         place(confirmButton, width: confirmButton.preferredWidth)
         let expandedWidth = x + inset
 
@@ -720,10 +695,10 @@ private final class SizeField: NSTextField {
         drawsBackground = false
         focusRingType = .none
         alignment = .center
-        font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        font = barReadoutFont
         textColor = .labelColor
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Design.Radius.sm
         layer?.cornerCurve = .continuous
     }
 
@@ -739,7 +714,7 @@ private final class SizeField: NSTextField {
 
     override func updateLayer() {
         super.updateLayer()
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.09).cgColor
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(Design.IconButton.onAlpha).cgColor
     }
 
     override var wantsUpdateLayer: Bool { true }
@@ -824,22 +799,22 @@ private final class SelectionBarButton: NSView {
 
     private var font: NSFont {
         switch style {
-        case .readout: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        case .segment: .systemFont(ofSize: 12, weight: isSelected ? .semibold : .medium)
-        case .icon, .primary: .systemFont(ofSize: 12, weight: .semibold)
+        case .readout: barReadoutFont
+        case .segment: Design.Typography.labelEmphasis.nsFont
+        case .icon, .primary: Design.Typography.emphasis.nsFont
         }
     }
 
     private var attributedTitle: NSAttributedString {
         let color: NSColor = switch style {
         case .primary: .white
-        case .segment: isSelected || hovered ? .labelColor : .labelColor.withAlphaComponent(0.66)
+        case .segment: isSelected || hovered ? .labelColor : .secondaryLabelColor
         default: .labelColor
         }
         let text = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
         if let trailingGlyph {
             text.append(NSAttributedString(string: "  " + trailingGlyph, attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .font: Design.Typography.labelEmphasis.nsFont,
                 .foregroundColor: color.withAlphaComponent(0.7),
             ]))
         }
@@ -847,16 +822,9 @@ private final class SelectionBarButton: NSView {
     }
 
     var preferredWidth: CGFloat {
-        let padding: CGFloat = switch style {
-        case .segment: 8
-        case .readout: 9
-        default: 12
-        }
-        let segmentFloor: CGFloat = style == .segment ? 34 : 0
-        // Measure the semibold form so selecting a segment never changes its width.
-        let measured = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)])
-        let titleWidth = style == .segment ? measured.size().width : attributedTitle.size().width
-        return max(segmentFloor, ceil(titleWidth) + padding * 2)
+        let padding = style == .primary ? Design.Space.md : Design.Space.sm + 2
+        let floor = style == .segment ? Design.ControlHeight.regular + Design.Space.xxs : 0
+        return max(floor, ceil(attributedTitle.size().width) + padding * 2)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -878,21 +846,22 @@ private final class SelectionBarButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        let radius = Design.IconButton.cornerRadius
+        let shape = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
         if style == .primary {
             var fill = NSColor.controlAccentColor
             if pressed { fill = fill.blended(withFraction: 0.18, of: .black) ?? fill } else if hovered { fill = fill.blended(withFraction: 0.1, of: .white) ?? fill }
             fill.setFill()
             shape.fill()
         } else {
-            let alpha: CGFloat = pressed ? 0.16 : isSelected ? 0.12 : hovered ? 0.07 : 0
+            let alpha = Design.IconButton.fillAlpha(hovered: hovered, pressed: pressed, on: isSelected)
             if alpha > 0 {
                 NSColor.labelColor.withAlphaComponent(alpha).setFill()
                 shape.fill()
             }
         }
         if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: toolTip)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold)) {
+            .withSymbolConfiguration(Design.IconButton.Size.small.symbolConfiguration) {
             let tinted = image.tinted(hovered ? .labelColor : .secondaryLabelColor)
             let size = tinted.size
             tinted.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
@@ -922,14 +891,15 @@ private final class ModeBar: HUDSurface {
     private let cancelButton = ModeButton()
     private let modeButtons: [(CaptureMode, ModeButton)]
     private let timerButton = ModeButton()
-    private let separators = [Separator(), Separator(), Separator(), Separator()]
+    private let separators = [BarDivider(), BarDivider(), BarDivider(), BarDivider()]
     private let pill = SelectionPill()
     private var shownMode: CaptureMode?
     private(set) var isTucked = false
     private(set) var preferredSize = NSSize(width: 300, height: ModeBar.height)
 
-    private static let height: CGFloat = 46
-    private static let inset: CGFloat = 7
+    private static let height = Design.Bar.floatingHeight
+    private static let inset = Design.Bar.inset
+    static let modeWidth: CGFloat = 36
 
     init(overlay: AreaSelectionOverlay) {
         self.overlay = overlay
@@ -943,10 +913,10 @@ private final class ModeBar: HUDSurface {
             button.setAccessibilityLabel(mode.title)
             return (mode, button)
         }
-        super.init(frame: .zero)
-        cornerRadius = 13
+        super.init()
+        cornerRadius = Design.Radius.lg
         cancelButton.symbol = "xmark"
-        cancelButton.symbolSize = 12
+        cancelButton.symbolSize = Design.IconButton.Size.small.symbolPointSize
         cancelButton.toolTip = "Cancel  esc"
         cancelButton.setAccessibilityLabel("Cancel")
         cancelButton.action = { [unowned overlay] in overlay.cancel() }
@@ -954,7 +924,7 @@ private final class ModeBar: HUDSurface {
             button.action = { [unowned overlay] in overlay.setMode(mode) }
         }
         timerButton.symbol = "timer"
-        timerButton.symbolSize = 13
+        timerButton.symbolSize = Design.IconButton.Size.small.symbolPointSize
         timerButton.action = { [unowned overlay] in overlay.cycleTimer() }
         content.addSubview(pill)
         ([cancelButton, timerButton] + modeButtons.map(\.1) + separators).forEach(content.addSubview)
@@ -1029,16 +999,16 @@ private final class ModeBar: HUDSurface {
 
     private func layoutItems() {
         let height = Self.height, inset = Self.inset
-        let item = height - inset * 2
+        let item = Design.ControlHeight.regular
         var x = inset
         func place(_ view: NSView, width: CGFloat, height itemHeight: CGFloat = item) {
             view.frame = NSRect(x: x, y: ((height - itemHeight) / 2).rounded(), width: width, height: itemHeight)
             x += width
         }
         func divider(_ index: Int) {
-            x += 7
-            place(separators[index], width: 1, height: 20)
-            x += 7
+            x += Design.Bar.groupSpacing / 2
+            place(separators[index], width: 1, height: Design.Bar.dividerHeight)
+            x += Design.Bar.groupSpacing / 2
         }
         place(cancelButton, width: item)
         divider(0)
@@ -1048,9 +1018,9 @@ private final class ModeBar: HUDSurface {
             case .fullscreen: divider(1)
             case .text: divider(2)
             case nil: break
-            default: x += 2
+            default: x += Design.Bar.itemSpacing
             }
-            place(button, width: 38)
+            place(button, width: Self.modeWidth)
             previous = mode
         }
         divider(3)
@@ -1064,7 +1034,7 @@ private final class SelectionPill: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Design.IconButton.cornerRadius
         layer?.cornerCurve = .continuous
     }
 
@@ -1084,7 +1054,7 @@ private final class SelectionPill: NSView {
 
 private final class ModeButton: NSView {
     var symbol: String? { didSet { needsDisplay = true } }
-    var symbolSize: CGFloat = 15
+    var symbolSize = Design.IconButton.Size.regular.symbolPointSize
     /// Text drawn as the glyph, in a small outlined tag, for modes no symbol names well.
     var badge: String?
     var caption: String? { didSet { if caption != oldValue { needsDisplay = true } } }
@@ -1118,19 +1088,19 @@ private final class ModeButton: NSView {
     }
 
     private var captionAttributes: [NSAttributedString.Key: Any] {
-        [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: glyphColor]
+        [.font: barReadoutFont, .foregroundColor: glyphColor]
     }
 
     var preferredWidth: CGFloat {
-        guard caption != nil else { return 38 }
+        guard caption != nil else { return ModeBar.modeWidth }
         let widest = ["Off", "10s"].map { NSAttributedString(string: $0, attributes: captionAttributes).size().width }.max() ?? 0
-        return ceil(10 + symbolSize + 5 + widest + 10)
+        return ceil(Design.Space.sm + 2 + symbolSize + Design.Space.xs + widest + Design.Space.sm + 2)
     }
 
     private var glyphColor: NSColor {
-        if !isEnabled { return .labelColor.withAlphaComponent(0.32) }
+        if !isEnabled { return .tertiaryLabelColor }
         if isActive { return .controlAccentColor }
-        return isSelected || hovered ? .labelColor : .labelColor.withAlphaComponent(0.7)
+        return isSelected || hovered ? .labelColor : .secondaryLabelColor
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -1152,10 +1122,11 @@ private final class ModeButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let alpha: CGFloat = pressed ? 0.12 : hovered && !isSelected ? 0.07 : 0
+        let alpha = Design.IconButton.fillAlpha(hovered: hovered && !isSelected, pressed: pressed)
         if alpha > 0 {
             NSColor.labelColor.withAlphaComponent(alpha).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+            let radius = Design.IconButton.cornerRadius
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         }
         let color = glyphColor
         if let badge {
@@ -1169,9 +1140,9 @@ private final class ModeButton: NSView {
         if let caption {
             let text = NSAttributedString(string: caption, attributes: captionAttributes)
             let textSize = text.size()
-            let x: CGFloat = 10
+            let x = Design.Space.sm + 2
             tinted.draw(in: NSRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
-            text.draw(at: NSPoint(x: x + symbolSize + 5, y: ((bounds.height - textSize.height) / 2).rounded()))
+            text.draw(at: NSPoint(x: x + symbolSize + Design.Space.xs, y: ((bounds.height - textSize.height) / 2).rounded()))
             return
         }
         tinted.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
@@ -1215,9 +1186,11 @@ private final class LoupeView: NSView {
 
     private let readout = HUDSurface()
     private let swatch = NSView()
-    private let hex = label("", font: .monospacedSystemFont(ofSize: 11, weight: .semibold))
-    private let position = label("", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular), color: .secondaryLabelColor)
+    private let hex = label("", font: LoupeView.hexFont)
+    private let position = label("", font: Design.Typography.caption.nsFont, color: .secondaryLabelColor)
     private let copyKey = KeyCap("C")
+    private let copyLabel = label("Copy", font: Design.Typography.caption.nsFont, color: .secondaryLabelColor)
+    private static let hexFont = NSFont.monospacedSystemFont(ofSize: Design.Typography.caption.size, weight: .semibold)
     private var snapshot: CGImage?
     private var pixel = (x: 0, y: 0)
     private(set) var preferredSize = NSSize(width: 120, height: 152)
@@ -1225,12 +1198,13 @@ private final class LoupeView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         isHidden = true
-        readout.cornerRadius = 8
+        readout.cornerRadius = Design.Radius.capsule(height: Design.ControlHeight.mini)
         swatch.wantsLayer = true
-        swatch.layer?.cornerRadius = 3
+        swatch.layer?.cornerRadius = Design.Radius.xs
         swatch.layer?.cornerCurve = .continuous
-        swatch.layer?.borderWidth = 0.5
-        [swatch, hex, position, copyKey].forEach(readout.content.addSubview)
+        swatch.layer?.borderWidth = Design.Floating.hairlineWidth
+        copyLabel.sizeToFit()
+        [swatch, hex, position, copyKey, copyLabel].forEach(readout.content.addSubview)
         addSubview(readout)
     }
 
@@ -1249,38 +1223,43 @@ private final class LoupeView: NSView {
         }
         swatch.layer?.borderColor = NSColor(white: 0.5, alpha: 0.5).cgColor
         if let copied {
-            let text = NSMutableAttributedString(string: "Copied ", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor])
-            text.append(NSAttributedString(string: copied, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.labelColor]))
+            let text = NSMutableAttributedString(string: "Copied ", attributes: [.font: Design.Typography.caption.nsFont, .foregroundColor: NSColor.secondaryLabelColor])
+            text.append(NSAttributedString(string: copied, attributes: [.font: Self.hexFont, .foregroundColor: NSColor.labelColor]))
             hex.attributedStringValue = text
             position.stringValue = ""
         } else {
             hex.attributedStringValue = NSAttributedString(string: color?.hex ?? "—", attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.labelColor,
+                .font: Self.hexFont, .foregroundColor: NSColor.labelColor,
             ])
             position.stringValue = "\(Int(coordinates.x)), \(Int(coordinates.y))"
         }
         copyKey.isHidden = copied != nil || color == nil
+        copyLabel.isHidden = copyKey.isHidden
         hex.sizeToFit()
         position.sizeToFit()
 
-        let height: CGFloat = 24
-        var x: CGFloat = 7
-        swatch.frame = NSRect(x: x, y: 6, width: 12, height: 12)
-        x += 18
+        let height = Design.ControlHeight.mini
+        let swatchSide: CGFloat = 12
+        var x = (height - swatchSide) / 2
+        swatch.frame = NSRect(x: x, y: x, width: swatchSide, height: swatchSide)
+        x += swatchSide + Design.Space.xs
         hex.frame.origin = NSPoint(x: x, y: ((height - hex.frame.height) / 2).rounded())
         x += hex.frame.width
         if !position.stringValue.isEmpty {
-            x += 8
+            x += Design.Space.sm
             position.frame.origin = NSPoint(x: x, y: ((height - position.frame.height) / 2).rounded())
             x += position.frame.width
         }
         if !copyKey.isHidden {
-            x += 8
+            x += Design.Space.sm
             let key = copyKey.intrinsicContentSize
-            copyKey.frame = NSRect(x: x, y: ((height - 16) / 2).rounded(), width: key.width - 2, height: 16)
-            x += copyKey.frame.width
+            let keyHeight: CGFloat = 16
+            copyKey.frame = NSRect(x: x, y: ((height - keyHeight) / 2).rounded(), width: max(keyHeight, key.width - 4), height: keyHeight)
+            x += copyKey.frame.width + Design.Space.xxs
+            copyLabel.frame.origin = NSPoint(x: x, y: ((height - copyLabel.frame.height) / 2).rounded())
+            x += copyLabel.frame.width
         }
-        x += 6
+        x += Design.Space.md - 2
         let width = max(Self.diameter, x)
         preferredSize = NSSize(width: width, height: Self.diameter + 8 + height)
         readout.frame = NSRect(x: ((width - x) / 2).rounded(), y: 0, width: x, height: height)
@@ -1294,15 +1273,13 @@ private final class LoupeView: NSView {
         let scale = window?.backingScaleFactor ?? 2
         let hairline = 1 / scale
 
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor(white: 0, alpha: 0.35)
-        shadow.shadowBlurRadius = 12
-        shadow.shadowOffset = NSSize(width: 0, height: -3)
-        shadow.set()
-        NSColor.black.setFill()
-        NSBezierPath(ovalIn: circle).fill()
-        NSGraphicsContext.restoreGraphicsState()
+        for shadow in Design.Floating.shadows {
+            NSGraphicsContext.saveGraphicsState()
+            shadow.nsShadow.set()
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: circle).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
 
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(ovalIn: circle).addClip()

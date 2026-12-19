@@ -4,7 +4,7 @@ import AppKit
 /// controls bar while it runs. Non-activating panels, so the app being recorded keeps focus.
 class RecordingBarPanel: NSPanel {
     static let height = Design.Bar.floatingHeight
-    private static let gap: CGFloat = 12
+    private static let gap = Design.Space.md
 
     let stack = NSStackView()
     private var area: NSRect = .zero
@@ -24,18 +24,12 @@ class RecordingBarPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         let background = BarBackground()
-        background.material = .popover
-        background.state = .active
-        background.blendingMode = .behindWindow
-        background.wantsLayer = true
-        background.layer?.cornerRadius = Design.Radius.lg
-        background.layer?.cornerCurve = .continuous
-        background.layer?.masksToBounds = true
+        Design.Floating.style(background, cornerRadius: Design.Radius.lg)
         contentView = background
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 2
+        stack.spacing = Design.Bar.itemSpacing
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Bar.inset, bottom: 0, right: Design.Bar.inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
@@ -67,14 +61,14 @@ class RecordingBarPanel: NSPanel {
             origin = NSPoint(x: frame.midX - size.width / 2, y: frame.minY)
         } else {
             origin = NSPoint(x: area.midX - size.width / 2, y: area.minY - Self.gap - size.height)
-            if origin.y < visible.minY + 8 {
+            if origin.y < visible.minY + Design.Space.sm {
                 origin.y = area.maxY + Self.gap
-                if origin.y + size.height > visible.maxY - 8 {
-                    origin.y = max(area.minY, visible.minY) + 20
+                if origin.y + size.height > visible.maxY - Design.Space.sm {
+                    origin.y = max(area.minY, visible.minY) + Design.Space.xl
                 }
             }
         }
-        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
+        origin.x = min(max(origin.x, visible.minX + Design.Space.sm), visible.maxX - size.width - Design.Space.sm)
         setFrame(NSRect(origin: origin, size: size), display: true)
         placedOrigin = origin
         invalidateShadow()
@@ -99,20 +93,18 @@ class RecordingBarPanel: NSPanel {
         }
     }
 
+    /// The divider between groups, with the stack's item spacing on each side making up the group gap.
     static func separator() -> NSView {
-        let line = NSBox()
-        line.boxType = .custom
-        line.borderWidth = 0
-        line.fillColor = .separatorColor
+        let line = BarDivider()
         line.translatesAutoresizingMaskIntoConstraints = false
         let holder = NSView()
         holder.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(line)
         NSLayoutConstraint.activate([
-            holder.widthAnchor.constraint(equalToConstant: 13),
-            holder.heightAnchor.constraint(equalToConstant: 20),
+            holder.widthAnchor.constraint(equalToConstant: Design.Bar.groupSpacing - Design.Bar.itemSpacing * 2 + 1),
+            holder.heightAnchor.constraint(equalToConstant: Design.Bar.dividerHeight),
             line.widthAnchor.constraint(equalToConstant: 1),
-            line.heightAnchor.constraint(equalToConstant: 20),
+            line.heightAnchor.constraint(equalToConstant: Design.Bar.dividerHeight),
             line.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
             line.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
         ])
@@ -120,23 +112,33 @@ class RecordingBarPanel: NSPanel {
     }
 }
 
-/// Draws a hairline that keeps the bar's edge crisp on backgrounds close to its own colour.
+/// The floating material with its hairline kept in step with the appearance.
 final class BarBackground: NSVisualEffectView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        updateBorder()
+        Design.Floating.updateHairline(self)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateBorder()
-    }
-
-    private func updateBorder() {
-        layer?.borderWidth = 1
-        layer?.borderColor = Design.Floating.hairlineColor(for: effectiveAppearance).cgColor
+        Design.Floating.updateHairline(self)
     }
 }
+
+/// A one-pixel line between groups of controls in every floating bar.
+final class BarDivider: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 1, height: Design.Bar.dividerHeight) }
+    override var allowsVibrancy: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        let pixel = 1 / (window?.backingScaleFactor ?? 2)
+        NSRect(x: ((bounds.width - pixel) / 2), y: 0, width: pixel, height: bounds.height).fill()
+    }
+}
+
+/// Size readouts in the bars: the selection size and the recording area.
+let barReadoutFont = Design.TextStyle(size: Design.Typography.labelEmphasis.size, weight: .medium, monospacedDigits: true).nsFont
 
 /// Borderless icon button with hover and pressed fills, an optional text label and an on state for toggles.
 /// Takes the first click, since the bars are rarely key.
@@ -184,8 +186,9 @@ class BarButton: NSButton {
 
     override var intrinsicContentSize: NSSize {
         var size = super.intrinsicContentSize
-        size.height = 32
-        size.width = label == nil && !showsChevron ? 32 : ceil(size.width) + (label == nil ? 14 : 20)
+        let side = Design.ControlHeight.regular
+        size.height = side
+        size.width = label == nil && !showsChevron ? side : ceil(size.width) + (label == nil ? 14 : 20)
         return size
     }
 
@@ -211,7 +214,8 @@ class BarButton: NSButton {
             if let armedTint {
                 fill = armedTint.withAlphaComponent(isHighlighted ? 0.24 : 0.14)
             } else if isEnabled {
-                fill = NSColor.labelColor.withAlphaComponent(Design.IconButton.fillAlpha(hovered: isHovered, pressed: isHighlighted))
+                let on = style == .toggle && isOn
+                fill = NSColor.labelColor.withAlphaComponent(Design.IconButton.fillAlpha(hovered: isHovered, pressed: isHighlighted, on: on))
             }
             layer?.backgroundColor = fill.cgColor
         }
@@ -230,13 +234,13 @@ class BarButton: NSButton {
     }
 
     func refresh() {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(Design.IconButton.Size.regular.symbolConfiguration)
         contentTintColor = tint
         let text = NSMutableAttributedString()
         if let label {
             text.append(NSAttributedString(string: label, attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: tint,
+                .font: Design.Typography.labelEmphasis.nsFont, .foregroundColor: tint,
             ]))
         }
         if showsChevron {
@@ -275,7 +279,7 @@ final class BarPrimaryButton: NSButton {
         setAccessibilityLabel(help)
         contentTintColor = .white
         if let title {
-            let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let font = Design.Typography.emphasis.nsFont
             let text = NSMutableAttributedString()
             if let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 8, weight: .bold).applying(.init(paletteColors: [.white]))) {
@@ -294,7 +298,7 @@ final class BarPrimaryButton: NSButton {
             imagePosition = .imageOnly
         }
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        heightAnchor.constraint(equalToConstant: Design.ControlHeight.regular).isActive = true
     }
 
     @available(*, unavailable)
@@ -304,7 +308,8 @@ final class BarPrimaryButton: NSButton {
 
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
-        return NSSize(width: attributedTitle.length == 0 ? 32 : ceil(size.width) + 26, height: 32)
+        let side = Design.ControlHeight.regular
+        return NSSize(width: attributedTitle.length == 0 ? side : ceil(size.width) + Design.Space.md * 2, height: side)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -316,7 +321,7 @@ final class BarPrimaryButton: NSButton {
             let color = isHighlighted ? (fill.blended(withFraction: 0.18, of: .black) ?? fill) : fill
             layer?.backgroundColor = color.cgColor
         }
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Design.IconButton.cornerRadius
         layer?.cornerCurve = .continuous
     }
 }
@@ -326,8 +331,8 @@ final class BarSegmentedControl: NSControl {
     private let titles: [String]
     private let thumb = CALayer()
     private var labels: [NSTextField] = []
-    private static let height: CGFloat = 26
-    private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let height = Design.ControlHeight.small
+    private static let font = Design.Typography.labelEmphasis.nsFont
 
     var selectedIndex = 0 {
         didSet {
@@ -348,7 +353,7 @@ final class BarSegmentedControl: NSControl {
         setAccessibilityValue(titles[0])
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: Self.height).isActive = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Design.Radius.sm
         layer?.cornerCurve = .continuous
         layer?.addSublayer(thumb)
         for title in titles {
@@ -408,7 +413,7 @@ final class BarSegmentedControl: NSControl {
             let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(dark ? 0.1 : 0.07).cgColor
             thumb.frame = CGRect(x: 2 + segmentWidth * CGFloat(selectedIndex), y: 2, width: segmentWidth, height: bounds.height - 4)
-            thumb.cornerRadius = 6
+            thumb.cornerRadius = Design.Radius.sm - 2
             thumb.cornerCurve = .continuous
             thumb.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.22) : NSColor.white).cgColor
             thumb.shadowColor = NSColor.black.cgColor

@@ -306,6 +306,9 @@ private final class BubbleView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture?.setAffineTransform(mirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
+        #if DEBUG
+        (picture as? CameraTestPattern)?.keepLabelReadable(mirrored: mirrored)
+        #endif
         CATransaction.commit()
     }
 
@@ -377,9 +380,7 @@ final class CameraBubbleBar: RecordingBarPanel {
         }
         size.target = self
         size.action = #selector(sizeChanged)
-        let sizeHolder = NSStackView(views: [size])
-        sizeHolder.edgeInsets = NSEdgeInsets(top: 0, left: 3, bottom: 0, right: 3)
-        for view in [circle, rounded, Self.separator(), sizeHolder, Self.separator(), mirror, off] as [NSView] {
+        for view in [circle, rounded, Self.separator(), size, Self.separator(), mirror, off] as [NSView] {
             stack.addArrangedSubview(view)
         }
         isMovableByWindowBackground = false
@@ -391,9 +392,9 @@ final class CameraBubbleBar: RecordingBarPanel {
         relayout()
         let screen = NSScreen.screens.first { $0.frame.intersects(bubble) } ?? NSScreen.main ?? NSScreen.screens[0]
         let visible = screen.visibleFrame
-        var origin = NSPoint(x: (bubble.midX - frame.width / 2).rounded(), y: bubble.minY + 10)
-        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - frame.width - 8)
-        origin.y = max(origin.y, visible.minY + 8)
+        var origin = NSPoint(x: (bubble.midX - frame.width / 2).rounded(), y: bubble.minY + Design.Space.md)
+        origin.x = min(max(origin.x, visible.minX + Design.Space.sm), visible.maxX - frame.width - Design.Space.sm)
+        origin.y = max(origin.y, visible.minY + Design.Space.sm)
         setFrameOrigin(origin)
     }
 
@@ -448,6 +449,11 @@ nonisolated private final class CameraTestPattern: CAGradientLayer {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    /// A real camera's mirror flips the scene; the fixture's caption stays readable in screenshots either way.
+    func keepLabelReadable(mirrored: Bool) {
+        label.setAffineTransform(mirrored ? CGAffineTransform(scaleX: -1, y: 1) : .identity)
     }
 
     override func layoutSublayers() {

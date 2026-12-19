@@ -71,6 +71,7 @@ final class RecordingFrameWindow: NSWindow {
             outline.strokeColor = NSColor.systemOrange.cgColor
             outline.lineDashPattern = [6, 4]
         }
+        outline.lineWidth = Self.lineWidth(style)
         updatePaths()
         CATransaction.commit()
     }
@@ -78,8 +79,7 @@ final class RecordingFrameWindow: NSWindow {
     /// The outline sits fully outside the area so it can't bleed into the edge pixels of the recording.
     private func updatePaths() {
         guard let bounds = contentView?.bounds else { return }
-        let width: CGFloat = style == .setup ? 1 : 2
-        outline.lineWidth = width
+        let width = Self.lineWidth(style)
         let stroke = areaRect.insetBy(dx: -width / 2, dy: -width / 2)
         outline.path = CGPath(rect: stroke, transform: nil)
         halo.path = CGPath(rect: areaRect.insetBy(dx: -width - 0.5, dy: -width - 0.5), transform: nil)
@@ -87,5 +87,10 @@ final class RecordingFrameWindow: NSWindow {
         hole.addRect(bounds)
         hole.addRect(areaRect)
         dim.path = hole
+    }
+
+    /// A fine white edge while choosing; a firmer coloured frame once recording, still thin enough to read as a frame.
+    private static func lineWidth(_ style: Style) -> CGFloat {
+        style == .setup ? 1 : 1.5
     }
 }

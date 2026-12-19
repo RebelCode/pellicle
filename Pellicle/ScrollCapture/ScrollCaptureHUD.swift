@@ -36,7 +36,7 @@ final class ScrollCaptureHUD: NSPanel {
     }
 
     static let width: CGFloat = 340
-    private static let inset: CGFloat = 8
+    private static let inset = Design.Bar.inset
     private static var innerWidth: CGFloat { width - inset * 2 }
 
     var onStart: (() -> Void)?
@@ -87,39 +87,33 @@ final class ScrollCaptureHUD: NSPanel {
 
     private func build() {
         let background = BarBackground()
-        background.material = .popover
-        background.state = .active
-        background.blendingMode = .behindWindow
-        background.wantsLayer = true
-        background.layer?.cornerRadius = 14
-        background.layer?.cornerCurve = .continuous
-        background.layer?.masksToBounds = true
+        Design.Floating.style(background, cornerRadius: Design.Radius.lg)
         contentView = background
 
         messageIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
         messageIcon.contentTintColor = .systemOrange
         messageIcon.setContentHuggingPriority(.required, for: .horizontal)
-        messageLabel.font = .systemFont(ofSize: 12)
+        let textInset = Design.Space.md - Self.inset
+        messageLabel.font = Design.Typography.label.nsFont
         messageLabel.textColor = .secondaryLabelColor
-        messageLabel.preferredMaxLayoutWidth = Self.innerWidth - 16 - 18
+        messageLabel.preferredMaxLayoutWidth = Self.innerWidth - textInset * 2 - 18
         messageRow.orientation = .horizontal
         messageRow.alignment = .firstBaseline
-        messageRow.spacing = 6
-        messageRow.edgeInsets = NSEdgeInsets(top: 2, left: 8, bottom: 0, right: 8)
+        messageRow.spacing = Design.Space.xs
+        messageRow.edgeInsets = NSEdgeInsets(top: 2, left: textInset, bottom: 0, right: textInset)
         messageRow.addArrangedSubview(messageIcon)
         messageRow.addArrangedSubview(messageLabel)
 
-        let helpText = NSTextField(wrappingLabelWithString:
-            "Auto-scroll needs Accessibility access so Pellicle can scroll the content for you. Turn on Pellicle in System Settings › Privacy & Security › Accessibility.")
-        helpText.font = .systemFont(ofSize: 11)
+        let helpText = NSTextField(labelWithString: "Auto-scroll needs Accessibility access.")
+        helpText.font = Design.Typography.label.nsFont
         helpText.textColor = .secondaryLabelColor
-        helpText.preferredMaxLayoutWidth = Self.innerWidth - 16
-        let openSettings = LinkButton(title: "Open Accessibility Settings", target: self, action: #selector(openAccessibilitySettings))
-        helpStack.orientation = .vertical
-        helpStack.alignment = .leading
-        helpStack.spacing = 4
-        helpStack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 0, right: 8)
+        let openSettings = LinkButton(title: "Open Settings", target: self, action: #selector(openAccessibilitySettings))
+        openSettings.toolTip = "System Settings › Privacy & Security › Accessibility"
+        helpStack.orientation = .horizontal
+        helpStack.alignment = .firstBaseline
+        helpStack.spacing = Design.Space.xs
+        helpStack.edgeInsets = NSEdgeInsets(top: 2, left: textInset, bottom: 0, right: textInset)
         helpStack.addArrangedSubview(helpText)
         helpStack.addArrangedSubview(openSettings)
         helpStack.isHidden = true
@@ -131,13 +125,13 @@ final class ScrollCaptureHUD: NSPanel {
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        readout.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        readout.font = Self.readoutFont(started: false)
         readout.lineBreakMode = .byClipping
         readout.setContentCompressionResistancePriority(.required, for: .horizontal)
         readout.setContentHuggingPriority(.required, for: .horizontal)
         let status = NSStackView(views: [dot, spinner, readout])
-        status.spacing = 7
-        status.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
+        status.spacing = Design.Space.sm
+        status.edgeInsets = NSEdgeInsets(top: 0, left: textInset, bottom: 0, right: 0)
         status.setAccessibilityElement(true)
         status.setAccessibilityRole(.staticText)
         NSLayoutConstraint.activate([
@@ -160,15 +154,14 @@ final class ScrollCaptureHUD: NSPanel {
         let bar = NSStackView(views: [status, spacer, autoButton, cancelButton, RecordingBarPanel.separator(), startButton, doneButton])
         bar.orientation = .horizontal
         bar.alignment = .centerY
-        bar.spacing = 2
-        bar.setCustomSpacing(6, after: status)
+        bar.spacing = Design.Bar.itemSpacing
         bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.heightAnchor.constraint(equalToConstant: RecordingBarPanel.height - Self.inset * 2 + 4).isActive = true
+        bar.heightAnchor.constraint(equalToConstant: Design.ControlHeight.regular).isActive = true
 
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: Self.inset, left: Self.inset, bottom: Self.inset - 2, right: Self.inset)
+        stack.spacing = Design.Space.sm
+        stack.edgeInsets = NSEdgeInsets(top: Self.inset, left: Self.inset, bottom: Self.inset, right: Self.inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         for view in [preview, gauge, messageRow, helpStack, bar] as [NSView] {
             stack.addArrangedSubview(view)
@@ -213,7 +206,7 @@ final class ScrollCaptureHUD: NSPanel {
         case .capturing, .autoScrolling: hasFrames ? Self.lengthText(next.length) : "Starting…"
         }
         readout.textColor = hasFrames || finishing ? .labelColor : .secondaryLabelColor
-        readout.font = .monospacedDigitSystemFont(ofSize: 13, weight: started ? .semibold : .medium)
+        readout.font = Self.readoutFont(started: started)
         readout.superview?.setAccessibilityLabel(hasFrames
             ? "\(Self.lengthText(next.length)), \(next.frames) \(next.frames == 1 ? "frame" : "frames")"
             : readout.stringValue)
@@ -243,6 +236,10 @@ final class ScrollCaptureHUD: NSPanel {
         autoButton.setAccessibilityLabel(autoButton.toolTip)
 
         if next != previous || image != nil { resizeToFit() }
+    }
+
+    private static func readoutFont(started: Bool) -> NSFont {
+        started ? Design.TextStyle(size: Design.Typography.emphasis.size, weight: .semibold, monospacedDigits: true).nsFont : barReadoutFont
     }
 
     private static func lengthText(_ pixels: Int) -> String {
@@ -339,7 +336,7 @@ private final class LinkButton: NSButton {
         self.action = action
         isBordered = false
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.linkColor,
+            .font: Design.Typography.labelEmphasis.nsFont, .foregroundColor: NSColor.linkColor,
         ])
     }
 
@@ -373,8 +370,8 @@ private final class StitchPreview: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         heightConstraint = heightAnchor.constraint(equalToConstant: Self.verticalHeight)
         heightConstraint?.isActive = true
-        // Concentric with the panel: its 14 pt radius less the 8 pt inset.
-        layer?.cornerRadius = 6
+        // Concentric with the panel: its radius less the inset.
+        layer?.cornerRadius = Design.Radius.lg - Design.Bar.inset
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         clip.masksToBounds = true
@@ -383,7 +380,7 @@ private final class StitchPreview: NSView {
         content.anchorPoint = .zero
         clip.addSublayer(content)
         layer?.addSublayer(clip)
-        border.cornerRadius = 6
+        border.cornerRadius = Design.Radius.lg - Design.Bar.inset
         border.cornerCurve = .continuous
         layer?.addSublayer(border)
         setAccessibilityElement(true)
@@ -482,8 +479,8 @@ private final class StitchPreview: NSView {
     private func updateColors() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         layer?.backgroundColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.06 : 0.04).cgColor
-        border.borderWidth = 1 / (window?.backingScaleFactor ?? 2)
-        border.borderColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.14 : 0.12).cgColor
+        border.borderWidth = Design.Floating.hairlineWidth
+        border.borderColor = Design.Floating.hairlineColor(for: effectiveAppearance).cgColor
     }
 }
 
