@@ -92,9 +92,14 @@ public struct KeystrokeFeed: Sendable {
         self.mode = mode
     }
 
-    /// Updates the display for a press; false when the press isn't shown.
+    /// Updates the display for a press; false when the press isn't shown. While a password field has focus no press
+    /// is shown, and what was showing is cleared, so no part of a password reaches the recording.
     @discardableResult
-    public mutating func receive(_ keystroke: Keystroke, at date: Date) -> Bool {
+    public mutating func receive(_ keystroke: Keystroke, at date: Date, secureInput: Bool = false) -> Bool {
+        if secureInput {
+            clear()
+            return false
+        }
         guard !KeystrokeLabels.isModifierKey(keystroke.keyCode) else { return false }
         let recent = lastAt.map { date.timeIntervalSince($0) } ?? .infinity
         let typing = !keystroke.isShortcut && !keystroke.isSpecialKey

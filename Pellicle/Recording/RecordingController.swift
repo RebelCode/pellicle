@@ -512,7 +512,7 @@ final class RecordingController {
         }
         #endif
         let monitor = KeystrokeMonitor()
-        monitor.onKey = { [weak overlay] in overlay?.receive($0) }
+        monitor.onKey = { [weak overlay] in overlay?.receive($0, secureInput: $1) }
         if monitor.start() {
             keystrokeOverlay = overlay
             keystrokeMonitor = monitor

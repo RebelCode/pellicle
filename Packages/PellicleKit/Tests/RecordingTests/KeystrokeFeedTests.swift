@@ -114,6 +114,21 @@ struct KeystrokeFeedTests {
         #expect(text.hasSuffix("0123"))
     }
 
+    @Test func secureInputShowsNothingAndClearsWhatWasShown() {
+        for mode in KeystrokeFeed.Mode.allCases {
+            var feed = KeystrokeFeed(mode: mode)
+            feed.receive(key(1, "s", nil, [.command]), at: start)
+            let typed = feed.receive(key(0, "a"), at: start.addingTimeInterval(0.1), secureInput: true)
+            #expect(!typed)
+            let option = feed.receive(key(0, "a", "å", [.option]), at: start.addingTimeInterval(0.2), secureInput: true)
+            #expect(!option)
+            #expect(feed.display == nil)
+            let after = feed.receive(key(0, "a"), at: start.addingTimeInterval(0.3))
+            #expect(after == (mode == .allKeys))
+            if mode == .allKeys { #expect(feed.display == .text("a")) }
+        }
+    }
+
     @Test func spaceOnItsOwnIsAKey() {
         var feed = KeystrokeFeed(mode: .allKeys)
         feed.receive(key(49, " "), at: start)

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import OSLog
 import Recording
 
@@ -24,9 +25,28 @@ enum KeystrokeAccess {
     }
 }
 
+/// Whether a password field has focus: macOS's secure input is on, or the focused element is a secure text field.
+/// An app that doesn't answer in time counts as not secure, so keys keep showing everywhere else.
+enum SecureInput {
+    static var isActive: Bool {
+        if IsSecureEventInputEnabled() { return true }
+        guard AXIsProcessTrusted() else { return false }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        let element = focused as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.05)
+        var subrole: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success else { return false }
+        return subrole as? String == kAXSecureTextFieldSubrole
+    }
+}
+
 /// Listens to key presses anywhere, without being able to change or block them.
 final class KeystrokeMonitor {
-    var onKey: ((Keystroke) -> Void)?
+    var onKey: ((Keystroke, _ secureInput: Bool) -> Void)?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
 
@@ -79,7 +99,7 @@ final class KeystrokeMonitor {
         onKey?(Keystroke(
             keyCode: key.keyCode, base: key.characters(byApplyingModifiers: []) ?? "",
             typed: key.characters ?? "", modifiers: modifiers
-        ))
+        ), SecureInput.isActive)
     }
 }
 
@@ -124,8 +144,14 @@ final class KeystrokeOverlayWindow: NSWindow {
         orderOut(nil)
     }
 
-    func receive(_ keystroke: Keystroke, at date: Date = Date()) {
-        guard feed.receive(keystroke, at: date), let display = feed.display else { return }
+    func receive(_ keystroke: Keystroke, at date: Date = Date(), secureInput: Bool = false) {
+        guard feed.receive(keystroke, at: date, secureInput: secureInput), let display = feed.display else {
+            if secureInput {
+                hideTask?.cancel()
+                view.disappear()
+            }
+            return
+        }
         let appearing = view.alphaValue < 1
         view.show(display, avoiding: obstacle?().map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY) })
         if appearing { view.appear() }
