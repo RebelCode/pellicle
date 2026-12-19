@@ -109,6 +109,24 @@ enum Design {
         }
     }
 
+    /// The chosen option in a group of options: a raised knob on a recessed track. Toggles use the icon
+    /// button's on fill, colour picks an accent ring and the active tool an accent fill.
+    enum Segment {
+        static let trackAlpha: CGFloat = 0.07
+        static let inset: CGFloat = 2
+        static let knobRadius = Radius.sm - inset
+        static let shadow = Shadow(y: 0.5, blur: 1, opacity: 0.12)
+        /// Options that aren't chosen stay near full contrast, a step under the chosen one.
+        static let idleAlpha: CGFloat = 0.78
+
+        /// White in light, white at 0.18 in dark.
+        static var fill: NSColor {
+            NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.18) : .white
+            }
+        }
+    }
+
     /// One glyph per action across Quick Access, pin, History and the editor.
     enum Symbol {
         static let copy = "doc.on.doc"
@@ -117,6 +135,7 @@ enum Design {
         static let pin = "pin"
         static let close = "xmark"
         static let ocr = "text.viewfinder"
+        static let editVideo = "film"
         static let reveal = "folder"
         static let delete = "trash"
     }

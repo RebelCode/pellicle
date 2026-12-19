@@ -22,7 +22,7 @@ struct VideoEditorView: View {
             Divider()
             TimelineRow(model: model, timeline: timeline)
                 .padding(.horizontal, Design.Space.lg)
-                .padding(.top, Design.Space.sm)
+                .padding(.top, Design.Space.md)
                 .background(.bar)
             ControlsRow(model: model, actions: actions)
         }
@@ -113,49 +113,39 @@ private struct TimelineRow: View {
     let timeline: VideoTimelineView
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: Design.Space.md) {
+        HStack(spacing: Design.Space.md) {
             PlayButton(isPlaying: model.isPlaying) { model.togglePlayback() }
-                .frame(height: VideoTimelineView.stripLane)
                 .disabled(model.isExporting)
             Text(model.isScrubbing ? Timecode.string(model.currentTime) : Timecode.string(model.currentTime, fractionDigits: 0))
                 .font(Design.Typography.labelEmphasis.font.monospacedDigit())
                 .frame(minWidth: 48, alignment: .trailing)
-                .frame(height: VideoTimelineView.stripLane)
                 .help("Playhead")
             TimelineRepresentable(view: timeline)
-                .frame(height: VideoTimelineView.bubbleLane + VideoTimelineView.stripLane)
-                .overlay(alignment: .topTrailing) { ResetTrimButton(model: model) }
+                .frame(height: VideoTimelineView.stripLane)
             Text(model.isScrubbing ? Timecode.string(model.trim.length) : Timecode.duration(model.trim.length))
                 .font(Design.Typography.labelEmphasis.font.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 48, alignment: .leading)
-                .frame(height: VideoTimelineView.stripLane)
                 .help(model.trim.isFullLength() ? "Length" : "Length after trimming, from \(Timecode.duration(model.duration))")
         }
     }
 }
 
-/// Shows only once something is trimmed, above the end of the strip, and steps aside while a handle is dragged.
+/// Sits in the export row once something is trimmed.
 private struct ResetTrimButton: View {
     let model: VideoEditorModel
 
     var body: some View {
-        let visible = !model.trim.isFullLength() && !model.isScrubbing && !model.isExporting
         Button {
             withAnimation(.snappy(duration: Motion.layout)) { model.resetTrim() }
         } label: {
             Label("Reset Trim", systemImage: "arrow.uturn.backward")
                 .font(Design.Typography.labelEmphasis.font)
-                .foregroundStyle(.secondary)
                 .padding(.horizontal, Design.Space.sm)
         }
-        .buttonStyle(IconButtonStyle(size: .mini))
+        .buttonStyle(IconButtonStyle(size: .small))
         .help("Keep the whole recording. ⌘Z undoes a trim.")
         .fixedSize()
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
-        .accessibilityHidden(!visible)
-        .animation(.easeOut(duration: Motion.layout), value: visible)
     }
 }
 
@@ -208,6 +198,10 @@ private struct ControlsRow: View {
                     .transition(.opacity)
             } else {
                 HStack(spacing: Design.Space.md) {
+                    if !model.trim.isFullLength() {
+                        ResetTrimButton(model: model)
+                            .transition(.opacity)
+                    }
                     Picker("Format", selection: $model.format) {
                         ForEach(VideoExportFormat.allCases) { Text($0.title).tag($0) }
                     }
@@ -228,6 +222,7 @@ private struct ControlsRow: View {
                     .help("Export options")
                     .popover(isPresented: $model.showsExportOptions, arrowEdge: .top) {
                         ExportOptions(model: model)
+                            .presentationBackground(Color(nsColor: .windowBackgroundColor))
                     }
                     Divider().frame(height: Design.Bar.dividerHeight)
                     ExportButtons(
@@ -244,6 +239,7 @@ private struct ControlsRow: View {
             }
         }
         .animation(.easeOut(duration: Motion.layout), value: model.isExporting)
+        .animation(.easeOut(duration: Motion.hover), value: model.trim.isFullLength())
     }
 }
 
@@ -287,7 +283,7 @@ private struct AudioControl: View {
                 Text("No audio")
                     .font(Design.Typography.label.font)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.tertiary)
             .help("This recording has no sound")
         }
     }

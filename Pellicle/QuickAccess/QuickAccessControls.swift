@@ -58,12 +58,16 @@ final class InfoBadge: NSView {
 /// Covers the card while a recording converts to GIF, with a button that cancels the conversion.
 final class ProgressCover: NSView {
     private let title = NSTextField(labelWithString: "Converting to GIF")
+    private let percent = NSTextField(labelWithString: "0%")
     private let track = CALayer()
     private let fill = CALayer()
     private let cancelButton: QuickAccessButton
 
     var progress: Double = 0 {
-        didSet { needsLayout = true }
+        didSet {
+            percent.stringValue = "\(Int((min(max(progress, 0), 1) * 100).rounded(.down)))%"
+            needsLayout = true
+        }
     }
 
     init(onCancel: @escaping () -> Void) {
@@ -74,6 +78,9 @@ final class ProgressCover: NSView {
         title.textColor = .white
         title.alignment = .center
         addSubview(title)
+        percent.font = Design.Typography.caption.nsFont
+        percent.textColor = NSColor(white: 1, alpha: 0.8)
+        addSubview(percent)
         track.backgroundColor = NSColor(white: 1, alpha: 0.22).cgColor
         fill.backgroundColor = NSColor.white.cgColor
         layer?.addSublayer(track)
@@ -91,15 +98,21 @@ final class ProgressCover: NSView {
         title.sizeToFit()
         let inset = QuickAccessButton.cornerInset
         cancelButton.setFrameOrigin(NSPoint(x: inset, y: bounds.maxY - inset - cancelButton.frame.height))
-        let width = min(bounds.width - 48, 160)
+        // The bar and its percentage sit centred as one line under the title.
+        percent.sizeToFit()
+        let percentWidth = ceil(("100%" as NSString).size(withAttributes: [.font: Design.Typography.caption.nsFont]).width)
+        let width = min(bounds.width - 48 - percentWidth - Design.Space.sm, 140)
         let barHeight: CGFloat = 4
         let gap = Design.Space.sm
-        let block = title.frame.height + gap + barHeight
+        let block = title.frame.height + gap + percent.frame.height
         let top = ((bounds.height + block) / 2).rounded()
         title.frame = NSRect(x: 0, y: top - title.frame.height, width: bounds.width, height: title.frame.height)
+        let barX = ((bounds.width - width - Design.Space.sm - percentWidth) / 2).rounded()
+        let lineMid = top - block + percent.frame.height / 2
+        percent.frame = NSRect(x: barX + width + Design.Space.sm, y: top - block, width: percentWidth, height: percent.frame.height)
         CATransaction.begin()
         CATransaction.setAnimationDuration(Motion.layout)
-        track.frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: top - block, width: width, height: barHeight)
+        track.frame = CGRect(x: barX, y: (lineMid - barHeight / 2).rounded(), width: width, height: barHeight)
         track.cornerRadius = barHeight / 2
         fill.cornerRadius = barHeight / 2
         fill.frame = CGRect(x: 0, y: 0, width: max(barHeight, width * min(max(progress, 0), 1)), height: barHeight)
@@ -107,30 +120,35 @@ final class ProgressCover: NSView {
     }
 }
 
-/// Shown while a swipe away from the screen edge would save the card.
+/// Shown while a swipe away from the screen edge would save the card: the Copy and Save pill style, which
+/// grows to full size and takes the accent once letting go would save.
 final class SwipeHint: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     private let badge = NSView()
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "Save")
+    private var isArmed = false
+    private static let ink = NSColor(white: 0.08, alpha: 0.92)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         alphaValue = 0
         badge.wantsLayer = true
-        badge.layer?.backgroundColor = NSColor(white: 0, alpha: 0.6).cgColor
+        badge.layer?.backgroundColor = NSColor(white: 1, alpha: 0.92).cgColor
         badge.layer?.cornerCurve = .continuous
+        if let layer = badge.layer { Design.Floating.contactShadow.apply(to: layer) }
         let font = Design.Typography.emphasis.nsFont
         icon.image = NSImage(systemSymbolName: Design.Symbol.save, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .semibold, scale: .small))
-        icon.contentTintColor = .white
+            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .semibold))
+        icon.contentTintColor = Self.ink
         label.font = font
-        label.textColor = .white
+        label.textColor = Self.ink
         badge.addSubview(icon)
         badge.addSubview(label)
         addSubview(badge)
+        applyScale(animated: false)
     }
 
     @available(*, unavailable)
@@ -150,12 +168,38 @@ final class SwipeHint: NSView {
         badge.layer?.cornerRadius = Design.Radius.capsule(height: height)
         icon.frame = NSRect(x: padding, y: ((height - iconSize.height) / 2).rounded(), width: iconSize.width, height: iconSize.height)
         label.frame.origin = NSPoint(x: padding + iconSize.width + gap, y: ((height - label.frame.height) / 2).rounded())
+        applyScale(animated: false)
     }
 
     func update(progress: CGFloat, armed: Bool) {
         alphaValue = min(max((progress - 0.2) / 0.8, 0), 1)
-        badge.layer?.backgroundColor = (armed ? NSColor.controlAccentColor.withAlphaComponent(0.92) : NSColor(white: 0, alpha: 0.6)).cgColor
-        needsLayout = true
+        guard armed != isArmed else { return }
+        isArmed = armed
+        let ink = armed ? NSColor.white : Self.ink
+        icon.contentTintColor = ink
+        label.textColor = ink
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Motion.hover)
+        badge.layer?.backgroundColor = (armed ? NSColor.controlAccentColor : NSColor(white: 1, alpha: 0.92)).cgColor
+        CATransaction.commit()
+        applyScale(animated: true)
+    }
+
+    /// 90% while the swipe is short of saving, full size once it would save, scaled about the pill's centre.
+    private func applyScale(animated: Bool) {
+        guard let layer = badge.layer else { return }
+        let scale: CGFloat = isArmed ? 1 : 0.9
+        let size = badge.bounds.size
+        let transform = CATransform3DConcat(
+            CATransform3DConcat(CATransform3DMakeTranslation(-size.width / 2, -size.height / 2, 0), CATransform3DMakeScale(scale, scale, 1)),
+            CATransform3DMakeTranslation(size.width / 2, size.height / 2, 0)
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || Motion.reduced)
+        CATransaction.setAnimationDuration(Motion.hover)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        layer.transform = transform
+        CATransaction.commit()
     }
 }
 
@@ -180,6 +224,19 @@ final class QuickAccessButton: NSButton {
             .withSymbolConfiguration(Design.IconButton.Size.mini.symbolConfiguration)
         imagePosition = .imageOnly
         contentTintColor = NSColor(white: 1, alpha: 0.95)
+        configure(help: help)
+    }
+
+    /// A corner button that names its action in a short word where no symbol reads clearly, such as GIF.
+    init(text: String, help: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        style = .glass
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.cornerSize, height: Self.cornerSize))
+        let size = Design.IconButton.Size.mini
+        attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: size.symbolPointSize, weight: size.symbolWeight.appKit),
+            .foregroundColor: NSColor(white: 1, alpha: 0.95),
+        ])
         configure(help: help)
     }
 

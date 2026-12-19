@@ -44,11 +44,13 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private let border = CALayer()
 
     private let controls = NSView()
-    private let infoBadge = InfoBadge()
+    /// What the capture is, in plain type on the bottom edge while the controls show: pixel size, length or GIF.
+    private let caption = NSTextField(labelWithString: "")
     private let durationBadge = InfoBadge()
     private lazy var progressCover = ProgressCover { [weak self] in self?.panel?.onCancelConversion?() }
     private let swipeHint = SwipeHint()
     private var contentPixelSize = CGSize.zero
+    private var videoLength: String?
     private var mouseDownPoint: NSPoint?
     private var hoverTracking: NSTrackingArea?
 
@@ -87,23 +89,19 @@ final class QuickAccessView: NSView, NSDraggingSource {
             contentPixelSize = CGSize(width: image.width, height: image.height)
         }
         buildControls()
-        addSubview(infoBadge)
         addSubview(durationBadge)
         addSubview(swipeHint)
         addSubview(progressCover)
         progressCover.isHidden = true
         durationBadge.isHidden = true
-        if capture.isGIF { durationBadge.set(text: "GIF", symbol: nil) }
+        if capture.isGIF {
+            durationBadge.set(text: "GIF", symbol: nil)
+            setCaption("GIF")
+        }
         if let image = capture.image {
             let pointWidth = CGFloat(image.width) / capture.scale
-            infoBadge.set(
-                text: Dimensions.pixels(image.width, image.height),
-                detail: Dimensions.scaleSuffix(pixelWidth: image.width, pointWidth: pointWidth),
-                symbol: nil
-            )
+            setCaption(Dimensions.pixels(image.width, image.height), detail: Dimensions.scaleSuffix(pixelWidth: image.width, pointWidth: pointWidth))
         }
-        infoBadge.alphaValue = 0
-        infoBadge.isHidden = capture.image == nil
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(capture.isVideo ? "Recording thumbnail" : "Screenshot thumbnail")
@@ -154,7 +152,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
         let shade = NSColor(white: 0, alpha: 0.32).cgColor
         let clear = NSColor(white: 0, alpha: 0).cgColor
         topScrim.colors = [clear, shade]
-        bottomScrim.colors = [shade, clear]
+        // Deeper at the bottom edge, where the caption sits on the capture.
+        bottomScrim.colors = [NSColor(white: 0, alpha: 0.5).cgColor, NSColor(white: 0, alpha: 0.2).cgColor, clear]
+        bottomScrim.locations = [0, 0.5, 1]
         for gradient in [topScrim, bottomScrim] {
             gradient.startPoint = CGPoint(x: 0.5, y: 0)
             gradient.endPoint = CGPoint(x: 0.5, y: 1)
@@ -218,19 +218,10 @@ final class QuickAccessView: NSView, NSDraggingSource {
         layoutControls()
         progressCover.frame = card
         swipeHint.frame = card
-        infoBadge.setFrameOrigin(NSPoint(x: card.minX + QuickAccessButton.cornerInset, y: card.minY + badgeInset))
-        durationBadge.setFrameOrigin(durationBadgeOrigin(in: card))
-    }
-
-    /// Badges sit on the same centre line as the corner buttons beside them.
-    private var badgeInset: CGFloat {
-        QuickAccessButton.cornerInset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
-    }
-
-    /// Bottom right, moved left of the edit button while the controls show so the two never overlap.
-    private func durationBadgeOrigin(in card: NSRect) -> NSPoint {
-        let editRoom = capture.isVideo && isHovering && !isConverting ? QuickAccessButton.cornerSize + Design.Space.xs : 0
-        return NSPoint(x: card.maxX - QuickAccessButton.cornerInset - editRoom - durationBadge.frame.width, y: card.minY + badgeInset)
+        durationBadge.setFrameOrigin(NSPoint(
+            x: card.maxX - QuickAccessButton.cornerInset - durationBadge.frame.width,
+            y: card.minY + QuickAccessButton.cornerInset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
+        ))
     }
 
     override func updateTrackingAreas() {
@@ -254,9 +245,16 @@ final class QuickAccessView: NSView, NSDraggingSource {
             contentPixelSize = CGSize(width: poster.width, height: poster.height)
             setThumbnail(poster)
         }
-        if let duration, !capture.isGIF {
+        if let duration {
             let total = Int(duration.rounded())
-            durationBadge.set(text: String(format: "%d:%02d", total / 60, total % 60), symbol: "video.fill")
+            let length = String(format: "%d:%02d", total / 60, total % 60)
+            videoLength = length
+            if capture.isGIF {
+                setCaption("GIF", detail: length)
+            } else {
+                durationBadge.set(text: length, symbol: "video.fill")
+                setCaption(length)
+            }
         }
         durationBadge.isHidden = isConverting || (!capture.isGIF && duration == nil)
         needsLayout = true
@@ -270,6 +268,17 @@ final class QuickAccessView: NSView, NSDraggingSource {
 
     private enum Corner { case topLeft, topRight, bottomRight }
 
+    private func setCaption(_ text: String, detail: String? = nil) {
+        let font = Design.Typography.caption.nsFont
+        let title = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.95)])
+        if let detail {
+            title.append(NSAttributedString(string: " \(detail)", attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.62)]))
+        }
+        caption.attributedStringValue = title
+        caption.sizeToFit()
+        needsLayout = true
+    }
+
     private func buildControls() {
         controls.subviews.forEach { $0.removeFromSuperview() }
         controls.wantsLayer = true
@@ -277,9 +286,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
         cornerButtons = [(QuickAccessButton(symbol: Design.Symbol.close, help: "Close") { [weak self] in self?.perform(.close, keepOpen: false) }, .topLeft)]
         if capture.isVideo {
             if !capture.isGIF {
-                cornerButtons.append((QuickAccessButton(symbol: "photo.stack", help: "Convert to GIF") { [weak self] in self?.convertToGIF() }, .topRight))
+                cornerButtons.append((QuickAccessButton(text: "GIF", help: "Convert to GIF") { [weak self] in self?.convertToGIF() }, .topRight))
             }
-            cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.annotate, help: "Edit Video") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
+            cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.editVideo, help: "Edit Video") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
         } else {
             cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.pin, help: "Pin to Screen") { [weak self] in self?.perform(.pin, keepOpen: false) }, .topRight))
             cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.annotate, help: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
@@ -294,7 +303,19 @@ final class QuickAccessView: NSView, NSDraggingSource {
         ]
         cornerButtons.forEach { controls.addSubview($0.0) }
         pills.forEach { controls.addSubview($0) }
+        caption.wantsLayer = true
+        caption.shadow = Self.captionShadow
+        controls.addSubview(caption)
         layoutControls()
+    }
+
+    /// A soft halo that keeps the caption legible where the capture is light under the bottom shade.
+    private static var captionShadow: NSShadow {
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor(white: 0, alpha: 0.5)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = .zero
+        return shadow
     }
 
     private func layoutControls() {
@@ -310,6 +331,11 @@ final class QuickAccessView: NSView, NSDraggingSource {
             }
             button.setFrameOrigin(origin)
         }
+        // Bottom left, on the centre line of the corner button beside it, and only when it clears that button.
+        let captionX = inset + Design.Space.xxs / 2
+        let captionRoom = bounds.width - captionX - inset - QuickAccessButton.cornerSize - Design.Space.sm
+        caption.setFrameOrigin(NSPoint(x: captionX, y: (inset + (QuickAccessButton.cornerSize - caption.frame.height) / 2).rounded()))
+        caption.isHidden = caption.frame.width > captionRoom
         let gap = Design.Space.sm
         let total = pills.reduce(-gap) { $0 + $1.frame.width + gap }
         var x = ((bounds.width - total) / 2).rounded()
@@ -338,18 +364,17 @@ final class QuickAccessView: NSView, NSDraggingSource {
         bottomScrim.opacity = visible ? 1 : 0
         CATransaction.commit()
         let alpha: CGFloat = visible ? 1 : 0
+        // The rest-state badge hands over to the caption, which says the same thing in the controls' layer.
         if animated {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 controls.animator().alphaValue = alpha
-                if capture.image != nil { infoBadge.animator().alphaValue = alpha }
-                durationBadge.animator().setFrameOrigin(durationBadgeOrigin(in: cardRect))
+                durationBadge.animator().alphaValue = 1 - alpha
             }
         } else {
             controls.alphaValue = alpha
-            if capture.image != nil { infoBadge.alphaValue = alpha }
-            durationBadge.setFrameOrigin(durationBadgeOrigin(in: cardRect))
+            durationBadge.alphaValue = 1 - alpha
         }
     }
 
@@ -357,7 +382,6 @@ final class QuickAccessView: NSView, NSDraggingSource {
         swipeHint.update(progress: progress, armed: armed)
         guard isHovering, !isConverting else { return }
         controls.alphaValue = max(0, 1 - progress * 2)
-        if capture.image != nil { infoBadge.alphaValue = controls.alphaValue }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -584,6 +608,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
         progressCover.isHidden = true
         durationBadge.set(text: "GIF", symbol: nil)
         durationBadge.isHidden = false
+        setCaption("GIF", detail: videoLength)
         buildControls()
         updateAccessibilityActions()
         needsLayout = true

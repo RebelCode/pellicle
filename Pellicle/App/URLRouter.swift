@@ -394,8 +394,13 @@ enum URLRouter {
                     try? FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try FileManager.default.copyItem(at: url, to: DebugRecording.unusedURL(like: out))
                 }
-                let capture = Capture(kind: .video(url, gifURL: nil), sourceRect: area.map { CGRect(origin: .zero, size: $0) })
-                if gif {
+                let sourceRect = area.map { CGRect(origin: .zero, size: $0) }
+                let capture = Capture(kind: .video(url, gifURL: nil), sourceRect: sourceRect)
+                if gif && hover {
+                    let target = url.deletingPathExtension().appendingPathExtension("gif")
+                    try await GIFConverter.convert(video: url, to: target, fps: 10, maxWidth: 480) { _ in }
+                    QuickAccessController.shared.show(Capture(kind: .video(url, gifURL: target), sourceRect: sourceRect), forceHover: true)
+                } else if gif {
                     QuickAccessController.shared.deliverRecordedGIF(capture)
                 } else {
                     QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: progress)
