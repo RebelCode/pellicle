@@ -14,13 +14,13 @@
 ## Features
 
 - Capture an area, a window, the full screen or the previous area. The area picker has a magnifier, live dimensions, Space to move the selection and arrow keys to nudge it. Hold Control as you confirm to copy the capture instead of running the usual after-capture actions.
-- All-In-One: one shortcut opens the area picker with a mode bar for area, window, fullscreen, scrolling, text, video and GIF, on the area you used last. Press A, W, F, S, T, R or G to switch modes.
+- All-in-One: one shortcut opens the area picker with a mode bar for area, window, full screen, scrolling, text, video and GIF, on the area you used last. Press A, W, F, S, T, R or G to switch modes.
 - Self-timer of 3, 5 or 10 seconds, so menus and hover states can be set up before the shot.
 - Shortcuts that capture an area and then copy, save, annotate or pin it, whatever the after-capture settings say.
 - Save as PNG, JPEG, WebP or HEIC with a quality setting, optionally downscaled from Retina to 1x, and have Pellicle ask for a file name after each capture.
 - A floating thumbnail after each capture: copy, save, annotate, pin or drag the file straight into another app.
-- Annotate with arrows, lines, shapes, text, highlighter, pen, numbered steps, pixelate, blur, spotlight and crop. Zoom and pan the canvas, select several items at once, copy, paste or Option-drag to duplicate, and fine-tune colour, opacity, size and position in the inspector. Everything stays editable until you export.
-- Beautify a capture with an original wallpaper, a gradient, a colour or your own picture, or let Auto Balance match the capture's edges. Set padding, inset, border, corners and shadow, pick one of eight aspect ratios or your own, and place the capture in any of nine positions. Save a look as a preset and apply your default automatically to window captures or to every capture.
+- Annotate with arrows, lines, shapes, text, highlighter, pen, numbered steps, pixelate, blur, spotlight and crop. Zoom and pan the canvas, select several items at once, copy, paste or Option-drag to duplicate, and fine-tune color, opacity, size and position in the inspector. Everything stays editable until you export.
+- Beautify a capture with an original wallpaper, a gradient, a color or your own picture, or let Auto Balance match the capture's edges. Set padding, inset, border, corners and shadow, pick one of eight aspect ratios or your own, and place the capture in any of nine positions. Save a look as a preset and apply your default automatically to window captures or to every capture.
 - Record the screen to MP4 (H.264 or HEVC, 30 or 60 fps) with optional system audio, microphone and click highlights, or record straight to GIF.
 - Trim a recording on a filmstrip with frame-accurate in and out points, set its volume or mute it, and export it as MP4 (H.264 or HEVC, in three quality levels and smaller sizes) or as a GIF.
 - Scrolling capture that stitches a long page, scrolled down or sideways, into one image, with sticky headers and footers kept once, and can scroll it for you.
@@ -66,15 +66,15 @@ On first capture Pellicle asks for Screen Recording access. Turn it on in System
 | Action | Default |
 | --- | --- |
 | Capture area | ⌥⇧4 |
-| Capture fullscreen | ⌥⇧3 |
+| Capture full screen | ⌥⇧3 |
 | Capture window | ⌥⇧5 |
 | Capture previous area | ⌥⇧6 |
 | Capture text | ⌥⇧2 |
 | Scrolling capture | ⌥⇧S |
-| All-In-One | ⌥⇧A |
+| All-in-One | ⌥⇧A |
 | Record screen | ⌥⇧R |
 
-Self-Timer, Record GIF and Capture Area and Then (Copy, Save, Annotate, Pin) have no default. Set any of them in Settings › Shortcuts.
+Self-Timer, Record GIF and Capture Area and… (Copy, Save, Annotate, Pin) have no default. Set any of them in Settings › Shortcuts.
 
 ## URL scheme
 
@@ -87,7 +87,7 @@ Self-Timer, Record GIF and Capture Area and Then (Copy, Save, Annotate, Pin) hav
 | `pellicle://capture-previous` | Capture the previous area again |
 | `pellicle://capture-scrolling` | Start a scrolling capture |
 | `pellicle://capture-text` | Copy the text in an area |
-| `pellicle://all-in-one` | Open the All-In-One picker |
+| `pellicle://all-in-one` | Open the All-in-One picker |
 | `pellicle://self-timer?seconds=5` | Pick an area or window, then capture it after 1 to 99 seconds; without `seconds` it uses the delay from Settings |
 | `pellicle://record-screen` | Start or stop a recording |
 | `pellicle://record-gif` | Start or stop a GIF recording |

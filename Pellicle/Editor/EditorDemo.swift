@@ -60,7 +60,7 @@ enum EditorDemo {
             AnnotationItem(kind: .ellipse, start: p(0.64, 0.06), end: p(0.94, 0.26), color: fern, lineWidth: width, dash: .dotted),
             AnnotationItem(kind: .blackout, start: p(0.38, 0.32), end: p(0.6, 0.38), color: ink, cornerRadius: 4),
             AnnotationItem(kind: .text, start: p(0.66, 0.44), color: coral, text: "Label", fontSize: font, textStyle: .pill),
-            AnnotationItem(kind: .text, start: p(0.66, 0.58), color: sunflower, text: "Shadow\ncentred", fontSize: font * 0.8, textStyle: .shadowed, fontWeight: .medium, textAlignment: .center),
+            AnnotationItem(kind: .text, start: p(0.66, 0.58), color: sunflower, text: "Shadow\ncentered", fontSize: font * 0.8, textStyle: .shadowed, fontWeight: .medium, textAlignment: .center),
             AnnotationItem(kind: .text, start: p(0.38, 0.58), color: lagoon, text: "Plain", fontSize: font, textStyle: .plain, fontWeight: .regular),
             AnnotationItem(kind: .text, start: p(0.38, 0.44), color: snow, text: "Outlined", fontSize: font, textStyle: .outlined, fontWeight: .heavy),
             AnnotationItem(kind: .counter, start: p(0.66, 0.84), color: coral, lineWidth: width),
