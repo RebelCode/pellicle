@@ -119,6 +119,8 @@ enum URLRouter {
             PermissionWindowController.show(behindOthers: true)
         case "debug/selection":
             showSelection(value: value, fileURL: fileURL)
+        case "debug/status-icon":
+            if let out = fileURL("out") { StatusIcon.debugRender(to: out) }
         case "debug/about":
             AboutWindowController.show(behindOthers: true)
         case "debug/show-qao":
