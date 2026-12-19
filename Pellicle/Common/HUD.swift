@@ -17,13 +17,13 @@ enum HUD {
         label?.stringValue = text
         if let symbol {
             iconView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
+                .withSymbolConfiguration(Design.IconButton.Size.small.symbolConfiguration)
             iconView?.isHidden = false
         } else {
             iconView?.isHidden = true
         }
 
-        let size = panel.contentView?.fittingSize ?? NSSize(width: 200, height: 44)
+        let size = panel.contentView?.fittingSize ?? NSSize(width: 200, height: Design.Bar.compactHeight)
         let screen = Displays.screenUnderMouse().visibleFrame
         panel.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.minY + 96, width: size.width, height: size.height), display: true)
         panel.alphaValue = 0
@@ -57,23 +57,18 @@ enum HUD {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
-        let background = NSVisualEffectView()
-        background.material = .hudWindow
-        background.state = .active
-        background.blendingMode = .behindWindow
-        background.wantsLayer = true
-        background.layer?.cornerRadius = 12
-        background.layer?.masksToBounds = true
+        let background = BarBackground()
+        Design.Floating.style(background, cornerRadius: Design.Radius.capsule(height: Design.Bar.compactHeight))
 
         let icon = NSImageView()
         icon.contentTintColor = .labelColor
         let text = NSTextField(labelWithString: "")
-        text.font = .systemFont(ofSize: 13, weight: .medium)
+        text.font = Design.Typography.body.nsFont
         text.textColor = .labelColor
 
         let stack = NSStackView(views: [icon, text])
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 18)
+        stack.spacing = Design.Space.sm
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.lg, bottom: 0, right: Design.Space.xl)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -81,6 +76,7 @@ enum HUD {
             stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
             stack.topAnchor.constraint(equalTo: background.topAnchor),
             stack.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            stack.heightAnchor.constraint(equalToConstant: Design.Bar.compactHeight),
         ])
         panel.contentView = background
 

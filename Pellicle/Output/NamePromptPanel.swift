@@ -8,7 +8,7 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
     private var continuation: CheckedContinuation<String?, Never>?
 
     private static let width: CGFloat = 420
-    private static let padding: CGFloat = 16
+    private static let padding = Design.Space.lg
     private static let thumbnail: CGFloat = 64
 
     /// The typed name, or nil when the person chose not to save.
@@ -24,7 +24,7 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
 
     private init(name: String, fileExtension: String, thumbnail: CGImage?, screen: NSScreen) {
         let padding = Self.padding, side = Self.thumbnail
-        let height = padding + side + 14 + 28 + padding
+        let height = padding + side + Design.Space.md + Design.ControlHeight.small + padding
         let visible = screen.visibleFrame
         let frame = NSRect(
             x: (visible.midX - Self.width / 2).rounded(), y: (visible.minY + visible.height * 0.62 - height / 2).rounded(),
@@ -39,22 +39,15 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
-        let surface = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
-        surface.material = .popover
-        surface.state = .active
-        surface.wantsLayer = true
-        surface.layer?.cornerRadius = 14
-        surface.layer?.cornerCurve = .continuous
-        surface.layer?.masksToBounds = true
-        surface.layer?.borderWidth = 1 / screen.backingScaleFactor
+        let surface = BarBackground(frame: NSRect(origin: .zero, size: frame.size))
+        Design.Floating.style(surface, cornerRadius: Design.Radius.md)
         contentView = surface
-        surface.layer?.borderColor = NSColor.separatorColor.cgColor
 
         let top = height - padding
         let preview = NSImageView(frame: NSRect(x: padding, y: top - side, width: side, height: side))
         preview.imageScaling = .scaleProportionallyDown
         preview.wantsLayer = true
-        preview.layer?.cornerRadius = 7
+        preview.layer?.cornerRadius = Design.Radius.sm
         preview.layer?.cornerCurve = .continuous
         preview.layer?.masksToBounds = true
         preview.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
@@ -68,31 +61,31 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
         preview.setAccessibilityElement(false)
         surface.addSubview(preview)
 
-        let left = padding + side + 14
+        let left = padding + side + Design.Space.md
         let title = NSTextField(labelWithString: "Save capture as")
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.font = Design.Typography.emphasis.nsFont
         title.sizeToFit()
         title.frame.origin = NSPoint(x: left, y: top - title.frame.height)
         surface.addSubview(title)
 
         let suffix = NSTextField(labelWithString: "." + fileExtension)
-        suffix.font = .systemFont(ofSize: 13)
+        suffix.font = Design.Typography.body.nsFont
         suffix.textColor = .secondaryLabelColor
         suffix.sizeToFit()
-        let fieldHeight: CGFloat = 24
+        let fieldHeight = Design.ControlHeight.mini
         let fieldY = top - side + 2
         suffix.frame.origin = NSPoint(x: Self.width - padding - suffix.frame.width, y: (fieldY + (fieldHeight - suffix.frame.height) / 2).rounded())
         surface.addSubview(suffix)
 
         field.stringValue = name
-        field.font = .systemFont(ofSize: 13)
+        field.font = Design.Typography.body.nsFont
         field.bezelStyle = .roundedBezel
         field.lineBreakMode = .byTruncatingMiddle
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.delegate = self
         field.setAccessibilityLabel("File name")
-        field.frame = NSRect(x: left, y: fieldY, width: suffix.frame.minX - 4 - left, height: fieldHeight)
+        field.frame = NSRect(x: left, y: fieldY, width: suffix.frame.minX - Design.Space.xxs - left, height: fieldHeight)
         surface.addSubview(field)
 
         let save = NSButton(title: "Save", target: self, action: #selector(save(_:)))
@@ -105,7 +98,7 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
         skip.controlSize = .regular
         skip.sizeToFit()
         skip.frame.size.width = max(skip.frame.width, 84)
-        skip.frame.origin = NSPoint(x: save.frame.minX - 10 - skip.frame.width, y: padding)
+        skip.frame.origin = NSPoint(x: save.frame.minX - Design.Space.md - skip.frame.width, y: padding)
         [skip, save].forEach(surface.addSubview)
         initialFirstResponder = field
         setAccessibilityLabel("Name the capture")
