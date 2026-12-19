@@ -26,7 +26,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private(set) var thumbnail: NSImage?
     private let forceHover: Bool
 
-    private let radius: CGFloat = 11
+    private let radius = Design.Radius.md
     private let ambientShadow = CALayer()
     private let contactShadow = CALayer()
     /// Frosted card surface, seen through transparent captures such as window shots without a background.
@@ -35,18 +35,24 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private let clip = CALayer()
     private let backdrop = CALayer()
     private let imageLayer = CALayer()
+    /// Blur and scrim sit over the capture only while it converts; on hover, two edge gradients keep the
+    /// corner controls legible and leave the capture itself sharp.
     private let blurLayer = CALayer()
     private let scrim = CALayer()
+    private let topScrim = CAGradientLayer()
+    private let bottomScrim = CAGradientLayer()
     private let border = CALayer()
 
     private let controls = NSView()
     private let infoBadge = InfoBadge()
     private let durationBadge = InfoBadge()
-    private let progressCover = ProgressCover()
+    private lazy var progressCover = ProgressCover { [weak self] in self?.panel?.onCancelConversion?() }
     private let swipeHint = SwipeHint()
     private var contentPixelSize = CGSize.zero
     private var mouseDownPoint: NSPoint?
     private var hoverTracking: NSTrackingArea?
+
+    private static let edgeScrimHeight: CGFloat = 40
 
     private var cardRect: NSRect {
         bounds.insetBy(dx: QuickAccessPanel.shadowPadding, dy: QuickAccessPanel.shadowPadding)
@@ -89,7 +95,12 @@ final class QuickAccessView: NSView, NSDraggingSource {
         durationBadge.isHidden = true
         if capture.isGIF { durationBadge.set(text: "GIF", symbol: nil) }
         if let image = capture.image {
-            infoBadge.set(text: Dimensions.pixels(image.width, image.height), symbol: nil)
+            let pointWidth = CGFloat(image.width) / capture.scale
+            infoBadge.set(
+                text: Dimensions.pixels(image.width, image.height),
+                detail: Dimensions.scaleSuffix(pixelWidth: image.width, pointWidth: pointWidth),
+                symbol: nil
+            )
         }
         infoBadge.alphaValue = 0
         infoBadge.isHidden = capture.image == nil
@@ -113,15 +124,11 @@ final class QuickAccessView: NSView, NSDraggingSource {
             shadow.shadowColor = NSColor.black.cgColor
             layer?.addSublayer(shadow)
         }
-        ambientShadow.shadowOpacity = 0.24
-        ambientShadow.shadowRadius = 16
-        ambientShadow.shadowOffset = CGSize(width: 0, height: -7)
-        contactShadow.shadowOpacity = 0.2
-        contactShadow.shadowRadius = 2
-        contactShadow.shadowOffset = CGSize(width: 0, height: -1)
+        Design.Floating.ambientShadow.apply(to: ambientShadow)
+        Design.Floating.contactShadow.apply(to: contactShadow)
 
-        material.material = .popover
-        material.blendingMode = .behindWindow
+        material.material = Design.Floating.material
+        material.blendingMode = Design.Floating.blending
         material.state = .active
         material.wantsLayer = true
         material.layer?.cornerRadius = radius
@@ -144,7 +151,16 @@ final class QuickAccessView: NSView, NSDraggingSource {
         blurLayer.opacity = 0
         scrim.backgroundColor = NSColor.black.cgColor
         scrim.opacity = 0
-        for sublayer in [backdrop, imageLayer, blurLayer, scrim] {
+        let shade = NSColor(white: 0, alpha: 0.32).cgColor
+        let clear = NSColor(white: 0, alpha: 0).cgColor
+        topScrim.colors = [clear, shade]
+        bottomScrim.colors = [shade, clear]
+        for gradient in [topScrim, bottomScrim] {
+            gradient.startPoint = CGPoint(x: 0.5, y: 0)
+            gradient.endPoint = CGPoint(x: 0.5, y: 1)
+            gradient.opacity = 0
+        }
+        for sublayer in [backdrop, imageLayer, blurLayer, scrim, topScrim, bottomScrim] {
             clip.addSublayer(sublayer)
         }
 
@@ -164,11 +180,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
         updateBorder()
     }
 
-    /// A hairline that separates a light capture from a light desktop, and a dark one from a dark desktop.
     private func updateBorder() {
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        border.borderWidth = 1 / (window?.backingScaleFactor ?? 2)
-        border.borderColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.2 : 0.16).cgColor
+        border.borderWidth = Design.CaptureEdge.width(backingScale: window?.backingScaleFactor ?? 2)
+        border.borderColor = Design.CaptureEdge.color(for: effectiveAppearance).cgColor
     }
 
     override func layout() {
@@ -186,6 +200,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
         border.frame = local
         backdrop.frame = local
         scrim.frame = local
+        let scrimHeight = min(Self.edgeScrimHeight, local.height / 2)
+        topScrim.frame = CGRect(x: 0, y: local.maxY - scrimHeight, width: local.width, height: scrimHeight)
+        bottomScrim.frame = CGRect(x: 0, y: 0, width: local.width, height: scrimHeight)
         let fitted = QuickAccessLayout.aspectFit(contentPointSize, in: local)
         let letterboxed = QuickAccessLayout.isLetterboxed(contentPointSize, in: local)
         imageLayer.frame = fitted.integral
@@ -201,18 +218,19 @@ final class QuickAccessView: NSView, NSDraggingSource {
         layoutControls()
         progressCover.frame = card
         swipeHint.frame = card
-        let inset: CGFloat = 7
-        let centredOnButtons = inset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
-        infoBadge.setFrameOrigin(NSPoint(x: card.minX + inset, y: card.minY + centredOnButtons))
+        infoBadge.setFrameOrigin(NSPoint(x: card.minX + QuickAccessButton.cornerInset, y: card.minY + badgeInset))
         durationBadge.setFrameOrigin(durationBadgeOrigin(in: card))
     }
 
-    /// Bottom right, moved left of the trim button while the controls show so the two never overlap.
+    /// Badges sit on the same centre line as the corner buttons beside them.
+    private var badgeInset: CGFloat {
+        QuickAccessButton.cornerInset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
+    }
+
+    /// Bottom right, moved left of the edit button while the controls show so the two never overlap.
     private func durationBadgeOrigin(in card: NSRect) -> NSPoint {
-        let inset: CGFloat = 7
-        let centredOnButtons = inset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
-        let trimRoom = capture.isVideo && isHovering && !isConverting ? QuickAccessButton.cornerSize + 6 : 0
-        return NSPoint(x: card.maxX - inset - trimRoom - durationBadge.frame.width, y: card.minY + centredOnButtons)
+        let editRoom = capture.isVideo && isHovering && !isConverting ? QuickAccessButton.cornerSize + Design.Space.xs : 0
+        return NSPoint(x: card.maxX - QuickAccessButton.cornerInset - editRoom - durationBadge.frame.width, y: card.minY + badgeInset)
     }
 
     override func updateTrackingAreas() {
@@ -256,21 +274,21 @@ final class QuickAccessView: NSView, NSDraggingSource {
         controls.subviews.forEach { $0.removeFromSuperview() }
         controls.wantsLayer = true
         if controls.superview == nil { addSubview(controls) }
-        cornerButtons = [(QuickAccessButton(symbol: "xmark", help: "Close") { [weak self] in self?.perform(.close, keepOpen: false) }, .topLeft)]
+        cornerButtons = [(QuickAccessButton(symbol: Design.Symbol.close, help: "Close") { [weak self] in self?.perform(.close, keepOpen: false) }, .topLeft)]
         if capture.isVideo {
             if !capture.isGIF {
-                cornerButtons.append((QuickAccessButton(badge: "GIF", help: "Convert to GIF") { [weak self] in self?.convertToGIF() }, .topRight))
+                cornerButtons.append((QuickAccessButton(symbol: "photo.stack", help: "Convert to GIF") { [weak self] in self?.convertToGIF() }, .topRight))
             }
-            cornerButtons.append((QuickAccessButton(symbol: "scissors", help: "Trim and export") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
+            cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.annotate, help: "Edit Video") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
         } else {
-            cornerButtons.append((QuickAccessButton(symbol: "pin.fill", help: "Pin to screen") { [weak self] in self?.perform(.pin, keepOpen: false) }, .topRight))
-            cornerButtons.append((QuickAccessButton(symbol: "pencil", help: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
+            cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.pin, help: "Pin to Screen") { [weak self] in self?.perform(.pin, keepOpen: false) }, .topRight))
+            cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.annotate, help: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
         }
         pills = [
-            QuickAccessButton(title: "Copy", help: "Copy to clipboard. Option-click to keep the thumbnail open.") { [weak self] in
+            QuickAccessButton(title: "Copy", help: "Copy to Clipboard. Option-click to keep the thumbnail open.") { [weak self] in
                 self?.perform(.copy, keepOpen: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
             },
-            QuickAccessButton(title: "Save", help: "Save to folder") { [weak self] in
+            QuickAccessButton(title: "Save", help: "Save to Folder") { [weak self] in
                 self?.perform(.save, keepOpen: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
             },
         ]
@@ -281,7 +299,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
 
     private func layoutControls() {
         let bounds = controls.bounds
-        let inset: CGFloat = 7
+        let inset = QuickAccessButton.cornerInset
         for (button, corner) in cornerButtons {
             let size = button.frame.size
             let origin: NSPoint
@@ -292,7 +310,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             }
             button.setFrameOrigin(origin)
         }
-        let gap: CGFloat = 6
+        let gap = Design.Space.sm
         let total = pills.reduce(-gap) { $0 + $1.frame.width + gap }
         var x = ((bounds.width - total) / 2).rounded()
         for pill in pills {
@@ -309,13 +327,15 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private func refreshControls(animated: Bool) {
         let visible = isHovering && !isConverting
         controls.isHidden = isConverting
-        let duration = animated ? (visible ? 0.14 : 0.22) : 0
+        let duration = animated ? (visible ? Motion.hover : Motion.layout) : 0
         CATransaction.begin()
         CATransaction.setAnimationDuration(duration)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         CATransaction.setDisableActions(!animated)
-        blurLayer.opacity = visible || isConverting ? 1 : 0
-        scrim.opacity = isConverting ? 0.45 : (visible ? 0.26 : 0)
+        blurLayer.opacity = isConverting ? 1 : 0
+        scrim.opacity = isConverting ? 0.45 : 0
+        topScrim.opacity = visible ? 1 : 0
+        bottomScrim.opacity = visible ? 1 : 0
         CATransaction.commit()
         let alpha: CGFloat = visible ? 1 : 0
         if animated {
@@ -510,7 +530,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             if !capture.isGIF {
                 add("Convert to GIF") { [weak self] in self?.convertToGIF() }
             }
-            add("Trim and Export\u{2026}", key: "e") { [weak self] in self?.perform(.annotate, keepOpen: false) }
+            add("Edit Video\u{2026}", key: "e") { [weak self] in self?.perform(.annotate, keepOpen: false) }
         } else {
             add("Annotate", key: "e") { [weak self] in self?.perform(.annotate, keepOpen: false) }
             add("Pin to Screen", key: "p") { [weak self] in self?.perform(.pin, keepOpen: false) }
@@ -539,7 +559,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             NSAccessibilityCustomAction(name: "Save") { [weak self] in self?.perform(.save, keepOpen: false); return true },
         ]
         if capture.isVideo {
-            actions.append(NSAccessibilityCustomAction(name: "Trim and Export") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
+            actions.append(NSAccessibilityCustomAction(name: "Edit Video") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
         } else {
             actions.append(NSAccessibilityCustomAction(name: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
             actions.append(NSAccessibilityCustomAction(name: "Pin to Screen") { [weak self] in self?.perform(.pin, keepOpen: false); return true })

@@ -9,11 +9,7 @@ final class StatusItemController {
     private var isShowingRecording = false
 
     init() {
-        if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Pellicle")
-            image?.isTemplate = true
-            button.image = image
-        }
+        statusItem.button?.image = StatusIcon.image(.idle)
         statusItem.menu = statusMenu.menu
         observeVisibility()
         observeRecording()
@@ -44,7 +40,7 @@ final class StatusItemController {
         applyRecording(isRecording, paused: isPaused, seconds: seconds)
     }
 
-    /// While recording, the item shows a red stop symbol with the elapsed time, orange while paused.
+    /// While recording, the item shows a red stop mark with the elapsed time, orange pause bars while paused.
     /// A click stops, and a right-click or control-click opens a menu to pause, restart or discard.
     private func applyRecording(_ isRecording: Bool, paused: Bool, seconds: Int) {
         guard let button = statusItem.button else { return }
@@ -60,8 +56,7 @@ final class StatusItemController {
                 button.sendAction(on: [.leftMouseUp, .rightMouseUp])
                 button.imagePosition = .imageLeading
             }
-            button.image = NSImage(systemSymbolName: paused ? "pause.circle.fill" : "stop.circle.fill", accessibilityDescription: "Stop Recording")?
-                .withSymbolConfiguration(.init(paletteColors: [paused ? .systemOrange : .systemRed]))
+            button.image = StatusIcon.image(paused ? .paused : .recording)
             button.attributedTitle = NSAttributedString(
                 string: " " + RecordingClock.format(TimeInterval(seconds)),
                 attributes: [
@@ -76,9 +71,7 @@ final class StatusItemController {
             button.action = nil
             button.attributedTitle = NSAttributedString(string: "")
             button.title = ""
-            let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Pellicle")
-            image?.isTemplate = true
-            button.image = image
+            button.image = StatusIcon.image(.idle)
             button.imagePosition = .imageOnly
             statusItem.length = NSStatusItem.squareLength
             statusItem.menu = statusMenu.menu

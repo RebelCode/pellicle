@@ -186,6 +186,17 @@ enum Design {
         }
     }
 
+    /// The hairline around a capture shown on its own, in a Quick Access card or a pin. It separates a light
+    /// capture from a light desktop and a dark one from a dark desktop, one device pixel wide.
+    enum CaptureEdge {
+        static func color(for appearance: NSAppearance) -> NSColor {
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return dark ? NSColor.white.withAlphaComponent(0.2) : NSColor.black.withAlphaComponent(0.16)
+        }
+
+        static func width(backingScale: CGFloat) -> CGFloat { 1 / backingScale }
+    }
+
     /// Icon buttons in the chrome: an 8pt rounded fill on hover and press, and a fill for the on state of a
     /// toggle so it never reads by colour alone. Fills are `labelColor` at these alphas.
     enum IconButton {

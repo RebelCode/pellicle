@@ -8,14 +8,14 @@ final class QuickAccessController {
 
     private let settings = SettingsStore.shared
     private var panels: [QuickAccessPanel] = []
-    private var converting: Set<UUID> = []
+    private var converting: [UUID: Task<Void, Never>] = [:]
     private var screen: NSScreen?
     /// Captures of cards that were closed, newest last, so the last one can be brought back.
     private(set) var recentlyClosed: [Capture] = []
     private let maxVisible = 5
     private let maxRecentlyClosed = 10
-    private let margin: CGFloat = 16
-    private let spacing: CGFloat = 10
+    private let margin = Design.Space.lg
+    private let spacing = Design.Space.md
 
     var canRestore: Bool { !recentlyClosed.isEmpty }
 
@@ -32,6 +32,10 @@ final class QuickAccessController {
         panel.onConvertToGIF = { [weak self, weak panel] in
             guard let self, let panel else { return }
             convertToGIF(panel.capture, afterCaptureActions: false)
+        }
+        panel.onCancelConversion = { [weak self, weak panel] in
+            guard let self, let panel else { return }
+            converting[panel.capture.id]?.cancel()
         }
         panel.onCloseAll = { [weak self] in self?.closeAll() }
         panels.append(panel)
@@ -86,19 +90,18 @@ final class QuickAccessController {
     }
 
     private func convertToGIF(_ capture: Capture, afterCaptureActions: Bool) {
-        guard case .video(let video, nil) = capture.kind, !converting.contains(capture.id) else { return }
+        guard case .video(let video, nil) = capture.kind, converting[capture.id] == nil else { return }
         let id = capture.id
-        converting.insert(id)
         panel(for: id)?.showProgress(0)
         let target = video.deletingPathExtension().appendingPathExtension("gif")
         let fps = settings.gifFPS
         let maxWidth = settings.gifMaxWidth
-        Task {
+        converting[id] = Task {
             do {
                 try await GIFConverter.convert(video: video, to: target, fps: fps, maxWidth: maxWidth) { value in
                     Task { @MainActor in
                         let controller = QuickAccessController.shared
-                        guard controller.converting.contains(id) else { return }
+                        guard controller.converting[id]?.isCancelled == false else { return }
                         controller.panel(for: id)?.showProgress(value)
                     }
                 }
@@ -110,12 +113,14 @@ final class QuickAccessController {
                 } else {
                     HUD.show("GIF ready", symbol: "checkmark.circle")
                 }
-                converting.remove(id)
+                converting[id] = nil
                 panel(for: id)?.conversionFinished(result)
             } catch {
-                Logger.pellicle.error("GIF conversion failed: \(error.localizedDescription, privacy: .public)")
-                HUD.show("Couldn't convert to GIF", symbol: "exclamationmark.triangle")
-                converting.remove(id)
+                if !(error is CancellationError) {
+                    Logger.pellicle.error("GIF conversion failed: \(error.localizedDescription, privacy: .public)")
+                    HUD.show("Couldn't convert to GIF", symbol: "exclamationmark.triangle")
+                }
+                converting[id] = nil
                 panel(for: id)?.conversionFailed()
                 if afterCaptureActions {
                     AppCoordinator.shared.didCapture(panel(for: id)?.capture ?? capture, showQuickAccess: false)

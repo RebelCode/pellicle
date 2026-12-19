@@ -27,6 +27,7 @@ enum DebugSelfTest {
             case "record-extras": await recordExtras(frames: options["frames"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "qao-save": await quickAccessSave()
             case "qao-stack": await quickAccessStack()
+            case "qao-gif-cancel": await quickAccessCancelGIF()
             case "colour": await colourPanel()
             case "undo": await undoRuns()
             case "editor": await editorTools()
@@ -456,6 +457,33 @@ enum DebugSelfTest {
     }
 
     /// C4: sizing, stacking, the context menu, swipe outcomes, Close All, restore and Option to keep a card open.
+    private static func quickAccessCancelGIF() async {
+        let video = RecordingController.recordingsDirectory.appendingPathComponent("Cancel test \(Int(Date().timeIntervalSince1970)).mp4")
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 8, to: video)
+        } catch {
+            check("synthetic video", false, error.localizedDescription)
+            return
+        }
+        let controller = QuickAccessController.shared
+        controller.show(Capture(kind: .video(video, gifURL: nil)))
+        guard let panel = await waitFor(5, { controller.debugPanels.first { $0.capture.mediaURL == video } }) else {
+            check("card shown", false, "")
+            return
+        }
+        panel.onConvertToGIF?()
+        let started = await waitFor(3) { panel.isConverting ? true : nil } ?? false
+        check("conversion starts", started, "")
+        panel.onCancelConversion?()
+        let stopped = await waitFor(5) { panel.isConverting ? nil : true } ?? false
+        check("cancel ends the conversion", stopped, "")
+        let gif = video.deletingPathExtension().appendingPathExtension("gif")
+        check("partial GIF removed", !FileManager.default.fileExists(atPath: gif.path), gif.lastPathComponent)
+        check("card keeps the recording", !panel.capture.isGIF && panel.capture.mediaURL == video, "")
+        panel.dismiss(animated: false)
+        try? FileManager.default.removeItem(at: video)
+    }
+
     private static func quickAccessStack() async {
         let settings = SettingsStore.shared
         let saves = QuietMode.directory("Saves") ?? FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-qao-saves")

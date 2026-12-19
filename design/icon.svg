@@ -5,7 +5,7 @@
     <stop offset="1" stop-color="#0B0E1F"/>
   </linearGradient>
   <linearGradient id="film" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#7DE3FF" stop-opacity="0.95"/>
+    <stop offset="0" stop-color="#7FB6F0" stop-opacity="0.95"/>
     <stop offset="0.5" stop-color="#8B7CFF" stop-opacity="0.9"/>
     <stop offset="1" stop-color="#FF7AC6" stop-opacity="0.9"/>
   </linearGradient>
@@ -35,10 +35,10 @@
   <rect x="100" y="100" width="824" height="300" fill="url(#sheen)" opacity="0.35"/>
 </g>
 <!-- selection corner brackets -->
-<g fill="none" stroke="#FFFFFF" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M250 370 V300 Q250 250 300 250 H370"/>
-  <path d="M654 250 H724 Q774 250 774 300 V370"/>
-  <path d="M774 654 V724 Q774 774 724 774 H654"/>
-  <path d="M370 774 H300 Q250 774 250 724 V654"/>
+<g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M238 358 V288 Q238 238 288 238 H358"/>
+  <path d="M666 238 H736 Q786 238 786 288 V358"/>
+  <path d="M786 666 V736 Q786 786 736 786 H666"/>
+  <path d="M358 786 H288 Q238 786 238 736 V666"/>
 </g>
 </svg>

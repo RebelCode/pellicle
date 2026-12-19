@@ -4,12 +4,13 @@ import Quartz
 import Utilities
 
 final class QuickAccessPanel: NSPanel {
-    static let shadowPadding: CGFloat = 28
+    static let shadowPadding = Design.Floating.shadowOutset
 
     private(set) var cardSize: NSSize
     /// restorable is false when the card's file went to the Trash.
     var onDismiss: ((_ restorable: Bool) -> Void)?
     var onConvertToGIF: (() -> Void)?
+    var onCancelConversion: (() -> Void)?
     var onCloseAll: (() -> Void)?
     /// Where the controller placed the card; a swipe moves the window away from it and back.
     var restingFrame = NSRect.zero

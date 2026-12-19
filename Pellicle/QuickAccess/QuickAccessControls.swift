@@ -2,7 +2,7 @@ import AppKit
 
 /// Dark capsule with white text for a duration, GIF tag or pixel size; readable over any capture.
 final class InfoBadge: NSView {
-    static let height: CGFloat = 18
+    static let height = Design.ControlHeight.mini
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -17,8 +17,6 @@ final class InfoBadge: NSView {
         layer?.borderColor = NSColor(white: 1, alpha: 0.12).cgColor
         layer?.borderWidth = 0.5
         layer?.cornerCurve = .continuous
-        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        label.textColor = NSColor(white: 1, alpha: 0.95)
         icon.contentTintColor = NSColor(white: 1, alpha: 0.95)
         addSubview(icon)
         addSubview(label)
@@ -29,41 +27,50 @@ final class InfoBadge: NSView {
         fatalError("init(coder:) is not supported")
     }
 
-    func set(text: String, symbol: String?) {
+    /// detail follows the text in a dimmer white, such as the "@2x" after a pixel size.
+    func set(text: String, detail: String? = nil, symbol: String?) {
         self.text = text
-        label.stringValue = text
+        let font = Design.Typography.caption.nsFont
+        let title = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.95)])
+        if let detail {
+            title.append(NSAttributedString(string: " \(detail)", attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.55)]))
+        }
+        label.attributedStringValue = title
         label.sizeToFit()
         let height = Self.height
-        var x: CGFloat = 7
+        var x = Design.Space.sm
         if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 8.5, weight: .bold)) {
+            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .medium, scale: .small)) {
             icon.image = image
             icon.isHidden = false
             icon.frame = NSRect(x: x, y: ((height - image.size.height) / 2).rounded(), width: image.size.width, height: image.size.height)
-            x += image.size.width + 4
+            x += image.size.width + Design.Space.xxs
         } else {
             icon.isHidden = true
         }
         label.frame.origin = NSPoint(x: x, y: ((height - label.frame.height) / 2).rounded())
-        setFrameSize(NSSize(width: ceil(x + label.frame.width + 7), height: height))
-        layer?.cornerRadius = height / 2
+        setFrameSize(NSSize(width: ceil(x + label.frame.width + Design.Space.sm), height: height))
+        layer?.cornerRadius = Design.Radius.capsule(height: height)
         superview?.needsLayout = true
     }
 }
 
+/// Covers the card while a recording converts to GIF, with a button that cancels the conversion.
 final class ProgressCover: NSView {
     private let title = NSTextField(labelWithString: "Converting to GIF")
     private let track = CALayer()
     private let fill = CALayer()
+    private let cancelButton: QuickAccessButton
 
     var progress: Double = 0 {
         didSet { needsLayout = true }
     }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    init(onCancel: @escaping () -> Void) {
+        cancelButton = QuickAccessButton(symbol: Design.Symbol.close, help: "Cancel Conversion", handler: onCancel)
+        super.init(frame: .zero)
         wantsLayer = true
-        title.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        title.font = Design.Typography.emphasis.nsFont
         title.textColor = .white
         title.alignment = .center
         addSubview(title)
@@ -71,6 +78,7 @@ final class ProgressCover: NSView {
         fill.backgroundColor = NSColor.white.cgColor
         layer?.addSublayer(track)
         track.addSublayer(fill)
+        addSubview(cancelButton)
     }
 
     @available(*, unavailable)
@@ -81,14 +89,20 @@ final class ProgressCover: NSView {
     override func layout() {
         super.layout()
         title.sizeToFit()
+        let inset = QuickAccessButton.cornerInset
+        cancelButton.setFrameOrigin(NSPoint(x: inset, y: bounds.maxY - inset - cancelButton.frame.height))
         let width = min(bounds.width - 48, 160)
-        title.frame = NSRect(x: 0, y: (bounds.midY + 3).rounded(), width: bounds.width, height: title.frame.height)
+        let barHeight: CGFloat = 4
+        let gap = Design.Space.sm
+        let block = title.frame.height + gap + barHeight
+        let top = ((bounds.height + block) / 2).rounded()
+        title.frame = NSRect(x: 0, y: top - title.frame.height, width: bounds.width, height: title.frame.height)
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.2)
-        track.frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: (bounds.midY - 9).rounded(), width: width, height: 4)
-        track.cornerRadius = 2
-        fill.cornerRadius = 2
-        fill.frame = CGRect(x: 0, y: 0, width: max(4, width * min(max(progress, 0), 1)), height: 4)
+        CATransaction.setAnimationDuration(Motion.layout)
+        track.frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: top - block, width: width, height: barHeight)
+        track.cornerRadius = barHeight / 2
+        fill.cornerRadius = barHeight / 2
+        fill.frame = CGRect(x: 0, y: 0, width: max(barHeight, width * min(max(progress, 0), 1)), height: barHeight)
         CATransaction.commit()
     }
 }
@@ -108,10 +122,11 @@ final class SwipeHint: NSView {
         badge.wantsLayer = true
         badge.layer?.backgroundColor = NSColor(white: 0, alpha: 0.6).cgColor
         badge.layer?.cornerCurve = .continuous
-        icon.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        let font = Design.Typography.emphasis.nsFont
+        icon.image = NSImage(systemSymbolName: Design.Symbol.save, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .semibold, scale: .small))
         icon.contentTintColor = .white
-        label.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        label.font = font
         label.textColor = .white
         badge.addSubview(icon)
         badge.addSubview(label)
@@ -127,12 +142,14 @@ final class SwipeHint: NSView {
         super.layout()
         label.sizeToFit()
         let iconSize = icon.image?.size ?? .zero
-        let height: CGFloat = 24
-        let width = ceil(10 + iconSize.width + 5 + label.frame.width + 11)
+        let height = Design.ControlHeight.small
+        let padding = Design.Space.md
+        let gap = Design.Space.xs
+        let width = ceil(padding + iconSize.width + gap + label.frame.width + padding)
         badge.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
-        badge.layer?.cornerRadius = height / 2
-        icon.frame = NSRect(x: 10, y: ((height - iconSize.height) / 2).rounded(), width: iconSize.width, height: iconSize.height)
-        label.frame.origin = NSPoint(x: 10 + iconSize.width + 5, y: ((height - label.frame.height) / 2).rounded())
+        badge.layer?.cornerRadius = Design.Radius.capsule(height: height)
+        icon.frame = NSRect(x: padding, y: ((height - iconSize.height) / 2).rounded(), width: iconSize.width, height: iconSize.height)
+        label.frame.origin = NSPoint(x: padding + iconSize.width + gap, y: ((height - label.frame.height) / 2).rounded())
     }
 
     func update(progress: CGFloat, armed: Bool) {
@@ -142,11 +159,13 @@ final class SwipeHint: NSView {
     }
 }
 
-/// Compact button for the card: dark glass circles and capsules for secondary actions, light capsules for Copy and Save.
+/// Compact button for the card: dark glass circles for the corner actions, light capsules for Copy and Save.
 final class QuickAccessButton: NSButton {
     private enum Style { case glass, light }
 
-    static let cornerSize: CGFloat = 22
+    static let cornerSize = Design.ControlHeight.small
+    /// Distance from the card edge to a corner button or badge.
+    static let cornerInset = Design.Space.sm
 
     private let handler: () -> Void
     private let style: Style
@@ -158,28 +177,18 @@ final class QuickAccessButton: NSButton {
         style = .glass
         super.init(frame: NSRect(x: 0, y: 0, width: Self.cornerSize, height: Self.cornerSize))
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: symbol == "xmark" ? 9 : 10, weight: .bold))
+            .withSymbolConfiguration(Design.IconButton.Size.mini.symbolConfiguration)
         imagePosition = .imageOnly
         contentTintColor = NSColor(white: 1, alpha: 0.95)
-        configure(help: help)
-    }
-
-    init(badge: String, help: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        style = .glass
-        let font = NSFont.systemFont(ofSize: 10, weight: .bold)
-        let width = ceil((badge as NSString).size(withAttributes: [.font: font]).width) + 16
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.cornerSize))
-        attributedTitle = NSAttributedString(string: badge, attributes: [.font: font, .foregroundColor: NSColor(white: 1, alpha: 0.95), .kern: 0.3])
         configure(help: help)
     }
 
     init(title: String, help: String, handler: @escaping () -> Void) {
         self.handler = handler
         style = .light
-        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        let width = max(54, ceil((title as NSString).size(withAttributes: [.font: font]).width) + 24)
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 24))
+        let font = Design.Typography.labelEmphasis.nsFont
+        let width = max(56, ceil((title as NSString).size(withAttributes: [.font: font]).width) + Design.Space.md * 2)
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Design.ControlHeight.mini))
         attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor(white: 0.08, alpha: 0.92)])
         configure(help: help)
     }
@@ -196,13 +205,12 @@ final class QuickAccessButton: NSButton {
         setAccessibilityLabel(help)
         focusRingType = .none
         wantsLayer = true
-        layer?.cornerRadius = frame.height / 2
+        layer?.cornerRadius = Design.Radius.capsule(height: frame.height)
         layer?.cornerCurve = .continuous
-        if style == .light {
-            layer?.shadowColor = NSColor.black.cgColor
-            layer?.shadowOpacity = 0.2
-            layer?.shadowRadius = 2.5
-            layer?.shadowOffset = CGSize(width: 0, height: -1)
+        if style == .light, let layer {
+            Design.Floating.contactShadow.apply(to: layer)
+            layer.borderWidth = 0.5
+            layer.borderColor = NSColor(white: 0, alpha: 0.1).cgColor
         } else {
             layer?.borderWidth = 0.5
             layer?.borderColor = NSColor(white: 1, alpha: 0.16).cgColor
@@ -249,10 +257,10 @@ final class QuickAccessButton: NSButton {
         let fill: NSColor
         switch style {
         case .glass: fill = NSColor(white: isPressed ? 0.22 : (isInside ? 0.16 : 0.06), alpha: isPressed ? 0.82 : (isInside ? 0.74 : 0.58))
-        case .light: fill = NSColor(white: isPressed ? 0.84 : 1, alpha: isPressed ? 0.96 : (isInside ? 1 : 0.9))
+        case .light: fill = NSColor(white: isPressed ? 0.84 : 1, alpha: isPressed ? 0.96 : (isInside ? 1 : 0.92))
         }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(isPressed ? 0.05 : 0.12)
+        CATransaction.setAnimationDuration(isPressed ? 0.05 : Motion.hover)
         layer.backgroundColor = fill.cgColor
         CATransaction.commit()
     }
