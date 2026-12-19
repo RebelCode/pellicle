@@ -54,9 +54,9 @@ final class ScrollCaptureHUD: NSPanel {
     private let dot = NSView()
     private let spinner = NSProgressIndicator()
     private let readout = NSTextField(labelWithString: "")
-    private let autoButton = BarButton(symbol: "arrow.down.to.line", help: "Scroll the content for you until it ends")
+    private let autoButton = BarButton(symbol: "arrow.down.circle", help: "Scroll the content for you until it ends", style: .toggle)
     private let cancelButton = BarButton(symbol: "xmark", help: "Cancel")
-    private let startButton = BarPrimaryButton(title: "Start", symbol: "play.fill", fill: .controlAccentColor, help: "Start capturing")
+    private let startButton = BarPrimaryButton(title: "Start", symbol: nil, fill: .controlAccentColor, help: "Start capturing")
     private let doneButton = BarPrimaryButton(title: "Done", symbol: "checkmark", fill: .controlAccentColor, help: "Stop and save")
     private var anchorTop: NSPoint?
     private var placementScreen: NSScreen?
@@ -215,7 +215,7 @@ final class ScrollCaptureHUD: NSPanel {
         spinner.isHidden = !finishing
         finishing ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            dot.layer?.backgroundColor = (warning ? NSColor.systemOrange : NSColor.controlAccentColor).cgColor
+            dot.layer?.backgroundColor = (warning ? NSColor.systemOrange : NSColor.systemRed).cgColor
         }
         setPulse(started && !finishing && !warning && hasFrames)
 
@@ -226,9 +226,8 @@ final class ScrollCaptureHUD: NSPanel {
         cancelButton.isEnabled = !finishing
         autoButton.isHidden = finishing
         autoButton.isEnabled = next.length < next.limit
-        autoButton.symbol = next.axis == .horizontal ? "arrow.right.to.line" : "arrow.down.to.line"
-        autoButton.armedTint = next.phase == .autoScrolling ? .controlAccentColor : nil
-        autoButton.label = next.phase == .autoScrolling ? "Scrolling" : "Auto-scroll"
+        autoButton.symbol = next.axis == .horizontal ? "arrow.right.circle" : "arrow.down.circle"
+        autoButton.isOn = next.phase == .autoScrolling
         autoButton.toolTip = switch next.phase {
         case .autoScrolling: "Stop scrolling and carry on by hand"
         default: next.autoScrollAvailable ? "Scroll the content for you until it ends" : "Needs Accessibility access"
@@ -251,10 +250,11 @@ final class ScrollCaptureHUD: NSPanel {
         pulsing = on
         dot.layer?.removeAnimation(forKey: "pulse")
         guard on, !Motion.reduced else { return }
+        // Once a second, like the recording indicator.
         let pulse = CABasicAnimation(keyPath: "opacity")
         pulse.fromValue = 1
-        pulse.toValue = 0.35
-        pulse.duration = 0.9
+        pulse.toValue = 0.4
+        pulse.duration = 0.5
         pulse.autoreverses = true
         pulse.repeatCount = .infinity
         pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -353,7 +353,8 @@ private final class LinkButton: NSButton {
 private final class StitchPreview: NSView {
     private static let verticalHeight: CGFloat = 176
     private static let horizontalHeight: CGFloat = 112
-    private static let fade: CGFloat = 28
+    private static let fade: CGFloat = 12
+    private static let fadeStart: CGFloat = 0.4
 
     private let clip = CALayer()
     private let content = CALayer()
@@ -448,7 +449,7 @@ private final class StitchPreview: NSView {
         }
         fadeMask.frame = bounds
         let fraction = NSNumber(value: Double(Self.fade / (axis == .horizontal ? bounds.width : bounds.height)))
-        fadeMask.colors = [NSColor.clear.cgColor, NSColor.black.cgColor]
+        fadeMask.colors = [NSColor.black.withAlphaComponent(Self.fadeStart).cgColor, NSColor.black.cgColor]
         fadeMask.locations = [0, fraction]
         if axis == .horizontal {
             fadeMask.startPoint = CGPoint(x: 0, y: 0.5)

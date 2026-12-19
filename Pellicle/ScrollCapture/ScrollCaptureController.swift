@@ -404,7 +404,7 @@ final class ScrollCaptureController {
         switch phase {
         case .idle, .selecting, .ready:
             state.phase = .ready
-            state.message = .init(text: "Click Start, then scroll steadily down or sideways.")
+            state.message = .init(text: "Click Start, then scroll slowly.")
         case .capturing:
             state.phase = .capturing
             if limitReached {
@@ -414,7 +414,7 @@ final class ScrollCaptureController {
             } else if nearlyFull {
                 state.message = .init(text: "Nearly at the \(limitText) limit. Click Done soon.", tone: .warning)
             } else if latest != nil {
-                state.message = .init(text: "Scroll at a steady pace. Click Done at the end.")
+                state.message = .init(text: "Scroll slowly. Click Done at the end.")
             }
         case .autoScrolling:
             state.phase = .autoScrolling
