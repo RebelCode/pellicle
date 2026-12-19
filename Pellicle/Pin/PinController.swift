@@ -223,6 +223,7 @@ private final class PinWindow: NSPanel {
         isLocked = locked
         ignoresMouseEvents = locked
         if locked { hideControls(immediately: true) }
+        content.showLocked(locked)
         onLockChange?()
     }
 
@@ -426,7 +427,15 @@ private final class PinWindow: NSPanel {
 private final class PinContentView: NSView {
     weak var owner: PinWindow?
     private let label = NSTextField(labelWithString: "")
+    /// The scale and opacity readout: the floating material over a solid backing, so it reads the same over
+    /// any image instead of taking on its colour.
+    private let labelHost = NSView()
+    private let labelBacking = NSView()
     private let labelBackground = NSVisualEffectView()
+    /// While locked: a dashed accent edge and a lock badge, so a pin that ignores the mouse looks it.
+    private let lockOutline = CAShapeLayer()
+    private let lockBadge = NSView()
+    private static let lockDash: [NSNumber] = [4, 3]
     private var hideTask: Task<Void, Never>?
     #if DEBUG
     var debugHoldsLabel = false
@@ -444,17 +453,62 @@ private final class PinContentView: NSView {
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
 
+        lockOutline.fillColor = nil
+        lockOutline.lineWidth = 1.5
+        lockOutline.lineDashPattern = Self.lockDash
+        lockOutline.opacity = 0
+        layer?.addSublayer(lockOutline)
+        buildLockBadge()
+
         updateEdge()
 
-        Design.Floating.style(labelBackground, cornerRadius: Design.Radius.capsule(height: Design.ControlHeight.small))
+        let pillRadius = Design.Radius.capsule(height: Design.ControlHeight.small)
+        labelHost.wantsLayer = true
+        labelHost.alphaValue = 0
+        labelBacking.wantsLayer = true
+        labelBacking.layer?.cornerRadius = pillRadius
+        labelBacking.layer?.cornerCurve = .continuous
+        Design.Floating.style(labelBackground, cornerRadius: pillRadius)
         labelBackground.blendingMode = .withinWindow
-        labelBackground.alphaValue = 0
         let emphasis = Design.Typography.emphasis
         label.font = Design.TextStyle(size: emphasis.size, weight: emphasis.weight, monospacedDigits: true).nsFont
         label.textColor = .labelColor
         label.alignment = .center
         labelBackground.addSubview(label)
-        addSubview(labelBackground)
+        labelHost.addSubview(labelBacking)
+        labelHost.addSubview(labelBackground)
+        addSubview(labelHost)
+    }
+
+    private func buildLockBadge() {
+        let size = Design.ControlHeight.mini
+        lockBadge.wantsLayer = true
+        lockBadge.alphaValue = 0
+        lockBadge.layer?.backgroundColor = NSColor(white: 0, alpha: 0.55).cgColor
+        lockBadge.layer?.borderColor = NSColor(white: 1, alpha: 0.16).cgColor
+        lockBadge.layer?.borderWidth = 0.5
+        lockBadge.layer?.cornerRadius = Design.Radius.capsule(height: size)
+        lockBadge.frame.size = NSSize(width: size, height: size)
+        let glyph = NSImageView()
+        glyph.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Locked")?
+            .withSymbolConfiguration(Design.IconButton.Size.mini.symbolConfiguration)
+        glyph.contentTintColor = NSColor(white: 1, alpha: 0.95)
+        glyph.frame = lockBadge.bounds
+        lockBadge.addSubview(glyph)
+        addSubview(lockBadge)
+    }
+
+    func showLocked(_ locked: Bool) {
+        let duration = Motion.hover
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        lockOutline.opacity = locked ? 1 : 0
+        CATransaction.commit()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            lockBadge.animator().alphaValue = locked ? 1 : 0
+        }
+        setAccessibilityValue(locked ? "Locked" : nil)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -474,6 +528,15 @@ private final class PinContentView: NSView {
     override func layout() {
         super.layout()
         positionLabel()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let inset = lockOutline.lineWidth / 2
+        let radius = Design.Radius.sm - inset
+        lockOutline.frame = bounds
+        lockOutline.path = CGPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), cornerWidth: radius, cornerHeight: radius, transform: nil)
+        CATransaction.commit()
+        let margin = Design.Space.xs
+        lockBadge.setFrameOrigin(NSPoint(x: bounds.maxX - margin - lockBadge.frame.width, y: bounds.maxY - margin - lockBadge.frame.height))
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -490,16 +553,20 @@ private final class PinContentView: NSView {
     private func updateEdge() {
         layer?.borderWidth = Design.CaptureEdge.width(backingScale: window?.backingScaleFactor ?? 2)
         layer?.borderColor = Design.CaptureEdge.color(for: effectiveAppearance).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            lockOutline.strokeColor = NSColor.controlAccentColor.cgColor
+            labelBacking.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
     }
 
     func flashLabel(_ text: String) {
         label.stringValue = text
         positionLabel()
         hideTask?.cancel()
-        if labelBackground.alphaValue < 1 {
+        if labelHost.alphaValue < 1 {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.1
-                labelBackground.animator().alphaValue = 1
+                labelHost.animator().alphaValue = 1
             }
         }
         #if DEBUG
@@ -510,7 +577,7 @@ private final class PinContentView: NSView {
             guard !Task.isCancelled else { return }
             await NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.25
-                labelBackground.animator().alphaValue = 0
+                labelHost.animator().alphaValue = 0
             }
         }
     }
@@ -519,7 +586,9 @@ private final class PinContentView: NSView {
         label.sizeToFit()
         let height = Design.ControlHeight.small
         let size = NSSize(width: max(ceil(label.frame.width) + Design.Space.md * 2, 56), height: height)
-        labelBackground.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+        labelHost.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+        labelBacking.frame = labelHost.bounds
+        labelBackground.frame = labelHost.bounds
         label.frame = NSRect(x: 0, y: ((size.height - label.frame.height) / 2).rounded(), width: size.width, height: label.frame.height)
     }
 
