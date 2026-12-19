@@ -267,7 +267,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             cornerButtons.append((QuickAccessButton(symbol: "pencil", help: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
         }
         pills = [
-            QuickAccessButton(title: "Copy", help: "Copy to clipboard") { [weak self] in
+            QuickAccessButton(title: "Copy", help: "Copy to clipboard. Option-click to keep the thumbnail open.") { [weak self] in
                 self?.perform(.copy, keepOpen: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
             },
             QuickAccessButton(title: "Save", help: "Save to folder") { [weak self] in

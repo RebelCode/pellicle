@@ -12,16 +12,37 @@ private let paneWidth: CGFloat = 520
 
 private extension View {
     func paneStyle() -> some View {
-        formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(width: paneWidth)
-            .fixedSize(horizontal: false, vertical: true)
+        FittingPane { self }
     }
 
-    /// For panes taller than a small display: a fixed height that scrolls.
     func scrollingPaneStyle() -> some View {
-        formStyle(.grouped)
-            .frame(width: paneWidth, height: 640)
+        FittingPane { self }
+    }
+}
+
+/// Sizes a pane to its content, and scrolls only when that's taller than the screen leaves room for.
+private struct FittingPane<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var contentHeight: CGFloat?
+
+    var body: some View {
+        let limit = Self.maximumHeight
+        ScrollView {
+            content
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+                .frame(width: paneWidth)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollDisabled((contentHeight ?? 0) <= limit)
+        .frame(width: paneWidth, height: min(contentHeight ?? limit, limit))
+    }
+
+    /// The visible screen less the title bar, the tab toolbar and a margin.
+    private static var maximumHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(400, screen - 160)
     }
 }
 
@@ -42,20 +63,22 @@ struct GeneralPane: View {
                         Button("Open Login Items") { login.openLoginItemsSettings() }
                     }
                 }
-                Toggle("Show menu bar icon", isOn: $settings.showMenuBarIcon)
-                Toggle("Play sounds", isOn: $settings.playSound)
-            } footer: {
-                if !settings.showMenuBarIcon {
-                    Text("With the icon hidden, open Pellicle again from Finder or Spotlight to get back to Settings.")
+                Toggle(isOn: $settings.showMenuBarIcon) {
+                    Text("Show menu bar icon")
+                    if !settings.showMenuBarIcon {
+                        Text("Open Pellicle again from Finder or Spotlight to get back to Settings.")
+                    }
                 }
+                Toggle("Play sounds", isOn: $settings.playSound)
             }
             Section {
                 ScreenAccessRow()
             }
             Section {
-                Toggle("Allow URL automation", isOn: $settings.allowURLAutomation)
-            } footer: {
-                Text("Any app or website that opens a pellicle:// link can then start captures and recordings.")
+                Toggle(isOn: $settings.allowURLAutomation) {
+                    Text("Allow URL automation")
+                    Text("Lets apps and websites start captures with pellicle:// links.")
+                }
             }
         }
         .paneStyle()
@@ -74,12 +97,13 @@ private struct ScreenAccessRow: View {
             case .needsRestart:
                 Button("Restart Pellicle") { Permissions.relaunch() }
             case .granted:
-                HStack(spacing: 5) {
+                Label {
+                    Text("Allowed")
+                } icon: {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    Text("Allowed")
-                        .foregroundStyle(.secondary)
                 }
+                .labelStyle(.titleAndIcon)
             }
         } label: {
             Text("Screen Recording")
@@ -95,19 +119,17 @@ struct ShortcutsPane: View {
             ForEach(Hotkeys.Group.allCases, id: \.self) { group in
                 Section {
                     ForEach(Hotkeys.bindings(in: group), id: \.name) { binding in
-                        KeyboardShortcuts.Recorder(binding.title, name: binding.name)
+                        KeyboardShortcuts.Recorder(SettingsLabel.sentenceCase(binding.title), name: binding.name)
                     }
                 } header: {
-                    Text(group.title)
-                } footer: {
-                    if group == Hotkeys.Group.allCases.last {
-                        HStack {
-                            Spacer()
-                            Button("Restore Defaults") {
-                                KeyboardShortcuts.reset(Hotkeys.bindings.map(\.name))
-                            }
-                        }
-                        .padding(.top, 4)
+                    Text(SettingsLabel.sentenceCase(group.title))
+                }
+            }
+            Section {
+                HStack {
+                    Spacer()
+                    Button("Restore Defaults") {
+                        KeyboardShortcuts.reset(Hotkeys.bindings.map(\.name))
                     }
                 }
             }
@@ -127,20 +149,24 @@ struct CapturePane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Show Quick Access Overlay", isOn: $settings.afterCaptureShowQuickAccess)
-                Toggle("Copy to clipboard", isOn: $settings.afterCaptureCopy)
+                Toggle("Show Quick Access thumbnail", isOn: $settings.afterCaptureShowQuickAccess)
+                Toggle(isOn: $settings.afterCaptureCopy) {
+                    Text("Copy to clipboard")
+                    Text("Hold Control as you confirm a capture to only copy that one.")
+                }
                 Toggle("Save to folder", isOn: $settings.afterCaptureSave)
                 Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
             } header: {
                 Text("After capture")
-            } footer: {
-                Text("Hold Control as you confirm a capture to copy it instead.")
             }
             Section {
-                Picker("Apply default preset", selection: $settings.beautifyAutoApply) {
+                Picker(selection: $settings.beautifyAutoApply) {
                     Text("Never").tag(BeautifyAutoApply.never)
                     Text("To window captures").tag(BeautifyAutoApply.windows)
                     Text("To every capture").tag(BeautifyAutoApply.all)
+                } label: {
+                    Text("Apply default preset")
+                    Text(beautifyNote)
                 }
                 Picker("Default preset", selection: Binding(
                     get: { settings.beautifyPresets.defaultID },
@@ -156,27 +182,9 @@ struct CapturePane: View {
                     .disabled(settings.beautifyAutoApply == .never)
             } header: {
                 Text("Beautify")
-            } footer: {
-                Text(settings.beautifyAutoApply == .never || settings.beautifyPresets.defaultPreset == nil
-                    ? "Save presets in the editor's Beautify panel, then choose which captures start with your default."
-                    : settings.beautifyAutoApplyOutside
-                    ? "Copies, saves and the thumbnail get the background straight away. The editor still opens with it as a style you can change or remove."
-                    : "The editor opens with the preset applied, ready to change or remove.")
             }
             Section {
-                LabeledContent("Save folder") {
-                    HStack(spacing: 8) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: settings.saveFolder.path))
-                            .resizable()
-                            .frame(width: 16, height: 16)
-                        Text(abbreviatedPath)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            .foregroundStyle(.secondary)
-                            .help(settings.saveFolder.path)
-                        Button("Choose\u{2026}", action: chooseFolder)
-                    }
-                }
+                SaveFolderPicker()
                 Picker("Format", selection: $settings.imageFormat) {
                     ForEach(ImageFormat.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
@@ -192,19 +200,30 @@ struct CapturePane: View {
                         }
                     }
                 }
-                TextField("File name", text: $settings.filenameTemplate)
+                LabeledContent {
+                    TextField("File name", text: $settings.filenameTemplate, prompt: Text(FilenameTemplate.defaultPattern))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .multilineTextAlignment(.leading)
+                        .labelsHidden()
+                        .frame(width: 280)
+                        .help("Text in braces is a date format, like {yyyy-MM-dd} or {HH.mm.ss}.")
+                } label: {
+                    Text("File name")
+                }
                 Toggle("Ask for name after capture", isOn: $settings.askForName)
-                LabeledContent("Preview") {
+                LabeledContent {
                     Text(preview)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                } label: {
+                    Text("Preview")
+                    Text("Braces become the date and time.")
                 }
             } header: {
                 Text("Saving")
-            } footer: {
-                Text("Text in braces is a date format, like {yyyy-MM-dd} or {HH.mm.ss}.")
             }
             Section("Options") {
                 Toggle("Downscale Retina captures to 1x", isOn: Binding(
@@ -217,13 +236,22 @@ struct CapturePane: View {
                 Toggle("Include window shadow", isOn: $settings.includeWindowShadow)
                 Toggle("Hide desktop icons", isOn: $settings.hideDesktopIcons)
                 Toggle("Freeze the screen while selecting", isOn: $settings.freezeScreen)
-                Toggle("Confirm selection on release", isOn: $settings.confirmSelectionOnRelease)
-                Text("Turn off to resize the area with handles, type an exact size or pick an aspect ratio, then press Return.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Toggle(isOn: $settings.confirmSelectionOnRelease) {
+                    Text("Confirm selection on release")
+                    Text("Turn off to resize the area with handles, type an exact size or pick an aspect ratio, then press Return.")
+                }
             }
         }
         .scrollingPaneStyle()
+    }
+
+    private var beautifyNote: String {
+        if settings.beautifyAutoApply == .never || settings.beautifyPresets.defaultPreset == nil {
+            return "Save presets in the editor\u{2019}s Beautify panel, then choose which captures start with your default."
+        }
+        return settings.beautifyAutoApplyOutside
+            ? "Copies, saves and the thumbnail get the background straight away. The editor still opens with it as a style you can change or remove."
+            : "The editor opens with the preset applied, ready to change or remove."
     }
 
     private var qualityLabel: String {
@@ -231,8 +259,69 @@ struct CapturePane: View {
         return "\(Int((settings.imageQuality * 100).rounded()))%"
     }
 
-    private var abbreviatedPath: String {
-        (settings.saveFolder.path as NSString).abbreviatingWithTildeInPath
+}
+
+/// The save folder as a pop-up: the common folders, the current one if it's elsewhere, Other… and Show in Finder.
+private struct SaveFolderPicker: View {
+    @Bindable private var settings = SettingsStore.shared
+
+    private enum Choice: Hashable {
+        case folder(String)
+        case other
+        case reveal
+    }
+
+    private static let common: [URL] = [.desktopDirectory, .documentsDirectory, .downloadsDirectory, .picturesDirectory]
+
+    private var current: String { settings.saveFolder.standardizedFileURL.path }
+
+    private var folders: [String] {
+        let common = Self.common.map(\.standardizedFileURL.path)
+        return common.contains(current) ? common : [current] + common
+    }
+
+    var body: some View {
+        Picker(selection: choice) {
+            ForEach(folders, id: \.self) { path in
+                Label {
+                    Text(FileManager.default.displayName(atPath: path))
+                } icon: {
+                    Image(nsImage: Self.icon(for: path))
+                }
+                .tag(Choice.folder(path))
+            }
+            Divider()
+            Text("Other\u{2026}").tag(Choice.other)
+            Text("Show in Finder").tag(Choice.reveal)
+        } label: {
+            Text("Save folder")
+            if !Self.common.map(\.standardizedFileURL.path).contains(current) {
+                Text((current as NSString).abbreviatingWithTildeInPath)
+                    .truncationMode(.middle)
+            }
+        }
+        .help(current)
+    }
+
+    private var choice: Binding<Choice> {
+        Binding {
+            .folder(current)
+        } set: { choice in
+            switch choice {
+            case .folder(let path):
+                settings.saveFolder = URL(fileURLWithPath: path, isDirectory: true)
+            case .other:
+                DispatchQueue.main.async(execute: chooseFolder)
+            case .reveal:
+                NSWorkspace.shared.activateFileViewerSelecting([settings.saveFolder])
+            }
+        }
+    }
+
+    private static func icon(for path: String) -> NSImage {
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        icon.size = NSSize(width: 16, height: 16)
+        return icon
     }
 
     private func chooseFolder() {
@@ -249,6 +338,24 @@ struct CapturePane: View {
     }
 }
 
+enum SettingsLabel {
+    private static let names: Set<String> = ["Quick", "Access", "All-In-One", "Pellicle", "GIF"]
+
+    /// Command titles are Title Case in menus; Settings rows and headers use sentence case. "Capture Area and
+    /// Then" becomes "Capture area and then"; names like Quick Access, All-In-One and GIF keep their capitals.
+    static func sentenceCase(_ title: String) -> String {
+        title.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
+            let word = String(word)
+            if names.contains(word) { return word }
+            if index == 0 {
+                guard let hyphen = word.firstIndex(of: "-") else { return word }
+                return String(word[...hyphen]) + word[word.index(after: hyphen)...].lowercased()
+            }
+            return word.lowercased()
+        }.joined(separator: " ")
+    }
+}
+
 struct QuickAccessPane: View {
     @Bindable private var settings = SettingsStore.shared
 
@@ -262,14 +369,15 @@ struct QuickAccessPane: View {
                 Picker("Size", selection: $settings.quickAccessSize) {
                     ForEach(QuickAccessSize.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                Picker("Close after", selection: $settings.quickAccessAutoClose) {
+                Picker(selection: $settings.quickAccessAutoClose) {
                     Text("Never").tag(0)
                     ForEach(withCurrent([5, 10, 30, 60], settings.quickAccessAutoClose), id: \.self) {
                         Text("\($0) seconds").tag($0)
                     }
+                } label: {
+                    Text("Close after")
+                    Text("Swipe toward the screen edge to close, away to save.\nHover and press \u{2318}C, \u{2318}S or Space.")
                 }
-            } footer: {
-                Text("Swipe a thumbnail towards the screen edge to close it, or away from the edge to save it. While the pointer is over it, ⌘C copies, ⌘S saves, Space opens Quick Look and Esc closes. Option-click Copy to keep it open.")
             }
         }
         .paneStyle()
@@ -444,24 +552,35 @@ struct HistoryPane: View {
     var body: some View {
         Form {
             Section {
-                Picker("Keep last", selection: $settings.historyLimit) {
+                Picker(selection: $settings.historyLimit) {
                     Text("Off").tag(0)
                     ForEach(withCurrent([25, 50, 100, 250, 500, 1000], settings.historyLimit), id: \.self) {
                         Text("\($0) captures").tag($0)
                     }
+                } label: {
+                    Text("Keep last")
+                    Text("Older captures make room for new ones. [Open\u{00A0}History](pellicle-settings:history)")
                 }
             }
             Section {
-                HStack {
-                    Button("Open History") {
-                        AppCoordinator.shared.perform(.openHistory, userInitiated: true)
+                LabeledContent {
+                    Button {
+                        confirmingClear = true
+                    } label: {
+                        Text("Clear History\u{2026}")
+                            .foregroundStyle(.red)
                     }
-                    Spacer()
-                    Button("Clear History…", role: .destructive) { confirmingClear = true }
+                } label: {
+                    Text("Clear history")
+                    Text("Saved files stay where they are.")
                 }
             }
         }
         .paneStyle()
+        .environment(\.openURL, OpenURLAction { _ in
+            AppCoordinator.shared.perform(.openHistory, userInitiated: true)
+            return .handled
+        })
         .confirmationDialog("Clear all history?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { HistoryStore.shared.clear() }
             Button("Cancel", role: .cancel) {}

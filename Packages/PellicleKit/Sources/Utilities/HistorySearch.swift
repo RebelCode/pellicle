@@ -32,7 +32,8 @@ public enum HistorySearch {
         case .image: kind = record.editedAt == nil ? "screenshot image" : "screenshot image annotated edited"
         case .video: kind = record.isGIF ? "gif animation recording" : "recording video movie"
         }
-        let size = "\(record.pointWidth)x\(record.pointHeight) \(record.pointWidth)\u{00D7}\(record.pointHeight)"
+        let size = [(record.pixelWidth, record.pixelHeight), (record.pointWidth, record.pointHeight)]
+            .map { "\($0.0)x\($0.1) \($0.0)\u{00D7}\($0.1)" }.joined(separator: " ")
         return ([kind, size, record.text ?? ""] + dateTexts).joined(separator: "\n")
     }
 }
