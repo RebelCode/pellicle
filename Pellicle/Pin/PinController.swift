@@ -28,8 +28,9 @@ final class PinController {
     }
 
     #if DEBUG
-    func applyDebug(scale: Double?, opacity: Double?, locked: Bool, hover: Bool, label: Bool) {
+    func applyDebug(scale: Double?, opacity: Double?, locked: Bool, hover: Bool, label: Bool, holdLabel: Bool = false) {
         guard let window = windows.last else { return }
+        window.debugHoldsLabel = holdLabel
         if let scale { window.setScale(scale, showsLabel: label) }
         if let opacity { window.setOpacity(opacity, showsLabel: label && scale == nil) }
         if locked { window.setLocked(true) }
@@ -85,6 +86,8 @@ private final class PinWindow: NSPanel {
     private let baseSize: NSSize
     private let content: PinContentView
     private var controls: PinControlsPanel?
+    /// How many of the bar's optional controls the current controls panel holds.
+    private var barExtras = 0
     private var pointerOverPin = false
     private var pointerOverControls = false
     private var hideControlsTask: Task<Void, Never>?
@@ -190,11 +193,13 @@ private final class PinWindow: NSPanel {
                     animator().setFrame(target, display: true)
                 }
                 invalidateShadow()
+                rebuildControlsIfNeeded()
                 positionControls()
             }
         } else {
             setFrame(target, display: true)
             invalidateShadow()
+            rebuildControlsIfNeeded()
         }
         positionControls()
         if showsLabel { content.flashLabel(PinScale.label(for: clamped)) }
@@ -293,6 +298,11 @@ private final class PinWindow: NSPanel {
     }
 
     #if DEBUG
+    var debugHoldsLabel: Bool {
+        get { content.debugHoldsLabel }
+        set { content.debugHoldsLabel = newValue }
+    }
+
     func debugShowControls() {
         pointerOverPin = true
         showControls()
@@ -345,19 +355,54 @@ private final class PinWindow: NSPanel {
         panel.orderOut(nil)
     }
 
+    /// Controls the bar sheds, from the end of this list, when the pin is too narrow to carry them all.
+    /// They stay in the right-click menu.
+    private enum BarExtra: CaseIterable {
+        case save, annotate, lock, copyText
+    }
+
+    private func fittingBarExtras() -> Int {
+        let button = Design.ControlHeight.small + Design.Bar.itemSpacing
+        let divider = PinControlsPanel.dividerSpacing * 2 + 1 - Design.Bar.itemSpacing
+        let fixed = PinControlsPanel.inset * 2 + Design.ControlHeight.small * 2 + Design.Bar.itemSpacing
+        let widths = BarExtra.allCases.map { $0 == .copyText ? button + divider : button }
+        return PinBar.fittingCount(fixedWidth: fixed, optionalWidths: widths, pinWidth: frame.width)
+    }
+
     private func makeControls() -> PinControlsPanel {
-        let panel = PinControlsPanel(controls: [
-            .button("xmark", "Close (Esc)") { [weak self] in self?.dismiss() },
-            .divider,
-            .button("doc.on.doc", "Copy (\u{2318}C)") { [weak self] in self?.copyImage() },
-            .button("square.and.arrow.down", "Save (\u{2318}S)") { [weak self] in self?.saveImage() },
-            .button("pencil.tip.crop.circle", "Annotate") { [weak self] in self?.annotate() },
-            .button("text.viewfinder", "Copy Text") { [weak self] in self?.copyText() },
-            .button("lock", "Lock in Place") { [weak self] in self?.lock() },
-        ])
+        barExtras = fittingBarExtras()
+        let kept = Set(BarExtra.allCases.prefix(barExtras))
+        var items: [PinControlsPanel.Control] = [.button(Design.Symbol.close, "Close (Esc)") { [weak self] in self?.dismiss() }]
+        if kept.contains(.copyText) { items.append(.divider) }
+        items.append(.button(Design.Symbol.copy, "Copy (\u{2318}C)") { [weak self] in self?.copyImage() })
+        if kept.contains(.save) {
+            items.append(.button(Design.Symbol.save, "Save (\u{2318}S)") { [weak self] in self?.saveImage() })
+        }
+        if kept.contains(.annotate) {
+            items.append(.button(Design.Symbol.annotate, "Annotate") { [weak self] in self?.annotate() })
+        }
+        if kept.contains(.copyText) {
+            items.append(.button(Design.Symbol.ocr, "Copy Text") { [weak self] in self?.copyText() })
+        }
+        if kept.contains(.lock) {
+            items.append(.button("lock", "Lock in Place") { [weak self] in self?.lock() })
+        }
+        let panel = PinControlsPanel(controls: items)
         panel.onHover = { [weak self] inside in self?.pointerOverControlsChanged(inside) }
         controls = panel
         return panel
+    }
+
+    /// After a resize, swaps the bar for one that fits the pin's new width.
+    private func rebuildControlsIfNeeded() {
+        guard let panel = controls, fittingBarExtras() != barExtras else { return }
+        let attached = panel.parent != nil
+        if attached { detach(panel) }
+        controls = nil
+        guard attached else { return }
+        let replacement = makeControls()
+        positionControls()
+        addChildWindow(replacement, ordered: .above)
     }
 
     /// Centred above the pin, or below it when the pin touches the top of the screen.
@@ -383,6 +428,9 @@ private final class PinContentView: NSView {
     private let label = NSTextField(labelWithString: "")
     private let labelBackground = NSVisualEffectView()
     private var hideTask: Task<Void, Never>?
+    #if DEBUG
+    var debugHoldsLabel = false
+    #endif
 
     init(image: CGImage, scale: CGFloat) {
         super.init(frame: .zero)
@@ -392,20 +440,17 @@ private final class PinContentView: NSView {
         layer?.contentsGravity = .resize
         layer?.magnificationFilter = .trilinear
         layer?.minificationFilter = .trilinear
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Design.Radius.sm
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor(white: 0.5, alpha: 0.28).cgColor
 
-        labelBackground.material = .hudWindow
+        updateEdge()
+
+        Design.Floating.style(labelBackground, cornerRadius: Design.Radius.capsule(height: Design.ControlHeight.small))
         labelBackground.blendingMode = .withinWindow
-        labelBackground.state = .active
-        labelBackground.wantsLayer = true
-        labelBackground.layer?.cornerCurve = .continuous
-        labelBackground.layer?.masksToBounds = true
         labelBackground.alphaValue = 0
-        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        let emphasis = Design.Typography.emphasis
+        label.font = Design.TextStyle(size: emphasis.size, weight: emphasis.weight, monospacedDigits: true).nsFont
         label.textColor = .labelColor
         label.alignment = .center
         labelBackground.addSubview(label)
@@ -431,6 +476,22 @@ private final class PinContentView: NSView {
         positionLabel()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateEdge()
+        Design.Floating.updateHairline(labelBackground)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateEdge()
+    }
+
+    private func updateEdge() {
+        layer?.borderWidth = Design.CaptureEdge.width(backingScale: window?.backingScaleFactor ?? 2)
+        layer?.borderColor = Design.CaptureEdge.color(for: effectiveAppearance).cgColor
+    }
+
     func flashLabel(_ text: String) {
         label.stringValue = text
         positionLabel()
@@ -441,6 +502,9 @@ private final class PinContentView: NSView {
                 labelBackground.animator().alphaValue = 1
             }
         }
+        #if DEBUG
+        if debugHoldsLabel { return }
+        #endif
         hideTask = Task {
             try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
@@ -453,9 +517,9 @@ private final class PinContentView: NSView {
 
     private func positionLabel() {
         label.sizeToFit()
-        let size = NSSize(width: max(label.frame.width + 24, 56), height: label.frame.height + 12)
+        let height = Design.ControlHeight.small
+        let size = NSSize(width: max(ceil(label.frame.width) + Design.Space.md * 2, 56), height: height)
         labelBackground.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
-        labelBackground.layer?.cornerRadius = size.height / 2
         label.frame = NSRect(x: 0, y: ((size.height - label.frame.height) / 2).rounded(), width: size.width, height: label.frame.height)
     }
 

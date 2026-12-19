@@ -139,7 +139,8 @@ enum URLRouter {
             PinController.shared.pin(capture: capture, sendToBack: true)
             PinController.shared.applyDebug(
                 scale: value("scale").flatMap(Double.init), opacity: value("opacity").flatMap(Double.init),
-                locked: value("locked") == "1", hover: value("hover") == "1", label: value("label") == "1"
+                locked: value("locked") == "1", hover: value("hover") == "1", label: value("label") == "1" || value("label") == "hold",
+                holdLabel: value("label") == "hold"
             )
         case "debug/history-seed":
             switch value("appearance") {

@@ -17,6 +17,24 @@ public enum PinScale {
     }
 }
 
+public enum PinBar {
+    /// How far the hover bar may reach past either side of the pin, in total.
+    public static let overhang: CGFloat = 40
+
+    /// How many optional controls fit, taking them in order, so a bar of fixedWidth plus those controls
+    /// is no wider than the pin plus the overhang. List the control to keep longest first.
+    public static func fittingCount(fixedWidth: CGFloat, optionalWidths: [CGFloat], pinWidth: CGFloat) -> Int {
+        var width = fixedWidth
+        var count = 0
+        for optional in optionalWidths {
+            width += optional
+            guard width <= pinWidth + overhang else { break }
+            count += 1
+        }
+        return count
+    }
+}
+
 public enum PinOpacity {
     public static let range: ClosedRange<Double> = 0.2...1
 

@@ -7,6 +7,11 @@ final class PinControlsPanel: NSPanel {
         case divider
     }
 
+    /// Room between the bar's edge and its buttons, so the bar radius stays concentric with theirs.
+    static let inset = (Design.Bar.compactHeight - Design.ControlHeight.small) / 2
+    /// Space either side of the divider between the close button and the actions.
+    static let dividerSpacing = Design.Space.xs
+
     var onHover: ((Bool) -> Void)?
 
     init(controls: [Control]) {
@@ -24,28 +29,28 @@ final class PinControlsPanel: NSPanel {
             case .button(let symbol, let help, let handler):
                 return PinControlButton(symbol: symbol, help: help, handler: handler)
             case .divider:
-                let line = NSView()
-                line.wantsLayer = true
-                line.layer?.backgroundColor = NSColor.separatorColor.cgColor
+                let line = NSBox()
+                line.boxType = .separator
                 line.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([line.widthAnchor.constraint(equalToConstant: 1), line.heightAnchor.constraint(equalToConstant: 16)])
+                NSLayoutConstraint.activate([
+                    line.widthAnchor.constraint(equalToConstant: 1),
+                    line.heightAnchor.constraint(equalToConstant: Design.Bar.dividerHeight),
+                ])
                 return line
             }
         }
         let stack = NSStackView(views: views)
-        stack.spacing = 2
-        stack.setCustomSpacing(6, after: views.first ?? stack)
-        if views.count > 1 { stack.setCustomSpacing(6, after: views[1]) }
-        stack.edgeInsets = NSEdgeInsets(top: 4, left: 5, bottom: 4, right: 5)
+        stack.spacing = Design.Bar.itemSpacing
+        for (index, view) in views.enumerated() where view is NSBox {
+            stack.setCustomSpacing(Self.dividerSpacing, after: view)
+            if index > 0 { stack.setCustomSpacing(Self.dividerSpacing, after: views[index - 1]) }
+        }
+        let inset = Self.inset
+        stack.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
 
         let background = PinControlsBackground()
         background.onHover = { [weak self] inside in self?.onHover?(inside) }
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.wantsLayer = true
-        background.layer?.cornerCurve = .continuous
-        background.layer?.masksToBounds = true
+        Design.Floating.style(background, cornerRadius: Design.Radius.md)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -55,9 +60,7 @@ final class PinControlsPanel: NSPanel {
             stack.bottomAnchor.constraint(equalTo: background.bottomAnchor),
         ])
         contentView = background
-        let size = stack.fittingSize
-        setContentSize(size)
-        background.layer?.cornerRadius = size.height / 2
+        setContentSize(stack.fittingSize)
     }
 
     override var canBecomeKey: Bool { false }
@@ -73,6 +76,11 @@ private final class PinControlsBackground: NSVisualEffectView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        Design.Floating.updateHairline(self)
+    }
+
     override func mouseEntered(with event: NSEvent) { onHover?(true) }
     override func mouseExited(with event: NSEvent) { onHover?(false) }
 }
@@ -84,18 +92,20 @@ private final class PinControlButton: NSButton {
 
     init(symbol: String, help: String, handler: @escaping () -> Void) {
         self.handler = handler
-        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+        let size = Design.IconButton.Size.small
+        super.init(frame: NSRect(x: 0, y: 0, width: size.height, height: size.height))
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            .withSymbolConfiguration(size.symbolConfiguration)
         imagePosition = .imageOnly
         isBordered = false
         contentTintColor = .labelColor
         toolTip = help
         setAccessibilityLabel(help)
         wantsLayer = true
-        layer?.cornerRadius = 14
+        layer?.cornerRadius = Design.IconButton.cornerRadius
+        layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 28), heightAnchor.constraint(equalToConstant: 28)])
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: size.height), heightAnchor.constraint(equalToConstant: size.height)])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -131,9 +141,12 @@ private final class PinControlButton: NSButton {
     }
 
     private func refreshBackground() {
-        let alpha: CGFloat = isPressed ? 0.2 : isHovering ? 0.1 : 0
+        let alpha = Design.IconButton.fillAlpha(hovered: isHovering, pressed: isPressed)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(isPressed ? 0.05 : Motion.hover)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(alpha).cgColor
         }
+        CATransaction.commit()
     }
 }
