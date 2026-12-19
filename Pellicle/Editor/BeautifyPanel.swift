@@ -95,8 +95,8 @@ struct BeautifyPanel: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Custom colour")
-                .accessibilityLabel("Custom colour")
+                .help("Custom color")
+                .accessibilityLabel("Custom color")
             }
         }
     }
@@ -142,18 +142,16 @@ struct BeautifyPanel: View {
                 sliderRow("Corners", \.cornerRadius, 0...40)
                 sliderRow("Border", \.border, 0...16)
                 if style.border > 0 {
-                    HStack(spacing: Design.Space.md) {
-                        Text("Tone")
-                            .font(Design.Typography.label.font)
-                            .frame(width: 52, alignment: .leading)
-                        Picker("Border tone", selection: Binding(get: { style.borderTone }, set: { value in model.updateStyle { $0.borderTone = value } })) {
-                            Text("Light").tag(BeautifyStyle.BorderTone.light)
-                            Text("Dark").tag(BeautifyStyle.BorderTone.dark)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .controlSize(.small)
+                    Picker("Border color", selection: Binding(get: { style.borderTone }, set: { value in model.updateStyle { $0.borderTone = value } })) {
+                        Text("Light").tag(BeautifyStyle.BorderTone.light)
+                        Text("Dark").tag(BeautifyStyle.BorderTone.dark)
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .padding(.leading, Self.labelWidth + Design.Space.md)
+                    .padding(.trailing, SliderRow.valueWidth + Design.Space.md)
+                    .help("Border color")
                     .transition(.opacity)
                 }
             }
@@ -164,13 +162,16 @@ struct BeautifyPanel: View {
         }
     }
 
+    private static let labelWidth: CGFloat = 52
+
     private func sliderRow(_ title: String, _ keyPath: WritableKeyPath<BeautifyStyle, CGFloat>, _ range: ClosedRange<CGFloat>) -> some View {
         HStack(spacing: Design.Space.md) {
             Text(title)
                 .font(Design.Typography.label.font)
-                .frame(width: 52, alignment: .leading)
+                .frame(width: Self.labelWidth, alignment: .leading)
             SliderRow(
-                value: style[keyPath: keyPath], range: Double(range.lowerBound)...Double(range.upperBound), unit: " pt",
+                value: style[keyPath: keyPath], range: Double(range.lowerBound)...Double(range.upperBound),
+                displayScale: model.document.scale, unit: " px",
                 set: { value in model.updateStyle(checkpointFirst: false) { $0[keyPath: keyPath] = value } },
                 editingChanged: { editing in
                     if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
@@ -185,13 +186,15 @@ struct BeautifyPanel: View {
 
     private var aspectSection: some View {
         SidebarSection(title: "Aspect ratio") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 3), spacing: 0) {
                 ForEach(BeautifyStyle.Aspect.allCases, id: \.self) { aspect in
                     AspectChip(aspect: aspect, customRatio: style.customRatio, isSelected: style.aspect == aspect) {
                         model.updateStyle { $0.aspect = aspect }
                     }
                 }
             }
+            .segmentTrack()
+            .animation(.snappy(duration: 0.2), value: style.aspect)
             if style.aspect == .custom {
                 HStack(spacing: 6) {
                     RatioField(value: style.customRatio.width, label: "Width") { value in model.updateStyle { $0.customRatio.width = value } }
@@ -223,7 +226,7 @@ struct BeautifyPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(style.alignment.title)
                         .font(Design.Typography.labelEmphasis.font)
-                    Text(style.alignment == .center ? "Even space all round" : "Flush against the edge")
+                    Text(style.alignment == .center ? "Even space all around" : "Flush against the edge")
                         .font(Design.Typography.label.font)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -340,28 +343,34 @@ private struct PresetRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                if isDefault {
-                    Text("Default")
-                        .font(Design.Typography.caption.font)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, Design.Space.xs)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                // The badge and the options button share the trailing slot, so the badge sits on the
+                // row's edge and gives way to the button on hover.
+                ZStack(alignment: .trailing) {
+                    if isDefault {
+                        Text("Default")
+                            .font(Design.Typography.caption.font)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, Design.Space.xs)
+                            .frame(height: Design.ControlHeight.mini - Design.Space.xs)
+                            .background(Capsule().fill(Color.primary.opacity(Design.Segment.trackAlpha)))
+                            .padding(.trailing, Design.Space.xxs)
+                            .opacity(isHovering ? 0 : 1)
+                    }
+                    Menu {
+                        menuItems
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(Design.IconButton.Size.mini.symbolFont)
+                            .frame(width: Design.ControlHeight.mini, height: Design.ControlHeight.mini)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .opacity(isHovering ? 1 : 0)
+                    .help("Preset options")
+                    .accessibilityLabel("Options for \(preset.name)")
                 }
-                Menu {
-                    menuItems
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(Design.IconButton.Size.mini.symbolFont)
-                        .frame(width: Design.ControlHeight.mini, height: Design.ControlHeight.mini)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .opacity(isHovering || isCurrent ? 1 : 0)
-                .help("Preset options")
-                .accessibilityLabel("Options for \(preset.name)")
             }
         }
         .padding(.leading, Design.Space.xxs)
@@ -548,7 +557,7 @@ private struct ColourSwatch: View {
         switch background {
         case .none: "No background"
         case .gradient: "Gradient"
-        default: "Solid colour"
+        default: "Solid color"
         }
     }
 }
@@ -570,10 +579,10 @@ private struct AspectChip: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 28)
+            .frame(height: Design.ControlHeight.small)
             .contentShape(Rectangle())
         }
-        .buttonStyle(ChipButtonStyle(isSelected: isSelected))
+        .buttonStyle(SegmentButtonStyle(isSelected: isSelected))
         .help(aspect == .auto ? "Fit the image" : aspect == .custom ? "Your own ratio" : "\(aspect.title) canvas")
         .accessibilityLabel(aspect == .auto ? "Automatic aspect ratio" : aspect.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -587,7 +596,7 @@ private struct AspectChip: View {
             Image(systemName: "slider.horizontal.3").font(.system(size: 11))
         default:
             let ratio = aspect.ratio ?? 1
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
+            RoundedRectangle(cornerRadius: Design.Radius.xs / 2, style: .continuous)
                 .strokeBorder(lineWidth: 1.3)
                 .frame(width: ratio >= 1 ? 14 : 14 * ratio, height: ratio >= 1 ? 14 / ratio : 14)
         }
@@ -595,34 +604,59 @@ private struct AspectChip: View {
 }
 
 struct ChipButtonStyle: ButtonStyle {
-    var isSelected = false
-
     func makeBody(configuration: Configuration) -> some View {
-        ChipButtonBody(configuration: configuration, isSelected: isSelected)
+        ChipButtonBody(configuration: configuration)
     }
 }
 
 private struct ChipButtonBody: View {
     let configuration: ButtonStyleConfiguration
-    let isSelected: Bool
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
     var body: some View {
         configuration.label
-            .foregroundStyle(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
+            .foregroundStyle(.primary)
             .opacity(isEnabled ? 1 : 0.35)
             .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(fill))
-            .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1))
             .onHover { isHovering = $0 }
             .animation(.easeOut(duration: Motion.hover), value: isHovering)
     }
 
     private var fill: Color {
-        if isSelected { return Color.accentColor.opacity(configuration.isPressed ? 0.22 : 0.14) }
         guard isEnabled else { return Color.primary.opacity(0.04) }
         if configuration.isPressed { return Color.primary.opacity(Design.IconButton.pressedAlpha) }
         return Color.primary.opacity(isHovering ? 0.09 : 0.05)
+    }
+}
+
+/// One option in a group on a segment track: the chosen one is raised, the rest show a hover fill.
+private struct SegmentButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        SegmentButtonBody(configuration: configuration, isSelected: isSelected)
+    }
+}
+
+private struct SegmentButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isSelected: Bool
+    @State private var isHovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Design.Segment.knobRadius, style: .continuous)
+        configuration.label
+            .foregroundStyle(Color.primary.opacity(isSelected ? 1 : Design.Segment.idleAlpha))
+            .background {
+                if isSelected {
+                    SegmentKnob()
+                } else {
+                    shape.fill(Color.primary.opacity(configuration.isPressed ? Design.IconButton.onAlpha : isHovering ? Design.IconButton.hoverAlpha : 0))
+                }
+            }
+            .onHover { isHovering = $0 }
+            .animation(.easeOut(duration: Motion.hover), value: isHovering)
     }
 }
 

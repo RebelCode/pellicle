@@ -305,9 +305,11 @@ private struct OptionsBar: View {
                     hint("Click an item to select it, or drag to select several.")
                 } else {
                     ColorRow(model: model)
-                    Text("\(model.selectedIDs.count) items selected")
-                        .font(Design.Typography.label.font)
-                        .foregroundStyle(.secondary)
+                    if model.sidebar != .inspector {
+                        Text("\(model.selectedIDs.count) items")
+                            .font(Design.Typography.label.font)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -334,12 +336,8 @@ private struct OptionsBar: View {
         switch kind {
         case .arrow:
             divider
+            ArrowShapePicker(model: model)
             ArrowStylePicker(model: model)
-            Button { model.setCurvedArrows(!model.curvedArrows) } label: { CurveGlyph() }
-                .buttonStyle(BarButtonStyle(isOn: model.curvedArrows))
-                .help(model.curvedArrows ? "Curved (drag the middle handle to change the bend)" : "Curved")
-                .accessibilityLabel("Curved")
-                .accessibilityAddTraits(model.curvedArrows ? .isSelected : [])
             divider
             DashPicker(model: model)
         case .line:
@@ -373,7 +371,7 @@ private struct OptionsBar: View {
         case .blackout:
             divider
             CornerPicker(model: model)
-            hint("Covers what's underneath with solid colour.")
+            hint("Covers what's underneath with solid color.")
         case .pixelate, .blur:
             divider
             CornerPicker(model: model)
@@ -413,7 +411,7 @@ private struct Swatch: View {
         Button(action: action) {
             Circle()
                 .fill(color.withAlpha(1).swiftUIColor)
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5))
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
                 .frame(width: size, height: size)
                 .scaleEffect(isHovering && !isSelected ? 1.1 : 1)
                 .padding(3)
@@ -455,8 +453,8 @@ private struct CustomColorWell: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("More colours and opacity")
-        .accessibilityLabel("More colours and opacity")
+        .help("More colors and opacity")
+        .accessibilityLabel("More colors and opacity")
         .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
             ColorPopover(model: model)
         }
@@ -478,7 +476,7 @@ private struct RecentColorsRow: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Recent colours")
+            .accessibilityLabel("Recent colors")
         }
     }
 }
@@ -516,7 +514,7 @@ private struct ColorPopover: View {
                     Label("Pick from Screen", systemImage: "eyedropper")
                 }
                 Spacer()
-                Button("More Colours…") {
+                Button("More Colors…") {
                     ColorPanelBridge.shared.open(initial: model.displayColor, target: .annotation, for: model)
                 }
             }
@@ -572,11 +570,28 @@ private struct GlyphPicker<Value: Hashable, Glyph: View>: View {
                 .accessibilityAddTraits(value == selection ? .isSelected : [])
             }
         }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .segmentTrack()
         .opacity(isEnabled ? 1 : 0.4)
         .animation(.snappy(duration: 0.2), value: selection)
         .fixedSize(horizontal: segmentWidth != nil, vertical: false)
+    }
+}
+
+/// The raised knob behind the chosen option.
+struct SegmentKnob: View {
+    var body: some View {
+        let shadow = Design.Segment.shadow
+        RoundedRectangle(cornerRadius: Design.Segment.knobRadius, style: .continuous)
+            .fill(Color(nsColor: Design.Segment.fill))
+            .shadow(color: shadow.color, radius: shadow.radius, y: shadow.y)
+    }
+}
+
+extension View {
+    /// The recessed track a group of options sits in.
+    func segmentTrack() -> some View {
+        padding(Design.Segment.inset)
+            .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(Color.primary.opacity(Design.Segment.trackAlpha)))
     }
 }
 
@@ -591,18 +606,16 @@ private struct GlyphSegment<Glyph: View>: View {
     var body: some View {
         Button(action: action) {
             glyph
-                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .foregroundStyle(Color.primary.opacity(isSelected ? 1 : Design.Segment.idleAlpha))
                 .frame(width: width, height: Design.ControlHeight.mini)
                 .frame(maxWidth: width == nil ? .infinity : nil)
                 .background {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: Design.Radius.sm - 2, style: .continuous)
-                            .fill(Color(nsColor: .controlColor))
-                            .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
+                        SegmentKnob()
                             .matchedGeometryEffect(id: "knob", in: namespace)
                     } else if isHovering {
-                        RoundedRectangle(cornerRadius: Design.Radius.sm - 2, style: .continuous)
-                            .fill(Color.primary.opacity(0.06))
+                        RoundedRectangle(cornerRadius: Design.Segment.knobRadius, style: .continuous)
+                            .fill(Color.primary.opacity(Design.IconButton.hoverAlpha))
                     }
                 }
                 .contentShape(Rectangle())
@@ -652,9 +665,11 @@ private struct SizePicker: View {
         case .counter:
             Circle().frame(width: 5 + CGFloat(index) * 3, height: 5 + CGFloat(index) * 3)
         case .pixelate:
-            Image(systemName: "checkerboard.rectangle").font(.system(size: [9, 11, 13, 15][index]))
+            PixelGlyph(cells: [7, 5, 3, 2][index])
         case .blur:
-            Image(systemName: "drop.halffull").font(.system(size: [9, 11, 13, 15][index]))
+            Circle()
+                .frame(width: 11, height: 11)
+                .blur(radius: [0.4, 1, 1.7, 2.6][index])
         default:
             Capsule().frame(width: 16, height: [1.5, 2.5, 4, 6][index])
         }
@@ -662,9 +677,11 @@ private struct SizePicker: View {
 
     private func label(index: Int, width: CGFloat) -> String {
         let names = ["Small", "Medium", "Large", "Extra large"]
-        if isText { return "\(names[index]) text, \(Int(EditorModel.fontSize(forStrokeWidth: width))) pt" }
-        if kind == .pixelate || kind == .blur { return ["Light", "Medium", "Strong", "Strongest"][index] }
-        return "\(names[index]), \(Int(width)) pt"
+        let scale = model.document.scale
+        if isText { return "\(names[index]) text, \(Int((EditorModel.fontSize(forStrokeWidth: width) * scale).rounded())) px" }
+        if kind == .pixelate { return ["Fine", "Medium", "Coarse", "Blocky"][index] }
+        if kind == .blur { return ["Light", "Medium", "Strong", "Strongest"][index] }
+        return "\(names[index]), \(Int((width * scale).rounded())) px"
     }
 }
 
@@ -677,6 +694,20 @@ private struct ArrowStylePicker: View {
             title: \.title, select: model.setArrowStyle
         ) { style in
             ArrowStyleGlyph(style: style).frame(width: 20, height: 12)
+        }
+    }
+}
+
+private struct ArrowShapePicker: View {
+    @Bindable var model: EditorModel
+
+    var body: some View {
+        GlyphPicker(
+            values: [false, true], selection: model.curvedArrows,
+            title: { $0 ? "Curved, drag the middle handle to bend it" : "Straight" },
+            select: model.setCurvedArrows
+        ) { curved in
+            ArrowShapeGlyph(curved: curved)
         }
     }
 }
@@ -700,12 +731,10 @@ private struct CornerPicker: View {
     var body: some View {
         GlyphPicker(
             values: EditorModel.cornerRadii, selection: EditorModel.cornerRadii.first { $0 == model.cornerRadius },
-            title: { $0 == 0 ? "Square corners" : "Corner radius \(Int($0)) pt" },
+            title: { $0 == 0 ? "Square corners" : "Rounded corners, \(Int(($0 * model.document.scale).rounded())) px" },
             select: { model.setCornerRadius($0) }
         ) { radius in
-            RoundedRectangle(cornerRadius: [0, 3, 4.5, 6][EditorModel.cornerRadii.firstIndex(of: radius) ?? 0], style: .continuous)
-                .strokeBorder(lineWidth: 1.5)
-                .frame(width: 14, height: 14)
+            CornerGlyph(radius: [0, 4, 7, 11][EditorModel.cornerRadii.firstIndex(of: radius) ?? 0])
         }
     }
 }
@@ -857,19 +886,79 @@ private struct ArrowStyleGlyph: View {
     }
 }
 
-private struct CurveGlyph: View {
+/// A straight or a curved arrow rising to the right, its head following the line's end.
+private struct ArrowShapeGlyph: View {
+    let curved: Bool
+
     var body: some View {
         Canvas { context, size in
-            var curve = Path()
-            curve.move(to: CGPoint(x: 1.5, y: size.height - 2))
-            curve.addQuadCurve(to: CGPoint(x: size.width - 4, y: 4.5), control: CGPoint(x: 3, y: 2))
-            context.stroke(curve, with: .foreground, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            let start = CGPoint(x: 1.5, y: size.height - 1.5)
+            let tip = CGPoint(x: size.width - 1, y: curved ? 5 : 1.5)
+            let control = CGPoint(x: 2.5, y: 1.5)
+            let from = curved ? control : start
+            let length = max(hypot(tip.x - from.x, tip.y - from.y), 1)
+            let direction = CGPoint(x: (tip.x - from.x) / length, y: (tip.y - from.y) / length)
+            let normal = CGPoint(x: -direction.y, y: direction.x)
+            let base = CGPoint(x: tip.x - direction.x * 6.5, y: tip.y - direction.y * 6.5)
+            var shaft = Path()
+            shaft.move(to: start)
+            if curved {
+                shaft.addQuadCurve(to: base, control: control)
+            } else {
+                shaft.addLine(to: base)
+            }
+            context.stroke(shaft, with: .foreground, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
             var head = Path()
-            head.addLines([CGPoint(x: size.width, y: 6.5), CGPoint(x: size.width - 7.5, y: 1), CGPoint(x: size.width - 6, y: 10)])
+            head.addLines([
+                tip,
+                CGPoint(x: base.x + normal.x * 3.8, y: base.y + normal.y * 3.8),
+                CGPoint(x: base.x - normal.x * 3.8, y: base.y - normal.y * 3.8),
+            ])
             head.closeSubpath()
             context.fill(head, with: .foreground)
         }
         .frame(width: 18, height: 14)
+    }
+}
+
+/// The top left corner of a box at a given radius, so the choices read as corners, not as shapes.
+private struct CornerGlyph: View {
+    let radius: CGFloat
+
+    var body: some View {
+        Canvas { context, size in
+            let inset: CGFloat = 1.5
+            var path = Path()
+            path.move(to: CGPoint(x: inset, y: size.height))
+            path.addLine(to: CGPoint(x: inset, y: inset + radius))
+            path.addQuadCurve(to: CGPoint(x: inset + radius, y: inset), control: CGPoint(x: inset, y: inset))
+            path.addLine(to: CGPoint(x: size.width, y: inset))
+            context.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 14, height: 14)
+    }
+}
+
+/// A square cut into cells, so a stronger pixelate reads as bigger blocks.
+private struct PixelGlyph: View {
+    let cells: Int
+
+    var body: some View {
+        Canvas { context, size in
+            let cell = size.width / CGFloat(cells)
+            var dark = Path()
+            var light = Path()
+            for row in 0..<cells {
+                for column in 0..<cells {
+                    let rect = CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)
+                    if (row + column).isMultiple(of: 2) { dark.addRect(rect) } else { light.addRect(rect) }
+                }
+            }
+            context.fill(dark, with: .foreground)
+            context.opacity = 0.35
+            context.fill(light, with: .foreground)
+        }
+        .frame(width: 14, height: 14)
     }
 }
 
@@ -904,14 +993,16 @@ private struct TextStyleGlyph: View {
             LetterShape().stroke(style: StrokeStyle(lineWidth: 1.1, lineJoin: .round))
                 .frame(width: 14, height: 14)
         case .pill:
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
+            RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous)
                 .frame(width: 20, height: 15)
                 .overlay(LetterShape(size: 10).fill().blendMode(.destinationOut).frame(width: 12, height: 12))
                 .compositingGroup()
         case .shadowed:
-            LetterShape().fill()
-                .shadow(color: .black.opacity(0.55), radius: 0.8, y: 1)
-                .frame(width: 14, height: 14)
+            ZStack {
+                LetterShape().fill().opacity(0.35).offset(x: 1.5, y: 1.5)
+                LetterShape().fill()
+            }
+            .frame(width: 14, height: 14)
         }
     }
 }
@@ -996,7 +1087,7 @@ extension AnnotationItem.TextAlignment {
     var title: String {
         switch self {
         case .left: "Align left"
-        case .center: "Align centre"
+        case .center: "Align center"
         case .right: "Align right"
         }
     }
@@ -1304,9 +1395,13 @@ struct SidebarSection<Content: View>: View {
 }
 
 struct SliderRow: View {
+    static let valueWidth: CGFloat = 44
+
     let value: Double
     let range: ClosedRange<Double>
     var step: Double = 1
+    /// Multiplies the value for its label, so a length in points reads in output pixels.
+    var displayScale: Double = 1
     var unit = ""
     let set: (Double) -> Void
     let editingChanged: (Bool) -> Void
@@ -1315,10 +1410,10 @@ struct SliderRow: View {
         HStack(spacing: Design.Space.md) {
             Slider(value: Binding(get: { value }, set: { set(($0 / step).rounded() * step) }), in: range, onEditingChanged: editingChanged)
                 .controlSize(.small)
-            Text("\(Int(value.rounded()))\(unit)")
+            Text("\(Int((value * displayScale).rounded()))\(unit)")
                 .font(Design.Typography.caption.font)
                 .foregroundStyle(.secondary)
-                .frame(width: 38, alignment: .trailing)
+                .frame(width: Self.valueWidth, alignment: .trailing)
         }
     }
 }
@@ -1377,7 +1472,7 @@ private struct InspectorPanel: View {
     }
 
     private var headerTitle: String {
-        if items.count > 1 { return "\(items.count) Items" }
+        if items.count > 1 { return "\(items.count) items" }
         if let item = items.first { return item.kind.title }
         return model.tool.title
     }
@@ -1394,39 +1489,37 @@ private struct InspectorPanel: View {
 
     private var arrangeSection: some View {
         SidebarSection(title: "Arrange") {
-            HStack(spacing: Design.Space.xs) {
-                arrangeButton(.front, "square.3.layers.3d.top.filled", "Front", "Bring to Front (⇧⌘])")
-                arrangeButton(.forward, "square.2.layers.3d.top.filled", "Forward", "Bring Forward (⌘])")
-                arrangeButton(.backward, "square.2.layers.3d.bottom.filled", "Backward", "Send Backward (⌘[)")
-                arrangeButton(.back, "square.3.layers.3d.bottom.filled", "Back", "Send to Back (⇧⌘[)")
+            HStack(spacing: 0) {
+                arrangeButton(.back, "square.3.layers.3d.bottom.filled", "Send to Back (⇧⌘[)")
+                arrangeButton(.backward, "square.2.layers.3d.bottom.filled", "Send Backward (⌘[)")
+                arrangeButton(.forward, "square.2.layers.3d.top.filled", "Bring Forward (⌘])")
+                arrangeButton(.front, "square.3.layers.3d.top.filled", "Bring to Front (⇧⌘])")
             }
+            .segmentTrack()
             HStack(spacing: Design.Space.xs) {
                 actionButton("Duplicate", "plus.square.on.square", help: "Duplicate (⌘D)") { model.duplicateSelection() }
-                actionButton("Delete", "trash", help: "Delete (⌫)") { model.deleteSelected() }
+                actionButton("Delete", "trash", role: .destructive, help: "Delete (⌫)") { model.deleteSelected() }
             }
         }
     }
 
-    private func arrangeButton(_ arrangement: Arrangement, _ symbol: String, _ title: String, _ help: String) -> some View {
+    private func arrangeButton(_ arrangement: Arrangement, _ symbol: String, _ help: String) -> some View {
         Button { model.arrangeSelection(arrangement) } label: {
-            VStack(spacing: Design.Space.xxs) {
-                Image(systemName: symbol).font(Design.IconButton.Size.small.symbolFont)
-                Text(title).font(Design.Typography.caption.font)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .contentShape(Rectangle())
+            Image(systemName: symbol)
+                .font(Design.IconButton.Size.small.symbolFont)
+                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(ChipButtonStyle())
+        .buttonStyle(IconButtonStyle(size: .mini))
         .disabled(!model.canArrange(arrangement))
         .help(help)
         .accessibilityLabel(String(help.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces))
     }
 
-    private func actionButton(_ title: String, _ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func actionButton(_ title: String, _ symbol: String, role: ButtonRole? = nil, help: String, action: @escaping () -> Void) -> some View {
+        Button(role: role, action: action) {
             Label(title, systemImage: symbol)
                 .font(Design.Typography.labelEmphasis.font)
+                .foregroundStyle(role == .destructive ? Color(nsColor: .systemRed) : Color.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: Design.ControlHeight.small)
                 .contentShape(Rectangle())

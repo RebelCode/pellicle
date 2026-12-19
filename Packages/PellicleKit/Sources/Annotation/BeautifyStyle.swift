@@ -72,7 +72,7 @@ public struct BeautifyStyle: Codable, Sendable, Equatable {
             case .top: "Top"
             case .topTrailing: "Top right"
             case .leading: "Left"
-            case .center: "Centre"
+            case .center: "Center"
             case .trailing: "Right"
             case .bottomLeading: "Bottom left"
             case .bottom: "Bottom"
