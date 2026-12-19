@@ -147,7 +147,7 @@ enum URLRouter {
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
             default: break
             }
-            seedHistory(directory: fileURL("dir"), show: value("show") == "1")
+            seedHistory(directory: fileURL("dir"), show: value("show") == "1", size: size(value))
         case "debug/record-rect":
             guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
                   let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init), w > 0, h > 0 else {
@@ -353,7 +353,7 @@ enum URLRouter {
         }
     }
 
-    private static func seedHistory(directory: URL?, show: Bool) {
+    private static func seedHistory(directory: URL?, show: Bool, size: CGSize? = nil) {
         guard let directory,
               let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
         let media = files.filter { ["png", "jpg", "jpeg", "mp4", "mov"].contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -368,7 +368,7 @@ enum URLRouter {
         if show {
             Task {
                 try? await Task.sleep(for: .seconds(1.5))
-                HistoryWindowController.show(sendToBack: true)
+                HistoryWindowController.show(sendToBack: true, contentSize: size)
             }
         }
     }
