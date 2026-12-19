@@ -46,6 +46,8 @@ import Testing
     @Test func matchesKindSizeAndDates() {
         #expect(HistorySearch.matches(record(), query: "screenshot 1440x900"))
         #expect(HistorySearch.matches(record(), query: "1440\u{00D7}900"))
+        #expect(HistorySearch.matches(record(), query: "2880x1800"))
+        #expect(HistorySearch.matches(record(), query: "2880\u{00D7}1800"))
         #expect(HistorySearch.matches(record(.video, ext: "gif"), query: "gif"))
         #expect(!HistorySearch.matches(record(.video, ext: "mp4"), query: "gif"))
         #expect(HistorySearch.matches(record(), query: "dec", dateTexts: ["18 Dec 2026"]))
