@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 
 final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
     private static var openControllers: [VideoEditorWindowController] = []
+    /// Recordings still loading, so a second open while the first is loading joins it instead of making a second window.
+    private static var opening: [URL: Task<VideoEditorWindowController?, Never>] = [:]
 
     let model: VideoEditorModel
     let timeline: VideoTimelineView
@@ -17,17 +19,22 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
             existing.present(focus: focus)
             return existing
         }
-        do {
-            let model = try await VideoEditorModel.load(url: url, createdAt: createdAt)
-            let controller = VideoEditorWindowController(model: model)
-            openControllers.append(controller)
-            controller.present(focus: focus)
-            return controller
-        } catch {
-            Logger.pellicle.error("Video editor couldn't open \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            HUD.show("Couldn't open the recording", symbol: "exclamationmark.triangle")
-            return nil
+        let loading = opening[url] ?? Task {
+            defer { opening[url] = nil }
+            do {
+                let controller = VideoEditorWindowController(model: try await VideoEditorModel.load(url: url, createdAt: createdAt))
+                openControllers.append(controller)
+                return controller
+            } catch {
+                Logger.pellicle.error("Video editor couldn't open \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                HUD.show("Couldn't open the recording", symbol: "exclamationmark.triangle")
+                return nil
+            }
         }
+        opening[url] = loading
+        let controller = await loading.value
+        controller?.present(focus: focus)
+        return controller
     }
 
     private init(model: VideoEditorModel) {

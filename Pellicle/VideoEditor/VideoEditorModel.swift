@@ -382,6 +382,22 @@ final class VideoEditorModel {
         let name = OutputService.shared.baseName(for: Capture(kind: .video(url, gifURL: nil), createdAt: createdAt))
         let destination = folder.appendingPathComponent(name).appendingPathExtension(format.fileExtension)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            try await write(to: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+        return destination
+    }
+
+    /// Deletes a rendered export's folder; the recording itself, handed over unchanged, stays.
+    private func removeRender(_ file: URL) {
+        guard file != url else { return }
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
+    private func write(to destination: URL) async throws {
         let report: @Sendable (Double) -> Void = { [weak self] value in
             Task { @MainActor in
                 guard let self, let current = self.exportProgress, value > current else { return }
@@ -400,7 +416,6 @@ final class VideoEditorModel {
         case .gif:
             try await GIFConverter.convert(video: url, to: destination, fps: gifFPS, maxWidth: gifWidth, range: trim.start...trim.end, progress: report)
         }
-        return destination
     }
 
     private func deliver(_ file: URL, _ delivery: Delivery) throws {
@@ -409,12 +424,15 @@ final class VideoEditorModel {
         switch delivery {
         case .save:
             let saved = try OutputService.shared.save(exported)
+            removeRender(file)
             HUD.show("Saved to \(saved.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
         case .saveAs(let destination):
             try? FileManager.default.removeItem(at: destination)
             try OutputService.shared.save(exported, to: destination)
+            removeRender(file)
             HUD.show("Saved", symbol: "checkmark.circle")
         case .copy:
+            // The clipboard holds the file's URL, so the render stays until the cache is cleared.
             OutputService.shared.copy(exported)
             HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
         }
@@ -431,6 +449,7 @@ final class VideoEditorModel {
             try? FileManager.default.removeItem(at: out)
             try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: file, to: out)
+            removeRender(file)
             return true
         } catch {
             Logger.pellicle.error("debug export failed: \(error.localizedDescription, privacy: .public)")
