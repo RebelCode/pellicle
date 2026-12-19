@@ -78,10 +78,12 @@ private struct HistoryView: View {
         }
     }
 
+    private var hasCaptures: Bool { store.isLoaded && !store.records.isEmpty }
+
     var body: some View {
         let visible = visible
         VStack(spacing: 0) {
-            if store.isLoaded, !store.records.isEmpty {
+            if hasCaptures {
                 filterBar
             }
             content(visible)
@@ -104,7 +106,7 @@ private struct HistoryView: View {
             }
             .animation(.snappy(duration: 0.25), value: pendingUndo)
             .navigationSubtitle(subtitle(visible))
-            .searchable(text: $query, placement: .toolbar, prompt: "Search text, dates, sizes")
+            .modifier(HistorySearchField(query: $query, isShown: hasCaptures))
             .task {
                 try? await Task.sleep(for: .milliseconds(200))
                 showsSpinner = true
@@ -147,7 +149,14 @@ private struct HistoryView: View {
                 }
             } else {
                 ContentUnavailableView {
-                    Label("No captures yet", systemImage: "camera.viewfinder")
+                    Label {
+                        Text("No captures yet")
+                    } icon: {
+                        Image(nsImage: StatusIcon.image(.idle))
+                            .renderingMode(.template)
+                            .resizable()
+                            .frame(width: 48, height: 48)
+                    }
                 } description: {
                     Text(emptyHint)
                 }
@@ -460,7 +469,7 @@ private struct HistoryCell: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(record.createdAt.formatted(date: .omitted, time: .shortened))
+                Text(record.createdAt.formatted(HistoryCaption.clockTime))
                     .font(.callout)
                     .lineLimit(1)
                 Text(HistoryCaption.detail(for: record))
@@ -481,7 +490,7 @@ private struct HistoryCell: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selection == .none ? [] : .isSelected)
         .contextMenu {
-            Button(record.kind == .image ? "Open in Editor" : "Open", systemImage: record.kind == .image ? Design.Symbol.annotate : "play", action: open)
+            Button(openTitle, systemImage: openSymbol, action: open)
             Button("Copy", systemImage: Design.Symbol.copy, action: copy)
             if record.kind == .image {
                 Button("Copy Text", systemImage: Design.Symbol.ocr, action: copyText)
@@ -507,6 +516,22 @@ private struct HistoryCell: View {
 
     private var selectionColor: Color {
         Color(nsColor: selection == .emphasized ? .controlAccentColor : .unemphasizedSelectedContentBackgroundColor)
+    }
+
+    private var openTitle: String {
+        switch record.kind {
+        case .image: "Open in Editor"
+        case .video where record.isGIF: "Open"
+        case .video: "Edit Video"
+        }
+    }
+
+    private var openSymbol: String {
+        switch record.kind {
+        case .image: Design.Symbol.annotate
+        case .video where record.isGIF: "play"
+        case .video: "film"
+        }
     }
 
     private var helpText: String {
@@ -542,13 +567,17 @@ private struct HistoryCell: View {
         return HStack(spacing: 0) {
             barButton(Design.Symbol.copy, "Copy", copy)
             if record.kind == .image { barButton(Design.Symbol.pin, "Pin to Screen", pin) }
-            barButton(record.kind == .image ? Design.Symbol.annotate : "play", record.kind == .image ? "Open in Editor" : "Open", open)
+            barButton(openSymbol, openTitle, open)
             barButton(Design.Symbol.reveal, "Show in Finder", reveal)
             barButton(Design.Symbol.delete, "Delete", delete)
         }
         .buttonStyle(IconButtonStyle(size: .small))
         .padding(Design.Space.xxs)
-        .background(.regularMaterial, in: shape)
+        .background {
+            // A solid backing under the material keeps the bar one colour over any thumbnail.
+            shape.fill(colorScheme == .dark ? Color.black.opacity(0.6) : Color.white)
+            shape.fill(.regularMaterial)
+        }
         .overlay(shape.strokeBorder(colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.08), lineWidth: Design.Floating.hairlineWidth))
         .shadow(color: Design.Floating.contactShadow.color, radius: Design.Floating.contactShadow.radius, y: Design.Floating.contactShadow.y)
         .shadow(color: Design.Floating.ambientShadow.color, radius: Design.Floating.ambientShadow.radius, y: Design.Floating.ambientShadow.y)
@@ -590,6 +619,20 @@ private struct HistoryCell: View {
 
     private func reveal() {
         NSWorkspace.shared.activateFileViewerSelecting([store.fileURL(for: record)])
+    }
+}
+
+/// The toolbar search field, left out until there's something to search.
+private struct HistorySearchField: ViewModifier {
+    @Binding var query: String
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        if isShown {
+            content.searchable(text: $query, placement: .toolbar, prompt: "Search text, dates, sizes")
+        } else {
+            content
+        }
     }
 }
 

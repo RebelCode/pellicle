@@ -17,6 +17,9 @@ public enum HistoryCaption {
         Dimensions.pixels(record.pixelWidth, record.pixelHeight)
     }
 
+    /// A clock time with two-digit hours, "00:45" or "12:45 AM", so it can't be read as a duration like "0:12".
+    public static let clockTime = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .abbreviated)).minute(.twoDigits)
+
     /// "0:12", or "1:02:09" from an hour up.
     public static func duration(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
