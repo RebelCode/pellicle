@@ -18,4 +18,11 @@ public enum Timecode {
         }
         return text
     }
+
+    /// A length at a glance: whole seconds rounded to the nearest ("0:08" for 7.98 s), tenths under one second.
+    public static func duration(_ seconds: Double) -> String {
+        let seconds = seconds.isFinite ? max(0, seconds) : 0
+        if seconds > 0 && seconds < 0.95 { return string(seconds, fractionDigits: 1) }
+        return string(seconds.rounded(), fractionDigits: 0)
+    }
 }
