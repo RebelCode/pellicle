@@ -149,6 +149,8 @@ final class SettingsStore {
     // History
     /// Number of captures kept; 0 turns history off.
     var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
+    /// Reads the text in screenshots so History search finds them by their words.
+    var historyTextSearch: Bool { didSet { defaults.set(historyTextSearch, forKey: "historyTextSearch") } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -206,6 +208,7 @@ final class SettingsStore {
         videoExportQuality = defaults.string(forKey: "videoExportQuality") ?? "high"
         videoExportShortSide = defaults.object(forKey: "videoExportShortSide") as? Int ?? 0
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
+        historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
         beautifyPresets = defaults.data(forKey: "beautifyPresets").flatMap { try? JSONDecoder().decode(BeautifyPresetLibrary.self, from: $0) } ?? .starter
         beautifyAutoApply = defaults.string(forKey: "beautifyAutoApply").flatMap(BeautifyAutoApply.init) ?? .never

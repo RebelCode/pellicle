@@ -215,9 +215,26 @@ final class HistoryStore {
         return context.makeImage()
     }
 
+    /// Off forgets the text read from every screenshot; on reads it again in the background.
+    func setTextSearch(_ on: Bool) {
+        SettingsStore.shared.historyTextSearch = on
+        guard !on else {
+            indexText()
+            return
+        }
+        Task {
+            await loading().value
+            let cleared = records.indices.filter { records[$0].text != nil }
+            for index in cleared { records[index].text = nil }
+            let changed = cleared.map { records[$0] }
+            let directory = directory
+            Task.detached(priority: .utility) { for record in changed { try? Self.writeRecord(record, to: directory) } }
+        }
+    }
+
     /// Reads the text in screenshots one at a time in the background, so search can find them by their words.
     private func indexText() {
-        guard !isIndexing, let next = records.first(where: { $0.kind == .image && $0.text == nil }) else { return }
+        guard !isIndexing, let next = HistoryPolicy.nextToIndex(records, textSearch: SettingsStore.shared.historyTextSearch) else { return }
         isIndexing = true
         let url = fileURL(for: next)
         Task {
@@ -229,7 +246,7 @@ final class HistoryStore {
     }
 
     private func store(_ text: String, for id: UUID) {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        guard SettingsStore.shared.historyTextSearch, let index = records.firstIndex(where: { $0.id == id }) else { return }
         records[index].text = text
         let record = records[index]
         let directory = directory

@@ -563,6 +563,12 @@ struct HistoryPane: View {
                 }
             }
             Section {
+                Toggle(isOn: Binding(get: { settings.historyTextSearch }, set: { HistoryStore.shared.setTextSearch($0) })) {
+                    Text("Make screenshot text searchable")
+                    Text("Pellicle reads it on this Mac. Turning this off forgets it.")
+                }
+            }
+            Section {
                 LabeledContent {
                     Button {
                         confirmingClear = true

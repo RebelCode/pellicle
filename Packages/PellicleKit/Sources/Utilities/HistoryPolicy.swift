@@ -59,4 +59,10 @@ public enum HistoryPolicy {
         let newestFirst = records.sorted { $0.createdAt > $1.createdAt }
         return newestFirst.dropFirst(limit).map(\.id)
     }
+
+    /// The next screenshot whose text hasn't been read, or nil when every one has or text search is off.
+    public static func nextToIndex(_ records: [HistoryRecord], textSearch: Bool) -> HistoryRecord? {
+        guard textSearch else { return nil }
+        return records.first { $0.kind == .image && $0.text == nil }
+    }
 }

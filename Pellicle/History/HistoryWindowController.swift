@@ -104,7 +104,7 @@ private struct HistoryView: View {
             }
             .animation(.snappy(duration: 0.25), value: pendingUndo)
             .navigationSubtitle(subtitle(visible))
-            .searchable(text: $query, placement: .toolbar, prompt: "Search text, dates, sizes")
+            .searchable(text: $query, placement: .toolbar, prompt: SettingsStore.shared.historyTextSearch ? "Search text, dates, sizes" : "Search dates, sizes")
             .task {
                 try? await Task.sleep(for: .milliseconds(200))
                 showsSpinner = true

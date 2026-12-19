@@ -59,6 +59,18 @@ import Testing
         #expect(HistoryPolicy.idsToPrune(records, limit: -1).isEmpty)
     }
 
+    @Test func textIndexingWaitsForTextSearch() {
+        var read = record(daysAgo: 0)
+        read.text = "already read"
+        var video = record(daysAgo: 1)
+        video.kind = .video
+        let unread = record(daysAgo: 2)
+        let records = [read, video, unread]
+        #expect(HistoryPolicy.nextToIndex(records, textSearch: true)?.id == unread.id)
+        #expect(HistoryPolicy.nextToIndex(records, textSearch: false) == nil)
+        #expect(HistoryPolicy.nextToIndex([read, video], textSearch: true) == nil)
+    }
+
     @Test func recordRoundTripsThroughJSON() throws {
         let original = record(daysAgo: 1)
         let encoder = JSONEncoder()
