@@ -149,6 +149,21 @@ public struct BeautifyStyle: Codable, Sendable, Equatable {
         return customRatio.width / customRatio.height
     }
 
+    func sanitized() -> BeautifyStyle {
+        let defaults = BeautifyStyle()
+        var style = self
+        style.padding = padding.clamped(to: 0...1000, orElse: defaults.padding)
+        style.cornerRadius = cornerRadius.clamped(to: 0...1000, orElse: defaults.cornerRadius)
+        style.inset = inset.clamped(to: 0...200, orElse: defaults.inset)
+        style.border = border.clamped(to: 0...200, orElse: defaults.border)
+        if customRatio.width.isFinite && customRatio.height.isFinite {
+            style.customRatio = CGSize(width: customRatio.width.clamped(to: 0.1...100, orElse: 1), height: customRatio.height.clamped(to: 0.1...100, orElse: 1))
+        } else {
+            style.customRatio = defaults.customRatio
+        }
+        return style
+    }
+
     public static let gradients: [Background] = [
         .gradient(RGBAColor(hex: 0x5B8DEF), RGBAColor(hex: 0xA77BF3)),
         .gradient(RGBAColor(hex: 0xFF9A6B), RGBAColor(hex: 0xF25F8C)),

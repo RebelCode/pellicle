@@ -121,6 +121,39 @@ struct ImageEncoderTests {
         return try makeImage(bytes, width: width, height: height)
     }
 
+    @Test func absurdDimensionsAreRefusedBeforeDecoding() throws {
+        #expect(ImageEncoder.load(data: try blankPNG(width: 64, height: 64)) != nil)
+        let bomb = try blankPNG(width: 40_000, height: 14_000)
+        #expect(bomb.count < 1 << 20)
+        #expect(ImageEncoder.load(data: bomb) == nil)
+    }
+
+    /// A one-bit grey PNG of zeros: a few kilobytes on disk, however many pixels it claims.
+    private func blankPNG(width: Int, height: Int) throws -> Data {
+        let raw = height * (1 + (width + 7) / 8)
+        let deflated = try (Data(count: raw) as NSData).compressed(using: .zlib) as Data
+        let adler = UInt32(raw % 65521) << 16 | 1
+        var png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        func bigEndian(_ value: UInt32) -> [UInt8] { (0..<4).map { UInt8((value >> (24 - 8 * UInt32($0))) & 0xFF) } }
+        func chunk(_ type: String, _ body: [UInt8]) {
+            let typed = Array(type.utf8) + body
+            png.append(contentsOf: bigEndian(UInt32(body.count)) + typed + bigEndian(crc32(typed)))
+        }
+        chunk("IHDR", bigEndian(UInt32(width)) + bigEndian(UInt32(height)) + [1, 0, 0, 0, 0])
+        chunk("IDAT", [0x78, 0x9C] + [UInt8](deflated) + bigEndian(adler))
+        chunk("IEND", [])
+        return png
+    }
+
+    private func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+        }
+        return ~crc
+    }
+
     private func noiseImage(width: Int, height: Int) throws -> CGImage {
         var generator = SystemRandomNumberGenerator()
         var bytes = [UInt8]()

@@ -64,9 +64,10 @@ public enum BeautifyBackdrop {
         return RGBAColor(red: median(samples.map(\.0)), green: median(samples.map(\.1)), blue: median(samples.map(\.2)))
     }
 
-    /// A background picture, upright and at most 4096 pixels on its longer side; cached by URL.
+    /// A background picture from a file, upright and at most 4096 pixels on its longer side; cached by URL.
     public static func image(at url: URL) -> CGImage? {
-        cache.image(for: url) {
+        guard url.isFileURL else { return nil }
+        return cache.image(for: url) {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -76,6 +77,14 @@ public enum BeautifyBackdrop {
             ]
             return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         }
+    }
+
+    /// True when url names a file inside directory once links and `..` are resolved.
+    public static func isPicture(_ url: URL, inside directory: URL) -> Bool {
+        guard url.isFileURL, directory.isFileURL else { return false }
+        let folder = directory.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        let file = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        return file.count > folder.count && Array(file.prefix(folder.count)) == folder
     }
 
     /// The rect a picture of size fills when it covers bounds, centred and cropped.

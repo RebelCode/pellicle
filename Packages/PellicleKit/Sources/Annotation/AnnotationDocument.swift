@@ -330,5 +330,50 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         }
         return abs(size.width * scale - CGFloat(pixelWidth)) < 1.5 && abs(size.height * scale - CGFloat(pixelHeight)) < 1.5
     }
+
+    public static let maxItems = 5000
+    /// Points in one pen or highlighter stroke.
+    public static let maxPoints = 20_000
+
+    /// Every value a damaged or crafted file could push out of range, brought back inside what the editor makes, so
+    /// nothing drawn from the document overflows or allocates without bound. NaN and infinities take the defaults.
+    public func sanitized() -> AnnotationDocument {
+        var document = self
+        let reach = max(abs(size.width), abs(size.height)).clamped(to: 0...1_000_000, orElse: 0) * 4 + 10_000
+        func point(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x.clamped(to: -reach...reach, orElse: 0), y: point.y.clamped(to: -reach...reach, orElse: 0))
+        }
+        document.items = items.prefix(Self.maxItems).map { item in
+            let defaults = AnnotationItem(kind: item.kind)
+            var item = item
+            item.start = point(item.start)
+            item.end = point(item.end)
+            item.control = item.control.map(point)
+            item.points = item.points.prefix(Self.maxPoints).map(point)
+            item.lineWidth = item.lineWidth.clamped(to: 0...256, orElse: defaults.lineWidth)
+            item.cornerRadius = item.cornerRadius.clamped(to: 0...1000, orElse: defaults.cornerRadius)
+            item.fontSize = item.fontSize.clamped(to: 1...1000, orElse: defaults.fontSize)
+            return item
+        }
+        if let crop, ![crop.minX, crop.minY, crop.width, crop.height].allSatisfy(\.isFinite) { document.crop = nil }
+        document.style = style.sanitized()
+        document.counterStart = min(max(counterStart, 1), 999)
+        return document
+    }
+
+    /// A background picture loads only from inside directory; one from anywhere else, or off the web, gives way
+    /// to the default background.
+    public func keepingBackgroundPictures(inside directory: URL) -> AnnotationDocument {
+        guard case .image(let url) = style.background, !BeautifyBackdrop.isPicture(url, inside: directory) else { return self }
+        var document = self
+        document.style.background = BeautifyStyle().background
+        return document
+    }
+}
+
+extension CGFloat {
+    func clamped(to range: ClosedRange<CGFloat>, orElse fallback: CGFloat) -> CGFloat {
+        isFinite ? Swift.min(Swift.max(self, range.lowerBound), range.upperBound) : fallback
+    }
 }
 

@@ -27,7 +27,7 @@ final class EditableDocuments {
         guard let image = capture.unstyled?.image ?? capture.image,
               let data = try? Data(contentsOf: HistoryStore.shared.documentURL(for: capture.id)) else { return nil }
         do {
-            let document = try EditableDocument.decode(data)
+            let document = try EditableDocument.decode(data).keepingBackgroundPictures(inside: BeautifyImages.directory)
             guard document.fits(pixelWidth: image.width, pixelHeight: image.height) else {
                 Logger.pellicle.error("Saved annotations don't match their capture, opening it without them")
                 return nil
@@ -62,11 +62,19 @@ final class EditableDocuments {
         QuickAccessController.shared.updateClosedCard(id, image: rendered, scale: document.scale)
     }
 
-    /// Writes a .pellicle package. The original file's location stays out of it, since the file is made to be shared.
+    /// Writes a .pellicle package. The file is made to be shared, so no path on this Mac goes into it: the original
+    /// file's location stays out, and a background picture travels inside the package.
     func writePackage(_ document: AnnotationDocument, baseImage: CGImage, to url: URL) throws {
-        var document = document
+        var document = document.keepingBackgroundPictures(inside: BeautifyImages.directory)
         document.baseImageURL = nil
-        try PellicleDocumentPackage.write(document: document, image: ImageEncoder.encode(baseImage, as: .png, scale: document.scale), to: url)
+        var background: Data?
+        if case .image(let picture) = document.style.background {
+            background = BeautifyImages.data(of: picture)
+            document.style.background = background == nil ? BeautifyStyle().background : .image(URL(string: PellicleDocumentPackage.backgroundName)!)
+        }
+        try PellicleDocumentPackage.write(
+            document: document, image: ImageEncoder.encode(baseImage, as: .png, scale: document.scale), background: background, to: url
+        )
     }
 
     enum PackageError: Error {
@@ -86,7 +94,10 @@ final class EditableDocuments {
         guard contents.document.fits(pixelWidth: image.width, pixelHeight: image.height) else { return .failure(.damaged) }
         var document = contents.document
         document.baseImageURL = nil
-        return .success(Restoration(baseImage: image, document: document))
+        if case .image = document.style.background, let picture = contents.background, let kept = BeautifyImages.importImage(data: picture) {
+            document.style.background = .image(kept)
+        }
+        return .success(Restoration(baseImage: image, document: document.keepingBackgroundPictures(inside: BeautifyImages.directory)))
     }
 
     #if DEBUG

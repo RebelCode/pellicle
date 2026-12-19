@@ -1599,6 +1599,29 @@ enum DebugSelfTest {
         check("Save writes back to the document", resaved?.items.count == saved.items.count - 2, "\(resaved?.items.count ?? -1) items")
         fromFile.window?.close()
 
+        if let base = capture.image, let picture = BeautifyImages.importImage(data: (try? ImageEncoder.encode(pattern(width: 64, height: 48), as: .png)) ?? Data()) {
+            var pictured = saved
+            pictured.style.enabled = true
+            pictured.style.background = .image(picture)
+            let shared = folder.appendingPathComponent("Shared.pellicle")
+            try? documents.writePackage(pictured, baseImage: base, to: shared)
+            let packed = try? PellicleDocumentPackage.read(from: shared)
+            check("a picture background travels inside the document", packed?.background != nil, "")
+            check("the document names no path on this Mac", packed?.document.style.background == .image(URL(string: PellicleDocumentPackage.backgroundName)!), "")
+            if case .success(let opened) = documents.readPackage(at: shared), case .image(let kept) = opened.document.style.background {
+                check("an opened picture is kept in Pellicle's folder", BeautifyBackdrop.isPicture(kept, inside: BeautifyImages.directory), kept.lastPathComponent)
+            } else {
+                check("an opened picture is kept in Pellicle's folder", false, "no picture")
+            }
+            var outside = pictured
+            outside.style.background = .image(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app/Contents/Resources/Finder.icns"))
+            try? documents.writePackage(outside, baseImage: base, to: shared)
+            let refused = try? PellicleDocumentPackage.read(from: shared)
+            check("a picture from outside Pellicle's folder stays out", refused?.background == nil && refused?.document.style.background == BeautifyStyle().background, "")
+        } else {
+            check("a picture background travels inside the document", false, "couldn't keep a picture")
+        }
+
         let missing = folder.appendingPathComponent("Missing.pellicle")
         try? fileManager.copyItem(at: package, to: missing)
         try? fileManager.removeItem(at: missing.appendingPathComponent("image.png"))

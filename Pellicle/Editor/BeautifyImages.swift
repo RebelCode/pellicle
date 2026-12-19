@@ -1,6 +1,8 @@
 import Annotation
 import AppKit
+import CryptoKit
 import ImageIO
+import Imaging
 import UniformTypeIdentifiers
 
 /// Pictures chosen as beautify backgrounds, copied into Pellicle's own folder so presets keep them after the original moves.
@@ -28,6 +30,35 @@ enum BeautifyImages {
         } catch {
             return nil
         }
+    }
+
+    /// Keeps a picture that came inside a document, named by its contents so opening the document again reuses it.
+    static func importImage(data: Data) -> URL? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0, width <= ImageEncoder.maxPixels / height,
+              let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }), type.conforms(to: .image),
+              let fileExtension = type.preferredFilenameExtension else { return nil }
+        let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let destination = directory.appendingPathComponent(name).appendingPathExtension(fileExtension)
+        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: destination, options: .atomic)
+            return destination
+        } catch {
+            return nil
+        }
+    }
+
+    /// A kept picture's bytes, for packing into a shared document; nil when it's gone or too large to travel.
+    static func data(of url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let data = try? handle.read(upToCount: PellicleDocumentPackage.maxBackgroundBytes + 1),
+              data.count <= PellicleDocumentPackage.maxBackgroundBytes else { return nil }
+        return data
     }
 
     static func remove(_ url: URL) {

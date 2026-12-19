@@ -153,7 +153,7 @@ final class HistoryStore {
         guard let capture = capture(for: record) else { return nil }
         guard record.editedAt != nil, let image = capture.image,
               let data = try? Data(contentsOf: documentURL(for: record.id)),
-              let document = try? EditableDocument.decode(data),
+              let document = try? EditableDocument.decode(data).keepingBackgroundPictures(inside: BeautifyImages.directory),
               document.fits(pixelWidth: image.width, pixelHeight: image.height),
               let rendered = AnnotationRenderer.render(document, baseImage: image) else { return capture }
         return Capture(id: record.id, kind: .image(rendered, scale: document.scale), createdAt: record.createdAt)

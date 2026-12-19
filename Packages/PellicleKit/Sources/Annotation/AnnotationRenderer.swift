@@ -628,11 +628,16 @@ public enum AnnotationRenderer {
 
     // MARK: Beautify
 
+    /// The most pixels a framed canvas may have: twice what a stitched capture may reach, room for its padding.
+    static let maxCanvasPixels = CGFloat(1 << 29)
+
     private static func beautify(_ image: CGImage, document: AnnotationDocument, colorSpace: CGColorSpace) -> CGImage? {
         let layout = layout(for: document)
         let scale = max(document.scale, 1)
-        let width = Int((layout.canvasSize.width * scale).rounded())
-        let height = Int((layout.canvasSize.height * scale).rounded())
+        let pixels = CGSize(width: (layout.canvasSize.width * scale).rounded(), height: (layout.canvasSize.height * scale).rounded())
+        guard pixels.width.isFinite, pixels.height.isFinite, pixels.width * pixels.height <= maxCanvasPixels else { return nil }
+        let width = Int(pixels.width)
+        let height = Int(pixels.height)
         guard let context = makeContext(width: width, height: height, colorSpace: colorSpace) else { return nil }
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: scale, y: -scale)

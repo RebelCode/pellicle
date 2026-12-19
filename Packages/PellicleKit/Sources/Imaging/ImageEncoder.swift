@@ -91,9 +91,16 @@ public enum ImageEncoder {
         CGImageSourceCreateWithData(data as CFData, nil).flatMap(load(from:))
     }
 
+    /// The most pixels an image may have to be loaded. A small file can claim far more than it holds, so the size
+    /// in its header is checked before anything is decoded.
+    public static let maxPixels = 1 << 29
+
     private static func load(from source: CGImageSource) -> (image: CGImage, scale: CGFloat)? {
-        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        guard let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0, width <= maxPixels / height,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let dpi = (properties?[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
         return (image, max(1, (dpi / 72).rounded()))
     }
