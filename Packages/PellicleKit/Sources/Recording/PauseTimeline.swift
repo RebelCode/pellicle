@@ -2,6 +2,7 @@ import CoreMedia
 
 /// Maps stream timestamps onto a recording's own timeline, which starts at zero and leaves out every pause.
 /// A sample stamped inside a pause, or before the start, has no place on it, even when it arrives late.
+/// A pause asked for before the first frame holds from the start until it is resumed.
 public struct PauseTimeline: Sendable {
     private struct Pause: Sendable {
         var start: CMTime
@@ -10,23 +11,36 @@ public struct PauseTimeline: Sendable {
 
     public private(set) var start: CMTime?
     private var pauses: [Pause] = []
+    private var pausedBeforeStart = false
 
     public init() {}
 
-    public var isPaused: Bool { pauses.last.map { $0.end == nil } ?? false }
+    public var isPaused: Bool { pausedBeforeStart || (pauses.last.map { $0.end == nil } ?? false) }
 
     /// Starts the timeline at a stream time; later calls do nothing.
     public mutating func begin(at time: CMTime) {
         guard start == nil else { return }
         start = time
+        if pausedBeforeStart {
+            pausedBeforeStart = false
+            pauses.append(Pause(start: time))
+        }
     }
 
     public mutating func pause(at time: CMTime) {
-        guard let start, !isPaused else { return }
+        guard !isPaused else { return }
+        guard let start else {
+            pausedBeforeStart = true
+            return
+        }
         pauses.append(Pause(start: CMTimeMaximum(time, start)))
     }
 
     public mutating func resume(at time: CMTime) {
+        if pausedBeforeStart {
+            pausedBeforeStart = false
+            return
+        }
         guard let last = pauses.last, last.end == nil else { return }
         pauses[pauses.count - 1].end = CMTimeMaximum(time, last.start)
     }
