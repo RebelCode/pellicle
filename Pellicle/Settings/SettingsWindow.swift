@@ -48,6 +48,8 @@ private final class SettingsTabController: NSTabViewController {
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
         view.window?.title = tabViewItem?.label ?? "Settings"
+        // A pane opens with nothing focused, so the file name field doesn't come up with its text selected.
+        DispatchQueue.main.async { [weak self] in self?.view.window?.makeFirstResponder(nil) }
     }
 }
 
