@@ -107,9 +107,9 @@ struct ScreenAccessCard: View {
     @State private var hasRequested = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(spacing: 14) {
             Image(systemName: "rectangle.dashed.badge.record")
-                .font(.system(size: 18, weight: .medium))
+                .font(.title3.weight(.medium))
                 .foregroundStyle(.tint)
                 .frame(width: 38, height: 38)
                 .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
@@ -123,7 +123,6 @@ struct ScreenAccessCard: View {
             }
             Spacer(minLength: 12)
             status
-                .frame(minHeight: 38)
         }
         .padding(14)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
@@ -135,13 +134,13 @@ struct ScreenAccessCard: View {
     private var detail: String {
         switch access.state {
         case .denied where hasRequested || Permissions.hasAskedBefore:
-            "Turn on Pellicle in Privacy\u{00A0}&\u{00A0}Security\u{00A0}\u{203A} Screen\u{00A0}&\u{00A0}System\u{00A0}Audio\u{00A0}Recording. Pellicle notices as soon as you do."
+            "Turn on Pellicle in System Settings. It notices as soon as you do."
         case .denied:
             "Pellicle needs this to see what\u{2019}s on your screen. Captures stay on your Mac."
         case .needsRestart:
             "Access is on. Restart Pellicle so macOS applies it."
         case .granted:
-            "Pellicle can capture your screen."
+            "Turned on in Privacy\u{00A0}&\u{00A0}Security."
         }
     }
 
@@ -213,15 +212,18 @@ private struct PermissionView: View {
     var body: some View {
         VStack(spacing: Design.Space.xl) {
             VStack(spacing: Design.Space.xs) {
-                Text("Allow Pellicle to see your screen")
-                    .font(.title2.weight(.semibold))
-                Text("Screenshots and recordings need Screen Recording access. You only do this once.")
-                    .font(.callout)
+                Text(title)
+                    .font(Design.Typography.title.font)
+                Text(subtitle)
+                    .font(.title3)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ScreenAccessCard()
+            VStack(spacing: Design.Space.md) {
+                ScreenAccessCard()
+                PrivacySettingsPreview()
+            }
             HStack {
                 Spacer()
                 if access.state == .needsRestart {
@@ -240,5 +242,81 @@ private struct PermissionView: View {
         .padding(.bottom, Design.Space.xl)
         .frame(width: 540)
         .ignoresSafeArea()
+        .animation(.easeOut(duration: Motion.layout), value: access.state)
+    }
+
+    private var title: String {
+        switch access.state {
+        case .denied: "Allow Pellicle to see your screen"
+        case .needsRestart: "Restart Pellicle to finish"
+        case .granted: "Pellicle can see your screen"
+        }
+    }
+
+    private var subtitle: String {
+        switch access.state {
+        case .denied: "You only need to do this once."
+        case .needsRestart: "macOS applies the access you gave the next time Pellicle opens."
+        case .granted: "Screenshots and recordings are ready to go."
+        }
+    }
+}
+
+/// The switch the user is looking for in System Settings, drawn small. It flips on as soon as access is
+/// granted, and clicking it does what the card's button does.
+struct PrivacySettingsPreview: View {
+    var access = ScreenAccess.shared
+
+    private var isOn: Bool { access.state != .denied }
+
+    var body: some View {
+        Button {
+            Permissions.requestOrOpenSettings()
+        } label: {
+            VStack(alignment: .leading, spacing: Design.Space.sm) {
+                Text("Privacy\u{00A0}&\u{00A0}Security \u{203A} Screen\u{00A0}&\u{00A0}System\u{00A0}Audio\u{00A0}Recording")
+                    .font(Design.Typography.label.font)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: Design.Space.sm) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: 24, height: 24)
+                    Text("Pellicle")
+                        .font(Design.Typography.body.font)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    MiniSwitch(isOn: isOn)
+                }
+                .padding(.horizontal, Design.Space.sm)
+                .frame(height: 36)
+                .background(.background, in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(!isOn)
+        .animation(.snappy(duration: 0.3), value: isOn)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct MiniSwitch: View {
+    let isOn: Bool
+
+    var body: some View {
+        Capsule()
+            .fill(isOn ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary))
+            .frame(width: 32, height: 18)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.2), radius: 0.5, y: 0.5)
+                    .padding(2)
+            }
     }
 }
