@@ -436,7 +436,7 @@ enum DebugSelfTest {
         let before = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
         QuickAccessController.shared.show(Capture(kind: .video(source, gifURL: nil)))
         guard let panel = await waitFor(5, { quickAccessPanels.first }),
-              let save = buttons(in: panel.contentView).first(where: { $0.toolTip == "Save to folder" }) else {
+              let save = buttons(in: panel.contentView).first(where: { $0.toolTip == "Save to Folder" }) else {
             check("save button", false, "no card or Save button")
             return
         }
