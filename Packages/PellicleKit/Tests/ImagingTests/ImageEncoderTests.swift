@@ -50,6 +50,26 @@ struct ImageEncoderTests {
         #expect(loaded.image.width == 4)
     }
 
+    @Test(arguments: ImageFormat.allCases, [0.8, 1.0])
+    func everyFormatReopensAtTheScaleItWasSavedAt(format: ImageFormat, quality: Double) throws {
+        let image = try solidImage(width: 8, height: 6, red: 40, green: 90, blue: 200, alpha: 255)
+        for scale: CGFloat in [1, 2, 3] {
+            let data = try ImageEncoder.encode(image, as: format, quality: quality, scale: scale)
+            let loaded = try #require(ImageEncoder.load(data: data))
+            #expect(loaded.scale == scale, "\(format.title) at \(scale)x")
+            #expect(loaded.image.width == 8 && loaded.image.height == 6)
+        }
+    }
+
+    @Test func webpWithAlphaKeepsScaleAndTransparency() throws {
+        let image = try solidImage(width: 4, height: 4, red: 0, green: 0, blue: 0, alpha: 0)
+        for quality in [0.8, 1.0] {
+            let loaded = try #require(ImageEncoder.load(data: try ImageEncoder.encode(image, as: .webp, quality: quality, scale: 2)))
+            #expect(loaded.scale == 2)
+            #expect(try rgba(of: loaded.image, x: 1, y: 1)[3] == 0)
+        }
+    }
+
     @Test func loadingFromDataKeepsScaleAndRejectsJunk() throws {
         let image = try solidImage(width: 6, height: 2, red: 0, green: 0, blue: 255, alpha: 255)
         let loaded = try #require(ImageEncoder.load(data: try ImageEncoder.encode(image, as: .png, scale: 2)))

@@ -62,9 +62,9 @@ public enum ImageEncodingError: Error {
 
 public enum ImageEncoder {
     /// Encodes the image, writing DPI metadata of 72 × scale so a 2x capture opens at its point size.
-    /// JPEG output is flattened onto white, since JPEG has no alpha. WebP carries no DPI.
+    /// JPEG output is flattened onto white, since JPEG has no alpha.
     public static func encode(_ image: CGImage, as format: ImageFormat, quality: Double = 0.9, scale: CGFloat = 1) throws -> Data {
-        if format == .webp { return try webp(image, quality: quality) }
+        if format == .webp { return try withResolution(webp(image, quality: quality), dpi: 72 * scale) }
         let source = format == .jpeg ? try flattened(image) : image
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, format.utType.identifier as CFString, 1, nil) else {
@@ -129,6 +129,55 @@ public enum ImageEncoder {
         defer { WebPFree(output) }
         guard size > 0, let output else { throw ImageEncodingError.cannotFinalize }
         return Data(bytes: output, count: size)
+    }
+
+    /// libwebp writes no resolution, so the DPI goes in an EXIF chunk, which ImageIO reads back like a JPEG's.
+    static func withResolution(_ webp: Data, dpi: CGFloat) throws -> Data {
+        let exif = resolutionEXIF(dpi: UInt32(dpi.rounded()))
+        return try webp.withUnsafeBytes { image in
+            try exif.withUnsafeBytes { metadata in
+                var bitstream = WebPData(bytes: image.bindMemory(to: UInt8.self).baseAddress, size: image.count)
+                var chunk = WebPData(bytes: metadata.bindMemory(to: UInt8.self).baseAddress, size: metadata.count)
+                guard let mux = WebPMuxCreate(&bitstream, 0) else { throw ImageEncodingError.cannotFinalize }
+                defer { WebPMuxDelete(mux) }
+                var output = WebPData()
+                defer { WebPDataClear(&output) }
+                guard WebPMuxSetChunk(mux, "EXIF", &chunk, 1) == WEBP_MUX_OK,
+                      WebPMuxAssemble(mux, &output) == WEBP_MUX_OK, let bytes = output.bytes else {
+                    throw ImageEncodingError.cannotFinalize
+                }
+                return Data(bytes: bytes, count: output.size)
+            }
+        }
+    }
+
+    /// A little-endian TIFF block with XResolution, YResolution and ResolutionUnit (inches).
+    private static func resolutionEXIF(dpi: UInt32) -> Data {
+        var data = Data()
+        func append<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: Array("II".utf8))
+        append(UInt16(42))
+        append(UInt32(8))
+        append(UInt16(3))
+        let rationals: UInt32 = 8 + 2 + 3 * 12 + 4
+        for (tag, offset) in [(UInt16(0x011A), rationals), (UInt16(0x011B), rationals + 8)] {
+            append(tag)
+            append(UInt16(5))
+            append(UInt32(1))
+            append(offset)
+        }
+        append(UInt16(0x0128))
+        append(UInt16(3))
+        append(UInt32(1))
+        append(UInt32(2))
+        append(UInt32(0))
+        for _ in 0..<2 {
+            append(dpi)
+            append(UInt32(1))
+        }
+        return data
     }
 
     static func flattened(_ image: CGImage) throws -> CGImage {
