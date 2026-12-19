@@ -24,7 +24,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
             controller.present(focus: focus)
             return controller
         } catch {
-            Logger.pellicle.error("Video editor couldn't open \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            Logger.pellicle.error("Video editor couldn't open \(url.path, privacy: .private): \(error.localizedDescription, privacy: .public)")
             HUD.show("Couldn't open the recording", symbol: "exclamationmark.triangle")
             return nil
         }

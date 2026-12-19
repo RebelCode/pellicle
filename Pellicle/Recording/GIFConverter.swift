@@ -62,6 +62,6 @@ enum GIFConverter {
             try? FileManager.default.removeItem(at: gif)
             throw error
         }
-        Logger.pellicle.info("GIF written \(gif.path, privacy: .public) frames=\(times.count)")
+        Logger.pellicle.info("GIF written \(gif.path, privacy: .private) frames=\(times.count)")
     }
 }

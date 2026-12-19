@@ -182,6 +182,6 @@ enum VideoExporter {
             throw error
         }
         progress(1)
-        Logger.pellicle.info("Video exported \(destination.path, privacy: .public) \(settings.width)x\(settings.height)")
+        Logger.pellicle.info("Video exported \(destination.path, privacy: .private) \(settings.width)x\(settings.height)")
     }
 }
