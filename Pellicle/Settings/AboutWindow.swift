@@ -18,7 +18,10 @@ final class AboutWindowController: NSWindowController {
     private init() {
         let window = NSWindow(contentViewController: NSHostingController(rootView: AboutView()))
         window.title = "About Pellicle"
-        window.styleMask = [.titled, .closable]
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.center()
@@ -28,6 +31,11 @@ final class AboutWindowController: NSWindowController {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
     }
+}
+
+enum AppInfo {
+    static let tagline = "Screenshots, annotations and screen recordings for macOS, from the menu bar."
+    static let repository = URL(string: "https://github.com/jgalea/pellicle")!
 }
 
 private struct AboutView: View {
@@ -45,44 +53,53 @@ private struct AboutView: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 0) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 96, height: 96)
-                .padding(.top, 8)
             Text("Pellicle")
-                .font(.title.weight(.semibold))
+                .font(Design.Typography.title.font)
+                .padding(.top, Design.Space.md)
             Text(version)
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Text("Screenshots and screen recordings for macOS")
+                .padding(.top, 2)
+            Text(AppInfo.tagline)
                 .multilineTextAlignment(.center)
-                .padding(.top, 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Design.Space.lg)
             Text(copyright)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.top, 10)
-            Button(showingLicense ? "Hide License" : "MIT License") {
-                showingLicense.toggle()
+                .padding(.top, Design.Space.lg)
+            HStack(spacing: Design.Space.lg) {
+                Button(showingLicense ? "Hide License" : "MIT License") {
+                    showingLicense.toggle()
+                }
+                Link("GitHub", destination: AppInfo.repository)
             }
             .buttonStyle(.link)
-            .padding(.top, 2)
+            .font(.callout)
+            .padding(.top, Design.Space.xs)
             if showingLicense {
                 ScrollView {
                     Text(Self.licenseText)
-                        .font(.system(size: 11))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
+                        .padding(Design.Space.sm)
                 }
                 .frame(height: 150)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-                .padding(.top, 4)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
+                .padding(.top, Design.Space.md)
             }
         }
-        .padding(24)
+        .padding(.horizontal, Design.Space.xxl)
+        .padding(.top, 40)
+        .padding(.bottom, Design.Space.xxl)
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
+        .ignoresSafeArea()
     }
 
     private static let licenseText = """

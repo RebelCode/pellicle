@@ -112,7 +112,7 @@ struct ScreenAccessCard: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(.tint)
                 .frame(width: 38, height: 38)
-                .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text("Screen Recording")
                     .font(.headline)
@@ -126,8 +126,8 @@ struct ScreenAccessCard: View {
                 .frame(minHeight: 38)
         }
         .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
         .animation(.easeOut(duration: 0.2), value: access.state)
         .task { await access.monitor() }
     }
@@ -135,7 +135,7 @@ struct ScreenAccessCard: View {
     private var detail: String {
         switch access.state {
         case .denied where hasRequested || Permissions.hasAskedBefore:
-            "Turn on Pellicle in Privacy & Security \u{203A} Screen & System Audio Recording, then come back here."
+            "Turn on Pellicle in Privacy\u{00A0}&\u{00A0}Security\u{00A0}\u{203A} Screen\u{00A0}&\u{00A0}System\u{00A0}Audio\u{00A0}Recording. Pellicle notices as soon as you do."
         case .denied:
             "Pellicle needs this to see what\u{2019}s on your screen. Captures stay on your Mac."
         case .needsRestart:
@@ -153,10 +153,14 @@ struct ScreenAccessCard: View {
                 Permissions.requestOrOpenSettings()
             }
         case .needsRestart, .granted:
-            Label("Allowed", systemImage: "checkmark.circle.fill")
-                .labelStyle(.titleAndIcon)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.green)
+            Label {
+                Text("Allowed")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.callout.weight(.medium))
         }
     }
 }
@@ -207,13 +211,14 @@ private struct PermissionView: View {
     var access = ScreenAccess.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: Design.Space.xl) {
+            VStack(spacing: Design.Space.xs) {
                 Text("Allow Pellicle to see your screen")
-                    .font(.title3.weight(.semibold))
+                    .font(.title2.weight(.semibold))
                 Text("Screenshots and recordings need Screen Recording access. You only do this once.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ScreenAccessCard()
@@ -230,9 +235,9 @@ private struct PermissionView: View {
                 }
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 40)
-        .padding(.bottom, 20)
+        .padding(.horizontal, Design.Space.xxl)
+        .padding(.top, 36)
+        .padding(.bottom, Design.Space.xl)
         .frame(width: 540)
         .ignoresSafeArea()
     }

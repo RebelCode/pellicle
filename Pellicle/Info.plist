@@ -93,7 +93,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 RebelCode LTD. MIT License.</string>
+	<string>Copyright © 2026 RebelCode LTD.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>

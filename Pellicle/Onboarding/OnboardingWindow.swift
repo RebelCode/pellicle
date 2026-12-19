@@ -42,7 +42,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private init(step: OnboardingStep) {
         model = OnboardingModel(step: step)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: OnboardingView.size.width, height: OnboardingView.size.height),
             styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false
         )
         window.title = "Welcome to Pellicle"
@@ -59,7 +59,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         let hosting = NSHostingController(rootView: OnboardingView(model: model))
         hosting.sizingOptions = []
         window.contentViewController = hosting
-        window.setContentSize(NSSize(width: 620, height: 520))
+        window.setContentSize(OnboardingView.size)
         window.center()
     }
 
@@ -92,6 +92,8 @@ private final class OnboardingModel {
 }
 
 private struct OnboardingView: View {
+    static let size = NSSize(width: 620, height: 548)
+
     @Bindable var model: OnboardingModel
     var access = ScreenAccess.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -108,7 +110,7 @@ private struct OnboardingView: View {
             Divider()
             footer
         }
-        .frame(width: 620, height: 520)
+        .frame(width: Self.size.width, height: Self.size.height)
         .ignoresSafeArea()
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.32), value: model.step)
     }
@@ -171,37 +173,49 @@ private struct OnboardingView: View {
     }
 }
 
-private struct PageHeader: View {
+/// Every step shares one frame: a hero in a fixed slot, then the title and subtitle, then the step's content,
+/// so the title sits at the same height on each step and only the content changes as you move through.
+private struct OnboardingPage<Hero: View, Content: View>: View {
     let title: String
     let subtitle: String
+    @ViewBuilder let hero: Hero
+    @ViewBuilder let content: Content
+
+    private static var heroHeight: CGFloat { 80 }
 
     var body: some View {
-        VStack(spacing: 6) {
-            Text(title)
-                .font(.title.weight(.semibold))
-            Text(subtitle)
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            hero
+                .frame(height: Self.heroHeight)
+            VStack(spacing: Design.Space.xs) {
+                Text(title)
+                    .font(Design.Typography.title.font)
+                Text(subtitle)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, Design.Space.xl)
+            content
+                .padding(.top, Design.Space.xl)
         }
+        .padding(.horizontal, 48)
+        .padding(.top, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
 private struct WelcomePage: View {
     var body: some View {
-        VStack(spacing: 22) {
+        OnboardingPage(title: "Welcome to Pellicle", subtitle: AppInfo.tagline.replacingOccurrences(of: " for macOS", with: "\nfor macOS")) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
-                .frame(width: 96, height: 96)
+                .frame(width: 80, height: 80)
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
-            PageHeader(title: "Welcome to Pellicle", subtitle: "Screenshots, annotation and screen recording, right from your menu bar.")
+        } content: {
             ScreenAccessCard()
-                .padding(.top, 6)
         }
-        .padding(.horizontal, 48)
-        .padding(.top, 28)
-        .frame(maxHeight: .infinity, alignment: .center)
     }
 }
 
@@ -209,24 +223,58 @@ private struct ShortcutsPage: View {
     private static let names: [KeyboardShortcuts.Name] = [.captureArea, .captureWindow, .captureFullscreen, .captureText, .recordScreen]
 
     var body: some View {
-        VStack(spacing: 18) {
-            PageHeader(title: "Pick your shortcuts", subtitle: "Click a shortcut and press new keys to change it.")
-            Form {
-                Section {
-                    ForEach(Hotkeys.bindings.filter { Self.names.contains($0.name) }, id: \.name) { binding in
-                        KeyboardShortcuts.Recorder(binding.title, name: binding.name)
+        OnboardingPage(title: "Pick your shortcuts", subtitle: "Click a shortcut and press new keys to change it.") {
+            ShortcutKeycaps()
+        } content: {
+            VStack(spacing: Design.Space.lg) {
+                let bindings = Hotkeys.bindings.filter { Self.names.contains($0.name) }
+                VStack(spacing: 0) {
+                    ForEach(Array(bindings.enumerated()), id: \.element.name) { index, binding in
+                        if index > 0 { Divider() }
+                        HStack {
+                            Text(SettingsLabel.sentenceCase(binding.title))
+                            Spacer()
+                            KeyboardShortcuts.Recorder(for: binding.name)
+                        }
+                        .frame(height: 40)
                     }
-                } footer: {
-                    Text("macOS keeps \u{21E7}\u{2318}3, \u{21E7}\u{2318}4 and \u{21E7}\u{2318}5 for its own screenshots. To give them to Pellicle, turn them off in System Settings \u{203A} Keyboard \u{203A} Keyboard Shortcuts first. More shortcuts are in Settings.")
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, Design.Space.xxs)
+                .frame(width: 460)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+                Text("To use \u{21E7}\u{2318}3, \u{21E7}\u{2318}4 or \u{21E7}\u{2318}5, turn them off in System\u{00A0}Settings\u{00A0}\u{203A} Keyboard.\nMore shortcuts are in Settings.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 460)
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(width: 500)
-            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 36)
-        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// The Capture Area shortcut drawn as keycaps.
+private struct ShortcutKeycaps: View {
+    var body: some View {
+        HStack(spacing: Design.Space.sm) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+                Text(key)
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 56, height: 56)
+                    .background(.background, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator))
+                    .shadow(color: .black.opacity(0.1), radius: 0.5, y: 1.5)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var keys: [String] {
+        let shortcut = KeyboardShortcuts.getShortcut(for: .captureArea)?.description ?? "\u{2325}\u{21E7}4"
+        return shortcut.map(String.init)
     }
 }
 
@@ -234,15 +282,31 @@ private struct ReadyPage: View {
     private let login = LaunchAtLogin.shared
 
     var body: some View {
-        VStack(spacing: 22) {
+        OnboardingPage(title: "You\u{2019}re all set", subtitle: "Pellicle lives in your menu bar.\nClick its icon to capture, record and find recent captures.") {
             MenuBarIllustration()
-            PageHeader(title: "You\u{2019}re all set", subtitle: "Pellicle lives in your menu bar. Click its icon for every capture, recording and your recent captures.")
-            Toggle("Open Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
-                .toggleStyle(.checkbox)
-                .padding(.top, 4)
+        } content: {
+            HStack(spacing: 14) {
+                Image(systemName: "power")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.tint)
+                    .frame(width: 38, height: 38)
+                    .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Open Pellicle at login")
+                        .font(.headline)
+                    Text("It waits in the menu bar, ready for your next capture.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: Design.Space.md)
+                Toggle("Open Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
+            .padding(14)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
         }
-        .padding(.horizontal, 56)
-        .frame(maxHeight: .infinity, alignment: .center)
         .onAppear { login.refresh() }
     }
 }
@@ -255,7 +319,7 @@ private struct MenuBarIllustration: View {
             Image(systemName: "camera.viewfinder")
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 30, height: 22)
-                .background(.tint.opacity(0.18), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .background(.tint.opacity(0.18), in: RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous))
                 .foregroundStyle(.tint)
             Text(Date.now.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
                 .font(.system(size: 13, weight: .medium))

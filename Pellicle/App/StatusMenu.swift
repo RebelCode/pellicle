@@ -47,6 +47,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         recentItem.submenu = recentMenu
         menu.addItem(recentItem)
+        menu.addItem(menuItem(title: "History\u{2026}") {
+            AppCoordinator.shared.perform(.openHistory, userInitiated: true)
+        })
+        menu.addItem(.separator())
         let openItem = menuItem(title: "Open Image to Annotate\u{2026}") {
             AppCoordinator.shared.perform(.openFile(nil), userInitiated: true)
         }
@@ -61,15 +65,17 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         pinsItem.submenu = pinsMenu
         menu.addItem(pinsItem)
         menu.addItem(.separator())
+        menu.addItem(menuItem(title: "About Pellicle") {
+            NSApp.activate()
+            AboutWindowController.show()
+        })
+        menu.addItem(.separator())
         let settingsItem = menuItem(title: "Settings\u{2026}") {
             AppCoordinator.shared.perform(.openSettings, userInitiated: true)
         }
         settingsItem.keyEquivalent = ","
         menu.addItem(settingsItem)
-        menu.addItem(menuItem(title: "About Pellicle") {
-            NSApp.activate()
-            AboutWindowController.show()
-        })
+        menu.addItem(.separator())
         let quitItem = menuItem(title: "Quit Pellicle") {
             NSApp.terminate(nil)
         }
@@ -120,7 +126,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             for record in records {
                 let title = Date.now.timeIntervalSince(record.createdAt) < 60 ? "Just now" : formatter.localizedString(for: record.createdAt, relativeTo: .now)
                 let item = menuItem(title: title.prefix(1).uppercased() + title.dropFirst()) { Self.open(record) }
-                item.subtitle = Self.summary(of: record)
+                item.subtitle = HistoryCaption.detail(for: record)
                 item.image = Self.thumbnail(for: record)
                 recentMenu.addItem(item)
                 let reveal = menuItem(title: "Show in Finder") {
@@ -133,10 +139,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 recentMenu.addItem(reveal)
             }
         }
-        recentMenu.addItem(.separator())
-        recentMenu.addItem(menuItem(title: "Show All History\u{2026}") {
-            AppCoordinator.shared.perform(.openHistory, userInitiated: true)
-        })
     }
 
     private func rebuildPins() {
@@ -175,17 +177,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             NSWorkspace.shared.open(store.fileURL(for: record))
         case .video:
             AppCoordinator.shared.perform(.editVideo(store.fileURL(for: record), createdAt: record.createdAt), userInitiated: true)
-        }
-    }
-
-    private static func summary(of record: HistoryRecord) -> String {
-        let size = "\(record.pointWidth) \u{00D7} \(record.pointHeight)"
-        switch record.kind {
-        case .image:
-            return record.editedAt == nil ? "Screenshot, \(size)" : "Annotated screenshot, \(size)"
-        case .video:
-            let seconds = Int((record.duration ?? 0).rounded())
-            return "\(record.isGIF ? "GIF" : "Recording"), \(seconds / 60):\(String(format: "%02d", seconds % 60))"
         }
     }
 
