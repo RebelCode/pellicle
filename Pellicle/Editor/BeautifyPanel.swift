@@ -95,8 +95,8 @@ struct BeautifyPanel: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Custom colour")
-                .accessibilityLabel("Custom colour")
+                .help("Custom color")
+                .accessibilityLabel("Custom color")
             }
         }
     }
@@ -223,7 +223,7 @@ struct BeautifyPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(style.alignment.title)
                         .font(Design.Typography.labelEmphasis.font)
-                    Text(style.alignment == .center ? "Even space all round" : "Flush against the edge")
+                    Text(style.alignment == .center ? "Even space all around" : "Flush against the edge")
                         .font(Design.Typography.label.font)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -548,7 +548,7 @@ private struct ColourSwatch: View {
         switch background {
         case .none: "No background"
         case .gradient: "Gradient"
-        default: "Solid colour"
+        default: "Solid color"
         }
     }
 }

@@ -42,7 +42,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private init(step: OnboardingStep) {
         model = OnboardingModel(step: step)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: OnboardingView.size.width, height: OnboardingView.size.height),
+            contentRect: NSRect(origin: .zero, size: OnboardingView.size),
             styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false
         )
         window.title = "Welcome to Pellicle"
@@ -92,7 +92,8 @@ private final class OnboardingModel {
 }
 
 private struct OnboardingView: View {
-    static let size = NSSize(width: 620, height: 548)
+    /// Tall enough for the longest step, so the footer buttons stay put as you click through.
+    static let size = NSSize(width: 620, height: 488)
 
     @Bindable var model: OnboardingModel
     var access = ScreenAccess.shared
@@ -101,11 +102,11 @@ private struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                page
+                page(model.step)
                     .id(model.step)
                     .transition(transition)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .clipped()
             Divider()
             footer
@@ -124,8 +125,8 @@ private struct OnboardingView: View {
         )
     }
 
-    @ViewBuilder private var page: some View {
-        switch model.step {
+    @ViewBuilder private func page(_ step: OnboardingStep) -> some View {
+        switch step {
         case .welcome: WelcomePage()
         case .shortcuts: ShortcutsPage()
         case .ready: ReadyPage()
@@ -196,54 +197,67 @@ private struct OnboardingPage<Hero: View, Content: View>: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.top, Design.Space.xl)
+            .padding(.top, Design.Space.lg)
             content
-                .padding(.top, Design.Space.xl)
+                .padding(.top, Design.Space.xxl)
         }
         .padding(.horizontal, 48)
-        .padding(.top, 40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 32)
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+}
+
+/// The rounded card every step's content sits in.
+private struct OnboardingCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
     }
 }
 
 private struct WelcomePage: View {
     var body: some View {
-        OnboardingPage(title: "Welcome to Pellicle", subtitle: AppInfo.tagline.replacingOccurrences(of: " for macOS", with: "\nfor macOS")) {
+        OnboardingPage(title: "Welcome to Pellicle", subtitle: AppInfo.tagline) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 80, height: 80)
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
         } content: {
-            ScreenAccessCard()
+            VStack(spacing: Design.Space.md) {
+                ScreenAccessCard()
+                PrivacySettingsPreview()
+            }
         }
     }
 }
 
 private struct ShortcutsPage: View {
-    private static let names: [KeyboardShortcuts.Name] = [.captureArea, .captureWindow, .captureFullscreen, .captureText, .recordScreen]
+    private static let names: [KeyboardShortcuts.Name] = [.captureArea, .captureWindow, .captureFullscreen, .recordScreen]
 
     var body: some View {
         OnboardingPage(title: "Pick your shortcuts", subtitle: "Click a shortcut and press new keys to change it.") {
             ShortcutKeycaps()
         } content: {
-            VStack(spacing: Design.Space.lg) {
+            VStack(spacing: Design.Space.md) {
                 let bindings = Hotkeys.bindings.filter { Self.names.contains($0.name) }
-                VStack(spacing: 0) {
-                    ForEach(Array(bindings.enumerated()), id: \.element.name) { index, binding in
-                        if index > 0 { Divider() }
-                        HStack {
-                            Text(SettingsLabel.sentenceCase(binding.title))
-                            Spacer()
-                            KeyboardShortcuts.Recorder(for: binding.name)
+                OnboardingCard {
+                    VStack(spacing: 0) {
+                        ForEach(Array(bindings.enumerated()), id: \.element.name) { index, binding in
+                            if index > 0 { Divider() }
+                            HStack {
+                                Text(SettingsLabel.sentenceCase(binding.title))
+                                Spacer()
+                                ShortcutRecorder(name: binding.name)
+                            }
+                            .frame(height: 36)
                         }
-                        .frame(height: 40)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, Design.Space.xxs)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, Design.Space.xxs)
                 .frame(width: 460)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
                 Text("To use \u{21E7}\u{2318}3, \u{21E7}\u{2318}4 or \u{21E7}\u{2318}5, turn them off in System\u{00A0}Settings\u{00A0}\u{203A} Keyboard.\nMore shortcuts are in Settings.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -261,7 +275,7 @@ private struct ShortcutKeycaps: View {
         HStack(spacing: Design.Space.sm) {
             ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
                 Text(key)
-                    .font(.system(size: 24, weight: .medium))
+                    .font(.title.weight(.medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 56, height: 56)
                     .background(.background, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
@@ -280,51 +294,96 @@ private struct ShortcutKeycaps: View {
 
 private struct ReadyPage: View {
     private let login = LaunchAtLogin.shared
+    private static let tips: [(String, KeyboardShortcuts.Name)] = [
+        ("Capture an area", .captureArea),
+        ("Record the screen", .recordScreen),
+    ]
 
     var body: some View {
         OnboardingPage(title: "You\u{2019}re all set", subtitle: "Pellicle lives in your menu bar.\nClick its icon to capture, record and find recent captures.") {
             MenuBarIllustration()
         } content: {
-            HStack(spacing: 14) {
-                Image(systemName: "power")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.tint)
-                    .frame(width: 38, height: 38)
-                    .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Open Pellicle at login")
-                        .font(.headline)
-                    Text("It waits in the menu bar, ready for your next capture.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+            VStack(spacing: Design.Space.md) {
+                let tips = Self.tips.compactMap { title, name in KeyboardShortcuts.getShortcut(for: name).map { (title, $0.description) } }
+                if !tips.isEmpty {
+                    OnboardingCard {
+                        VStack(spacing: 0) {
+                            ForEach(Array(tips.enumerated()), id: \.offset) { index, tip in
+                                if index > 0 { Divider() }
+                                HStack {
+                                    Text(tip.0)
+                                    Spacer()
+                                    KeyCombination(keys: tip.1)
+                                }
+                                .frame(height: 36)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, Design.Space.xxs)
+                    }
                 }
-                Spacer(minLength: Design.Space.md)
-                Toggle("Open Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
+                OnboardingCard {
+                    HStack(spacing: 14) {
+                        Image(systemName: "power")
+                            .font(.title3.weight(.medium))
+                            .foregroundStyle(.tint)
+                            .frame(width: 38, height: 38)
+                            .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Open Pellicle at login")
+                                .font(.headline)
+                            Text("It waits in the menu bar, ready for your next capture.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: Design.Space.md)
+                        Toggle("Open Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
+                    .padding(14)
+                }
             }
-            .padding(14)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous).strokeBorder(.separator.opacity(0.6)))
         }
         .onAppear { login.refresh() }
     }
 }
 
+/// A shortcut written as small keycaps, the way the menu shows it.
+private struct KeyCombination: View {
+    let keys: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+                Text(String(key))
+                    .font(Design.Typography.labelEmphasis.font)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 22, minHeight: 22)
+                    .background(.background, in: RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous).strokeBorder(.separator))
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(keys)
+    }
+}
+
+/// A menu bar with Pellicle's own status item highlighted, drawn from the same mark the menu bar shows.
 private struct MenuBarIllustration: View {
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: Design.Space.lg) {
             Image(systemName: "wifi")
             Image(systemName: "battery.75percent")
-            Image(systemName: "camera.viewfinder")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 30, height: 22)
-                .background(.tint.opacity(0.18), in: RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous))
+            Image(nsImage: StatusIcon.image(.idle))
+                .renderingMode(.template)
                 .foregroundStyle(.tint)
+                .frame(width: 30, height: 22)
+                .background(.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous))
             Text(Date.now.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
-                .font(.system(size: 13, weight: .medium))
+                .font(Design.Typography.body.font.weight(.medium))
         }
-        .font(.system(size: 14))
+        .font(Design.Typography.body.font)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 18)
         .frame(height: 34)

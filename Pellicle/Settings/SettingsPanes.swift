@@ -52,7 +52,7 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("App") {
                 Toggle("Open Pellicle at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
                 if login.needsApproval {
                     HStack {
@@ -71,10 +71,10 @@ struct GeneralPane: View {
                 }
                 Toggle("Play sounds", isOn: $settings.playSound)
             }
-            Section {
+            Section("Permissions") {
                 ScreenAccessRow()
             }
-            Section {
+            Section("Automation") {
                 Toggle(isOn: $settings.allowURLAutomation) {
                     Text("Allow URL automation")
                     Text("Lets apps and websites start captures with pellicle:// links.")
@@ -119,10 +119,14 @@ struct ShortcutsPane: View {
             ForEach(Hotkeys.Group.allCases, id: \.self) { group in
                 Section {
                     ForEach(Hotkeys.bindings(in: group), id: \.name) { binding in
-                        KeyboardShortcuts.Recorder(SettingsLabel.sentenceCase(binding.title), name: binding.name)
+                        HStack {
+                            Text(SettingsLabel.sentenceCase(binding.title))
+                            Spacer()
+                            ShortcutRecorder(name: binding.name)
+                        }
                     }
                 } header: {
-                    Text(SettingsLabel.sentenceCase(group.title))
+                    Text(group == .areaThen ? "After an area capture" : SettingsLabel.sentenceCase(group.title))
                 }
             }
             Section {
@@ -160,26 +164,24 @@ struct CapturePane: View {
                 Text("After capture")
             }
             Section {
-                Picker(selection: $settings.beautifyAutoApply) {
-                    Text("Never").tag(BeautifyAutoApply.never)
-                    Text("To window captures").tag(BeautifyAutoApply.windows)
-                    Text("To every capture").tag(BeautifyAutoApply.all)
-                } label: {
-                    Text("Apply default preset")
-                    Text(beautifyNote)
-                }
-                Picker("Default preset", selection: Binding(
-                    get: { settings.beautifyPresets.defaultID },
-                    set: { settings.beautifyPresets.setDefault($0) }
-                )) {
-                    Text("None").tag(UUID?.none)
+                Picker(selection: startingPreset) {
+                    Text("No frame").tag(UUID?.none)
+                    if !settings.beautifyPresets.presets.isEmpty { Divider() }
                     ForEach(settings.beautifyPresets.presets) { preset in
                         Text(preset.name).tag(UUID?.some(preset.id))
                     }
+                } label: {
+                    Text("Start new captures with")
+                    Text(beautifyNote)
                 }
-                .disabled(settings.beautifyAutoApply == .never)
-                Toggle("Apply when copying and saving", isOn: $settings.beautifyAutoApplyOutside)
-                    .disabled(settings.beautifyAutoApply == .never)
+                .disabled(settings.beautifyPresets.presets.isEmpty)
+                if settings.beautifyAutoApply != .never, settings.beautifyPresets.defaultPreset != nil {
+                    Picker("Use it for", selection: $settings.beautifyAutoApply) {
+                        Text("Every capture").tag(BeautifyAutoApply.all)
+                        Text("Window captures").tag(BeautifyAutoApply.windows)
+                    }
+                    Toggle("Apply when copying and saving", isOn: $settings.beautifyAutoApplyOutside)
+                }
             } header: {
                 Text("Beautify")
             }
@@ -245,9 +247,26 @@ struct CapturePane: View {
         .scrollingPaneStyle()
     }
 
+    /// "No frame" turns auto-apply off but keeps the default preset; picking a preset makes it the default.
+    private var startingPreset: Binding<UUID?> {
+        Binding {
+            settings.beautifyAutoApply == .never ? nil : settings.beautifyPresets.defaultPreset?.id
+        } set: { id in
+            guard let id else {
+                settings.beautifyAutoApply = .never
+                return
+            }
+            settings.beautifyPresets.setDefault(id)
+            if settings.beautifyAutoApply == .never { settings.beautifyAutoApply = .all }
+        }
+    }
+
     private var beautifyNote: String {
+        if settings.beautifyPresets.presets.isEmpty {
+            return "Save a preset in the editor\u{2019}s Beautify panel to start captures with it."
+        }
         if settings.beautifyAutoApply == .never || settings.beautifyPresets.defaultPreset == nil {
-            return "Save presets in the editor\u{2019}s Beautify panel, then choose which captures start with your default."
+            return "Captures open plain. Pick a preset to frame them."
         }
         return settings.beautifyAutoApplyOutside
             ? "Copies, saves and the thumbnail get the background straight away. The editor still opens with it as a style you can change or remove."
@@ -295,12 +314,8 @@ private struct SaveFolderPicker: View {
             Text("Show in Finder").tag(Choice.reveal)
         } label: {
             Text("Save folder")
-            if !Self.common.map(\.standardizedFileURL.path).contains(current) {
-                Text((current as NSString).abbreviatingWithTildeInPath)
-                    .truncationMode(.middle)
-            }
         }
-        .help(current)
+        .help((current as NSString).abbreviatingWithTildeInPath)
     }
 
     private var choice: Binding<Choice> {
@@ -339,10 +354,11 @@ private struct SaveFolderPicker: View {
 }
 
 enum SettingsLabel {
-    private static let names: Set<String> = ["Quick", "Access", "All-In-One", "Pellicle", "GIF"]
+    private static let names: Set<String> = ["Quick", "Access", "Pellicle", "GIF"]
 
-    /// Command titles are Title Case in menus; Settings rows and headers use sentence case. "Capture Area and
-    /// Then" becomes "Capture area and then"; names like Quick Access, All-In-One and GIF keep their capitals.
+    /// Command titles are Title Case in menus; Settings rows and headers use sentence case. "Capture Full
+    /// Screen" becomes "Capture full screen" and "All-in-One" becomes "All-in-one"; Quick Access, Pellicle and
+    /// GIF keep their capitals.
     static func sentenceCase(_ title: String) -> String {
         title.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
             let word = String(word)
@@ -376,8 +392,14 @@ struct QuickAccessPane: View {
                     }
                 } label: {
                     Text("Close after")
-                    Text("Swipe toward the screen edge to close, away to save.\nHover and press \u{2318}C, \u{2318}S or Space.")
                 }
+            } header: {
+                Text("Thumbnail")
+            } footer: {
+                Text("Swipe a thumbnail toward the screen edge to close it, or away to save it. Hover and press \u{2318}C to copy, \u{2318}S to save or Space to preview.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .paneStyle()
@@ -406,7 +428,7 @@ struct RecordingPane: View {
                     ForEach(withCurrent([3, 5, 10], settings.recordingCountdown).filter { $0 > 0 }, id: \.self) { Text("\($0) seconds").tag($0) }
                 }
                 Toggle(isOn: $settings.recordingHideNotifications) {
-                    Text("Leave notifications out")
+                    Text("Hide notifications while recording")
                     Text("Keeps banners out of the file. A Focus also hides them on screen.")
                 }
             }
@@ -551,7 +573,7 @@ struct HistoryPane: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("Library") {
                 Picker(selection: $settings.historyLimit) {
                     Text("Off").tag(0)
                     ForEach(withCurrent([25, 50, 100, 250, 500, 1000], settings.historyLimit), id: \.self) {
@@ -561,14 +583,6 @@ struct HistoryPane: View {
                     Text("Keep last")
                     Text("Older captures make room for new ones. [Open\u{00A0}History](pellicle-settings:history)")
                 }
-            }
-            Section {
-                Toggle(isOn: Binding(get: { settings.historyTextSearch }, set: { HistoryStore.shared.setTextSearch($0) })) {
-                    Text("Make screenshot text searchable")
-                    Text("Pellicle reads it on this Mac. Turning this off forgets it.")
-                }
-            }
-            Section {
                 LabeledContent {
                     Button {
                         confirmingClear = true
@@ -579,6 +593,12 @@ struct HistoryPane: View {
                 } label: {
                     Text("Clear history")
                     Text("Saved files stay where they are.")
+                }
+            }
+            Section("Search") {
+                Toggle(isOn: Binding(get: { settings.historyTextSearch }, set: { HistoryStore.shared.setTextSearch($0) })) {
+                    Text("Make screenshot text searchable")
+                    Text("Pellicle reads it on this Mac. Turning this off forgets it.")
                 }
             }
         }
@@ -598,4 +618,77 @@ struct HistoryPane: View {
 
 private func withCurrent(_ options: [Int], _ current: Int) -> [Int] {
     options.contains(current) || current == 0 ? options : (options + [current]).sorted()
+}
+
+
+/// The shortcut recorder, showing a quiet "None" for an empty shortcut until the pointer is over it, so a pane
+/// of unset shortcuts doesn't read as a column of buttons.
+struct ShortcutRecorder: NSViewRepresentable {
+    let name: KeyboardShortcuts.Name
+
+    func makeNSView(context: Context) -> ShortcutRecorderView {
+        ShortcutRecorderView(name: name)
+    }
+
+    func updateNSView(_ view: ShortcutRecorderView, context: Context) {
+        view.recorder.shortcutName = name
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ShortcutRecorderView, context: Context) -> CGSize? {
+        nsView.recorder.intrinsicContentSize
+    }
+}
+
+final class ShortcutRecorderView: NSView {
+    let recorder: KeyboardShortcuts.RecorderCocoa
+    private let prompt: String?
+    private var hovering = false
+
+    init(name: KeyboardShortcuts.Name) {
+        recorder = KeyboardShortcuts.RecorderCocoa(for: name)
+        prompt = recorder.placeholderString
+        super.init(frame: .zero)
+        recorder.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(recorder)
+        NSLayoutConstraint.activate([
+            recorder.leadingAnchor.constraint(equalTo: leadingAnchor),
+            recorder.trailingAnchor.constraint(equalTo: trailingAnchor),
+            recorder.topAnchor.constraint(equalTo: topAnchor),
+            recorder.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        NotificationCenter.default.addObserver(self, selector: #selector(editingEnded), name: NSControl.textDidEndEditingNotification, object: recorder)
+        updatePlaceholder()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var intrinsicContentSize: NSSize { recorder.intrinsicContentSize }
+
+    override var firstBaselineOffsetFromTop: CGFloat { recorder.firstBaselineOffsetFromTop }
+
+    override var lastBaselineOffsetFromBottom: CGFloat { recorder.lastBaselineOffsetFromBottom }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        updatePlaceholder()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        updatePlaceholder()
+    }
+
+    /// The recorder puts its own prompt back when recording ends, so the quiet one goes back on a turn later.
+    @objc private func editingEnded() {
+        DispatchQueue.main.async { [weak self] in self?.updatePlaceholder() }
+    }
+
+    private func updatePlaceholder() {
+        guard recorder.currentEditor() == nil else { return }
+        recorder.placeholderString = hovering ? prompt : "None"
+    }
 }

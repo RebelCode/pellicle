@@ -373,7 +373,7 @@ private struct OptionsBar: View {
         case .blackout:
             divider
             CornerPicker(model: model)
-            hint("Covers what's underneath with solid colour.")
+            hint("Covers what's underneath with solid color.")
         case .pixelate, .blur:
             divider
             CornerPicker(model: model)
@@ -455,8 +455,8 @@ private struct CustomColorWell: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("More colours and opacity")
-        .accessibilityLabel("More colours and opacity")
+        .help("More colors and opacity")
+        .accessibilityLabel("More colors and opacity")
         .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
             ColorPopover(model: model)
         }
@@ -478,7 +478,7 @@ private struct RecentColorsRow: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Recent colours")
+            .accessibilityLabel("Recent colors")
         }
     }
 }
@@ -516,7 +516,7 @@ private struct ColorPopover: View {
                     Label("Pick from Screen", systemImage: "eyedropper")
                 }
                 Spacer()
-                Button("More Colours…") {
+                Button("More Colors…") {
                     ColorPanelBridge.shared.open(initial: model.displayColor, target: .annotation, for: model)
                 }
             }
@@ -996,7 +996,7 @@ extension AnnotationItem.TextAlignment {
     var title: String {
         switch self {
         case .left: "Align left"
-        case .center: "Align centre"
+        case .center: "Align center"
         case .right: "Align right"
         }
     }

@@ -29,7 +29,7 @@ enum Hotkeys {
         var title: String {
             switch self {
             case .capture: "Screenshots"
-            case .areaThen: "Capture Area and Then"
+            case .areaThen: "Capture Area and\u{2026}"
             case .record: "Recording"
             case .quickAccess: "Quick Access"
             case .pins: "Pinned Screenshots"
@@ -47,11 +47,11 @@ enum Hotkeys {
     static let bindings: [Binding] = [
         Binding(title: "Capture Area", name: .captureArea, action: .captureArea, group: .capture),
         Binding(title: "Capture Window", name: .captureWindow, action: .captureWindow, group: .capture),
-        Binding(title: "Capture Fullscreen", name: .captureFullscreen, action: .captureFullscreen, group: .capture),
+        Binding(title: "Capture Full Screen", name: .captureFullscreen, action: .captureFullscreen, group: .capture),
         Binding(title: "Capture Previous Area", name: .capturePreviousArea, action: .capturePreviousArea, group: .capture),
         Binding(title: "Scrolling Capture", name: .captureScrolling, action: .captureScrolling, group: .capture),
         Binding(title: "Capture Text", name: .captureText, action: .captureText, group: .capture),
-        Binding(title: "All-In-One", name: .allInOne, action: .allInOne, group: .capture),
+        Binding(title: "All-in-One", name: .allInOne, action: .allInOne, group: .capture),
         Binding(title: "Self-Timer", name: .selfTimer, action: .selfTimer(seconds: nil), group: .capture),
         Binding(title: "Copy", name: .captureAreaCopy, action: .captureAreaThen(.copy), group: .areaThen),
         Binding(title: "Save", name: .captureAreaSave, action: .captureAreaThen(.save), group: .areaThen),

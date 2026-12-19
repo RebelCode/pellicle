@@ -34,7 +34,7 @@ final class AboutWindowController: NSWindowController {
 }
 
 enum AppInfo {
-    static let tagline = "Screenshots, annotations and screen recordings for macOS, from the menu bar."
+    static let tagline = "Screenshots, annotations and recordings,\nfrom the menu bar."
     static let repository = URL(string: "https://github.com/jgalea/pellicle")!
 }
 
