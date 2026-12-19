@@ -1094,7 +1094,7 @@ private struct DocumentChip: View {
 
     private var dimensions: String {
         let size = model.pixelSize
-        return "\(Int(size.width)) × \(Int(size.height))"
+        return Dimensions.pixels(Int(size.width), Int(size.height))
     }
 
     @ViewBuilder private var thumbnail: some View {

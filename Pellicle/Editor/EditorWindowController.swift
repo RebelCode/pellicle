@@ -4,6 +4,7 @@ import Imaging
 import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
+import Utilities
 
 final class EditorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     private static var openControllers: [EditorWindowController] = []
@@ -127,7 +128,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     private static func subtitle(for model: EditorModel) -> String {
         let size = model.pixelSize
-        return "\(Int(size.width)) × \(Int(size.height)) px"
+        return Dimensions.pixels(Int(size.width), Int(size.height)) + " px"
     }
 
     /// Keeps the subtitle's pixel size and the close button's unsaved dot in step with the document.

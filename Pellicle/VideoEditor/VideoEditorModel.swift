@@ -3,6 +3,7 @@ import AVFoundation
 import Observation
 import OSLog
 import Trimming
+import Utilities
 
 enum VideoExportFormat: String, CaseIterable, Identifiable {
     case mp4
@@ -335,10 +336,10 @@ final class VideoEditorModel {
         switch format {
         case .mp4:
             let size = mp4Size
-            return "\(codec.title) · \(quality.title) · \(size.width) × \(size.height)"
+            return "\(codec.title) · \(quality.title) · " + Dimensions.pixels(size.width, size.height)
         case .gif:
             let size = gifSize
-            return "\(gifFPS) fps · \(size.width) × \(size.height)"
+            return "\(gifFPS) fps · " + Dimensions.pixels(size.width, size.height)
         }
     }
 

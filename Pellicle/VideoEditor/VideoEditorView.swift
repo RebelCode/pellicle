@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import SwiftUI
 import Trimming
+import Utilities
 
 struct VideoEditorActions {
     var copy: () -> Void
@@ -329,10 +330,10 @@ private struct ExportOptions: View {
             }
             .pickerStyle(.segmented)
             Picker("Size", selection: $model.shortSide) {
-                Text("Original · \(dimensions(Int(model.pixelSize.width), Int(model.pixelSize.height)))").tag(0)
+                Text("Original · \(Dimensions.pixels(Int(model.pixelSize.width), Int(model.pixelSize.height)))").tag(0)
                 ForEach(model.availableShortSides, id: \.self) { side in
                     let size = ExportSizing.size(width: Int(model.pixelSize.width), height: Int(model.pixelSize.height), shortSide: side)
-                    Text("\(side)p · \(dimensions(size.width, size.height))").tag(side)
+                    Text("\(side)p · \(Dimensions.pixels(size.width, size.height))").tag(side)
                 }
             }
         case .gif:
@@ -353,9 +354,5 @@ private struct ExportOptions: View {
         case .mp4: return length + " HEVC makes smaller files; H.264 plays everywhere."
         case .gif: return length + " A lower frame rate or width makes a smaller GIF."
         }
-    }
-
-    private func dimensions(_ width: Int, _ height: Int) -> String {
-        "\(width) × \(height)"
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Utilities
 
 /// The bar shown once an area is chosen: format, audio, camera, cursor, keystrokes and countdown, then Record.
 /// Every choice except the format is saved as it's made, so the next recording starts the same way.
@@ -27,7 +28,7 @@ final class RecordingSetupPanel: RecordingBarPanel {
         super.init()
         sizeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         sizeLabel.textColor = .secondaryLabelColor
-        sizeLabel.stringValue = "\(Int(area.width.rounded())) × \(Int(area.height.rounded()))"
+        sizeLabel.stringValue = Dimensions.points(area.size)
         sizeLabel.setAccessibilityLabel("Area \(Int(area.width.rounded())) by \(Int(area.height.rounded())) points")
         let sizeHolder = NSStackView(views: [sizeLabel])
         sizeHolder.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 4)

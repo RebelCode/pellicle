@@ -89,7 +89,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
         durationBadge.isHidden = true
         if capture.isGIF { durationBadge.set(text: "GIF", symbol: nil) }
         if let image = capture.image {
-            infoBadge.set(text: "\(image.width) × \(image.height)", symbol: nil)
+            infoBadge.set(text: Dimensions.pixels(image.width, image.height), symbol: nil)
         }
         infoBadge.alphaValue = 0
         infoBadge.isHidden = capture.image == nil

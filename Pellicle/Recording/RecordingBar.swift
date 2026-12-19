@@ -3,7 +3,7 @@ import AppKit
 /// Shared look for the floating bars around a recording: the setup bar before it starts and the
 /// controls bar while it runs. Non-activating panels, so the app being recorded keeps focus.
 class RecordingBarPanel: NSPanel {
-    static let height: CGFloat = 44
+    static let height = Design.Bar.floatingHeight
     private static let gap: CGFloat = 12
 
     let stack = NSStackView()
@@ -28,7 +28,7 @@ class RecordingBarPanel: NSPanel {
         background.state = .active
         background.blendingMode = .behindWindow
         background.wantsLayer = true
-        background.layer?.cornerRadius = 14
+        background.layer?.cornerRadius = Design.Radius.lg
         background.layer?.cornerCurve = .continuous
         background.layer?.masksToBounds = true
         contentView = background
@@ -36,7 +36,7 @@ class RecordingBarPanel: NSPanel {
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 2
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Bar.inset, bottom: 0, right: Design.Bar.inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -133,14 +133,9 @@ final class BarBackground: NSVisualEffectView {
     }
 
     private func updateBorder() {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         layer?.borderWidth = 1
-        layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.08)).cgColor
+        layer?.borderColor = Design.Floating.hairlineColor(for: effectiveAppearance).cgColor
     }
-}
-
-enum Motion {
-    static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }
 
 /// Borderless icon button with hover and pressed fills, an optional text label and an on state for toggles.
@@ -172,8 +167,8 @@ class BarButton: NSButton {
         toolTip = help
         setAccessibilityLabel(help)
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 32).isActive = true
-        widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        heightAnchor.constraint(equalToConstant: Design.ControlHeight.regular).isActive = true
+        widthAnchor.constraint(greaterThanOrEqualToConstant: Design.ControlHeight.regular).isActive = true
         refresh()
     }
 
@@ -215,14 +210,12 @@ class BarButton: NSButton {
             var fill = NSColor.clear
             if let armedTint {
                 fill = armedTint.withAlphaComponent(isHighlighted ? 0.24 : 0.14)
-            } else if isHighlighted && isEnabled {
-                fill = NSColor.labelColor.withAlphaComponent(0.16)
-            } else if isHovered && isEnabled {
-                fill = NSColor.labelColor.withAlphaComponent(0.08)
+            } else if isEnabled {
+                fill = NSColor.labelColor.withAlphaComponent(Design.IconButton.fillAlpha(hovered: isHovered, pressed: isHighlighted))
             }
             layer?.backgroundColor = fill.cgColor
         }
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Design.IconButton.cornerRadius
         layer?.cornerCurve = .continuous
     }
 
