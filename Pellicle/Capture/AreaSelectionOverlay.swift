@@ -16,17 +16,22 @@ enum SelectionPurpose {
         case .screenshot: "Drag to capture an area, or click a window"
         case .window: "Click a window to capture it"
         case .fullscreen: "Click to capture this display"
-        case .text: "Drag over the text you want to copy"
-        case .recording: "Drag to record an area, click a window, or press Return for the whole screen"
+        case .text: "Drag over the text to copy"
+        case .recording: "Drag to record an area, or click a window"
         case .scrolling: "Drag over the area that scrolls"
-        case .selfTimer: "Drag an area or click a window to start the timer"
+        case .selfTimer: "Drag to time an area, or click a window"
         }
     }
 
+    /// Keys shown beside the instruction before anything is drawn.
     var keyHints: [(key: String, label: String)] {
-        let copy = copiesWithControl ? [(key: "⌃", label: "Copy")] : []
-        guard allowsDrag else { return copy + [("esc", "Cancel")] }
-        return [("⇧", "Square"), ("⌥", "From center")] + copy + [("space", "Move"), ("esc", "Cancel")]
+        let wholeScreen = self == .recording ? [(key: "↩", label: "Whole screen")] : []
+        return wholeScreen + [("Esc", "Cancel")]
+    }
+
+    /// Keys shown in place of the instruction while an area is being drawn.
+    var dragKeyHints: [(key: String, label: String)] {
+        allowsDrag ? [("⇧", "Square"), ("⌥", "From center"), ("Space", "Move")] : []
     }
 
     var confirmTitle: String {

@@ -95,6 +95,8 @@ enum Design {
     enum Typography {
         /// Badges, readouts, slider values, sizes.
         static let caption = TextStyle(size: 11, weight: .medium, monospacedDigits: true)
+        /// Names under the glyphs in the All-In-One bar.
+        static let micro = TextStyle(size: 10, weight: .medium)
         /// Secondary labels, hint text.
         static let label = TextStyle(size: 12, weight: .regular)
         /// Chip titles and labels that sit next to an icon.
