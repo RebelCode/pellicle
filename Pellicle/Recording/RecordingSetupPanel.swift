@@ -26,12 +26,12 @@ final class RecordingSetupPanel: RecordingBarPanel {
 
     init(area: CGRect, gif: Bool) {
         super.init()
-        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        sizeLabel.font = barReadoutFont
         sizeLabel.textColor = .secondaryLabelColor
         sizeLabel.stringValue = Dimensions.points(area.size)
         sizeLabel.setAccessibilityLabel("Area \(Int(area.width.rounded())) by \(Int(area.height.rounded())) points")
         let sizeHolder = NSStackView(views: [sizeLabel])
-        sizeHolder.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 4)
+        sizeHolder.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.md - Design.Bar.inset, bottom: 0, right: 0)
 
         format.selectedIndex = gif ? 1 : 0
         format.target = self
@@ -50,15 +50,11 @@ final class RecordingSetupPanel: RecordingBarPanel {
         record.target = self
         record.action = #selector(recordPressed)
 
-        let formatHolder = NSStackView(views: [format])
-        formatHolder.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
-        for view in [sizeHolder, Self.separator(), formatHolder, Self.separator(), microphone, systemAudio, camera, Self.separator(),
+        for view in [sizeHolder, Self.separator(), format, Self.separator(), microphone, systemAudio, camera, Self.separator(),
                      cursor, clicks, keystrokes, Self.separator(), countdown, Self.separator(), cancel] as [NSView] {
             stack.addArrangedSubview(view)
         }
         stack.addArrangedSubview(record)
-        stack.setCustomSpacing(6, after: cancel)
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
         refresh()
         place(near: area)
     }

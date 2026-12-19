@@ -9,7 +9,7 @@ final class CountdownWindow: NSPanel {
     }
 
     private static let dial: CGFloat = 112
-    private static let hintHeight: CGFloat = 24
+    private static let hintHeight = Design.ControlHeight.mini
 
     private let label = NSTextField(labelWithString: "")
     private let ring = CAShapeLayer()
@@ -23,8 +23,9 @@ final class CountdownWindow: NSPanel {
         self.kind = kind
         let area = Displays.appKitRect(fromGlobal: globalRect)
         let width: CGFloat = 132
-        let height = Self.dial + 10 + Self.hintHeight
-        let frame = NSRect(x: (area.midX - width / 2).rounded(), y: (area.midY - Self.dial / 2 - 10 - Self.hintHeight).rounded(), width: width, height: height)
+        let gap = Design.Space.md
+        let height = Self.dial + gap + Self.hintHeight
+        let frame = NSRect(x: (area.midX - width / 2).rounded(), y: (area.midY - Self.dial / 2 - gap - Self.hintHeight).rounded(), width: width, height: height)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .screenSaver
         isOpaque = false
@@ -36,12 +37,7 @@ final class CountdownWindow: NSPanel {
 
         let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
         dialView.frame = NSRect(x: (width - Self.dial) / 2, y: height - Self.dial, width: Self.dial, height: Self.dial)
-        dialView.material = .hudWindow
-        dialView.state = .active
-        dialView.blendingMode = .behindWindow
-        dialView.wantsLayer = true
-        dialView.layer?.cornerRadius = Self.dial / 2
-        dialView.layer?.masksToBounds = true
+        Design.Floating.style(dialView, cornerRadius: Self.dial / 2)
         root.addSubview(dialView)
 
         let track = CAShapeLayer()
@@ -60,7 +56,8 @@ final class CountdownWindow: NSPanel {
             ring.strokeColor = (kind == .recording ? NSColor.systemRed : NSColor.controlAccentColor).cgColor
         }
 
-        let base = NSFont.systemFont(ofSize: 54, weight: .semibold)
+        // Rounded, with tabular digits so a 1 sits where the 3 did.
+        let base = NSFont.monospacedDigitSystemFont(ofSize: 54, weight: .semibold)
         label.font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 54) } ?? base
         label.textColor = .labelColor
         label.alignment = .center
@@ -70,19 +67,15 @@ final class CountdownWindow: NSPanel {
         dialView.addSubview(label)
 
         let hint = NSVisualEffectView(frame: .zero)
-        hint.material = .hudWindow
-        hint.state = .active
-        hint.blendingMode = .behindWindow
-        hint.wantsLayer = true
-        hint.layer?.cornerRadius = Self.hintHeight / 2
-        hint.layer?.masksToBounds = true
+        Design.Floating.style(hint, cornerRadius: Design.Radius.capsule(height: Self.hintHeight))
         let hintLabel = NSTextField(labelWithString: kind == .recording ? "Esc to cancel" : "Click to cancel")
-        hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        hintLabel.font = .systemFont(ofSize: Design.Typography.caption.size, weight: Design.Typography.caption.weight.appKit)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.sizeToFit()
-        let hintWidth = ceil(hintLabel.frame.width) + 20
+        let hintPadding = Design.Space.md - 2
+        let hintWidth = ceil(hintLabel.frame.width) + hintPadding * 2
         hint.frame = NSRect(x: ((width - hintWidth) / 2).rounded(), y: 0, width: hintWidth, height: Self.hintHeight)
-        hintLabel.frame.origin = NSPoint(x: 10, y: ((Self.hintHeight - hintLabel.frame.height) / 2).rounded())
+        hintLabel.frame.origin = NSPoint(x: hintPadding, y: ((Self.hintHeight - hintLabel.frame.height) / 2).rounded())
         hint.addSubview(hintLabel)
         root.addSubview(hint)
         contentView = root
@@ -139,16 +132,11 @@ final class CountdownWindow: NSPanel {
         layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         layer.position = CGPoint(x: label.frame.midX, y: label.frame.midY)
         let pop = CABasicAnimation(keyPath: "transform.scale")
-        pop.fromValue = 1.18
+        pop.fromValue = 1.08
         pop.toValue = 1
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.2
-        fade.toValue = 1
-        let group = CAAnimationGroup()
-        group.animations = [pop, fade]
-        group.duration = 0.28
-        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
-        layer.add(group, forKey: "tick")
+        pop.duration = 0.18
+        pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(pop, forKey: "tick")
     }
 
     #if DEBUG

@@ -12,12 +12,12 @@ final class RecordingNotice: RecordingBarPanel {
     init(symbol: String, message text: String, action: String) {
         super.init()
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            .withSymbolConfiguration(Design.IconButton.Size.small.symbolConfiguration)
         icon.contentTintColor = .systemOrange
         icon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 22)])
         message.stringValue = text
-        message.font = .systemFont(ofSize: 12, weight: .regular)
+        message.font = Design.Typography.label.nsFont
         message.textColor = .labelColor
         message.lineBreakMode = .byTruncatingTail
         open.label = action
@@ -26,8 +26,8 @@ final class RecordingNotice: RecordingBarPanel {
         close.target = self
         close.action = #selector(closePressed)
         let lead = NSStackView(views: [icon, message])
-        lead.spacing = 6
-        lead.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        lead.spacing = Design.Space.xs
+        lead.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.md - Design.Bar.inset - 4, bottom: 0, right: Design.Space.xs)
         for view in [lead, Self.separator(), open, close] as [NSView] {
             stack.addArrangedSubview(view)
         }

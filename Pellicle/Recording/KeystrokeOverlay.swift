@@ -157,16 +157,11 @@ private final class KeystrokeView: NSView {
         self.scale = scale
         super.init(frame: frame)
         wantsLayer = true
-        pill.material = .hudWindow
-        pill.blendingMode = .behindWindow
-        pill.state = .active
-        pill.appearance = NSAppearance(named: .darkAqua)
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = (18 * scale).rounded()
-        pill.layer?.cornerCurve = .continuous
-        pill.layer?.masksToBounds = true
-        pill.layer?.borderWidth = 1
-        pill.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        // Always dark: the keycaps are part of the recording and have to read over any content.
+        let dark = NSAppearance(named: .darkAqua)!
+        pill.appearance = dark
+        Design.Floating.style(pill, cornerRadius: (18 * scale).rounded())
+        pill.layer?.borderColor = Design.Floating.hairlineColor(for: dark).cgColor
         addSubview(pill)
         tint.wantsLayer = true
         tint.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
