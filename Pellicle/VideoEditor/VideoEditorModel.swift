@@ -349,7 +349,8 @@ final class VideoEditorModel {
             && quality == .high && (!hasAudio || (!isMuted && volume == 1))
     }
 
-    func export(_ delivery: Delivery) {
+    /// Runs `finished` once the file has been delivered; a failed or cancelled export skips it.
+    func export(_ delivery: Delivery, then finished: (() -> Void)? = nil) {
         guard exportProgress == nil else { return }
         pause()
         exportProgress = 0
@@ -361,6 +362,7 @@ final class VideoEditorModel {
             do {
                 let file = try await render()
                 try deliver(file, delivery)
+                finished?()
             } catch is CancellationError {
                 Logger.pellicle.info("Video export cancelled")
             } catch {

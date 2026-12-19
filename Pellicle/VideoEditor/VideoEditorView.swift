@@ -8,6 +8,7 @@ struct VideoEditorActions {
     var copy: () -> Void
     var save: () -> Void
     var saveAs: () -> Void
+    var done: () -> Void
 }
 
 struct VideoEditorView: View {
@@ -19,14 +20,11 @@ struct VideoEditorView: View {
         VStack(spacing: 0) {
             Stage(model: model)
             Divider()
-            VStack(spacing: 8) {
-                TimelineRow(model: model, timeline: timeline)
-                ControlsRow(model: model, actions: actions)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 14)
-            .background(.bar)
+            TimelineRow(model: model, timeline: timeline)
+                .padding(.horizontal, Design.Space.lg)
+                .padding(.top, Design.Space.sm)
+                .background(.bar)
+            ControlsRow(model: model, actions: actions)
         }
     }
 }
@@ -51,10 +49,10 @@ private struct Stage: View {
         .overlay(alignment: .topTrailing) {
             if model.rate != 0 && model.rate != 1 {
                 Text(speedLabel)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(Design.Typography.caption.font)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .frame(height: 22)
+                    .padding(.horizontal, Design.Space.sm)
+                    .frame(height: Design.ControlHeight.mini)
                     .background(.black.opacity(0.6), in: Capsule())
                     .padding(34)
                     .transition(.opacity)
@@ -76,7 +74,7 @@ private struct PlayerRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: PlayerView, context: Context) {}
 }
 
-/// The video with soft rounded corners and a shadow, like the image editor's canvas.
+/// The video with a shadow and square corners, like the image editor's canvas: what shows is what exports.
 final class PlayerView: NSView {
     private let playerLayer: AVPlayerLayer
 
@@ -89,9 +87,6 @@ final class PlayerView: NSView {
         layer?.shadowRadius = 10
         layer?.shadowOffset = CGSize(width: 0, height: -3)
         playerLayer.videoGravity = .resizeAspect
-        playerLayer.cornerRadius = 6
-        playerLayer.cornerCurve = .continuous
-        playerLayer.masksToBounds = true
         playerLayer.backgroundColor = NSColor.black.cgColor
         layer?.addSublayer(playerLayer)
     }
@@ -106,7 +101,7 @@ final class PlayerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         playerLayer.frame = bounds
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        layer?.shadowPath = CGPath(rect: bounds, transform: nil)
         CATransaction.commit()
     }
 }
@@ -118,24 +113,49 @@ private struct TimelineRow: View {
     let timeline: VideoTimelineView
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 12) {
+        HStack(alignment: .bottom, spacing: Design.Space.md) {
             PlayButton(isPlaying: model.isPlaying) { model.togglePlayback() }
                 .frame(height: VideoTimelineView.stripLane)
                 .disabled(model.isExporting)
-            Text(Timecode.string(model.currentTime))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .frame(minWidth: 58, alignment: .trailing)
+            Text(model.isScrubbing ? Timecode.string(model.currentTime) : Timecode.string(model.currentTime, fractionDigits: 0))
+                .font(Design.Typography.labelEmphasis.font.monospacedDigit())
+                .frame(minWidth: 48, alignment: .trailing)
                 .frame(height: VideoTimelineView.stripLane)
                 .help("Playhead")
             TimelineRepresentable(view: timeline)
                 .frame(height: VideoTimelineView.bubbleLane + VideoTimelineView.stripLane)
-            Text(Timecode.string(model.trim.length))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .overlay(alignment: .topTrailing) { ResetTrimButton(model: model) }
+            Text(model.isScrubbing ? Timecode.string(model.trim.length) : Timecode.duration(model.trim.length))
+                .font(Design.Typography.labelEmphasis.font.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 58, alignment: .leading)
+                .frame(minWidth: 48, alignment: .leading)
                 .frame(height: VideoTimelineView.stripLane)
-                .help(model.trim.isFullLength() ? "Length" : "Length after trimming, from \(Timecode.string(model.duration))")
+                .help(model.trim.isFullLength() ? "Length" : "Length after trimming, from \(Timecode.duration(model.duration))")
         }
+    }
+}
+
+/// Shows only once something is trimmed, above the end of the strip, and steps aside while a handle is dragged.
+private struct ResetTrimButton: View {
+    let model: VideoEditorModel
+
+    var body: some View {
+        let visible = !model.trim.isFullLength() && !model.isScrubbing && !model.isExporting
+        Button {
+            withAnimation(.snappy(duration: Motion.layout)) { model.resetTrim() }
+        } label: {
+            Label("Reset Trim", systemImage: "arrow.uturn.backward")
+                .font(Design.Typography.labelEmphasis.font)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Design.Space.sm)
+        }
+        .buttonStyle(IconButtonStyle(size: .mini))
+        .help("Keep the whole recording. ⌘Z undoes a trim.")
+        .fixedSize()
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityHidden(!visible)
+        .animation(.easeOut(duration: Motion.layout), value: visible)
     }
 }
 
@@ -176,49 +196,54 @@ private struct ControlsRow: View {
     @Bindable var model: VideoEditorModel
     let actions: VideoEditorActions
 
+    private var noun: String { model.format == .gif ? "GIF" : "video" }
+
     var body: some View {
-        HStack(spacing: 10) {
+        ExportBar(leadingInset: Design.Space.lg) {
             AudioControl(model: model)
                 .disabled(model.isExporting)
-            Spacer(minLength: 12)
+        } trailing: {
             if let progress = model.exportProgress {
                 ExportProgress(progress: progress, format: model.format) { model.cancelExport() }
                     .transition(.opacity)
             } else {
-                Picker("Format", selection: $model.format) {
-                    ForEach(VideoExportFormat.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("Export as MP4 or GIF")
-                Button {
-                    model.showsExportOptions.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(model.exportSummary).monospacedDigit()
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
+                HStack(spacing: Design.Space.md) {
+                    Picker("Format", selection: $model.format) {
+                        ForEach(VideoExportFormat.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("Export as MP4 or GIF")
+                    Button {
+                        model.showsExportOptions.toggle()
+                    } label: {
+                        HStack(spacing: Design.Space.xs) {
+                            Text(model.exportSummary).monospacedDigit()
+                            Image(systemName: "chevron.down")
+                                .font(Design.IconButton.Size.mini.symbolFont)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .help("Export options")
+                    .popover(isPresented: $model.showsExportOptions, arrowEdge: .top) {
+                        ExportOptions(model: model)
+                    }
+                    Divider().frame(height: Design.Bar.dividerHeight)
+                    ExportButtons(
+                        copyHelp: "Copy the \(noun) (⌘C)",
+                        saveHelp: "Save to the capture folder (⌘S)",
+                        doneHelp: "Copy the \(noun) and close (⌘↩)",
+                        copy: actions.copy, save: actions.save, done: actions.done
+                    ) {
+                        Button(model.format == .gif ? "Save GIF As\u{2026}" : "Save Video As\u{2026}", action: actions.saveAs)
+                            .keyboardShortcut("s", modifiers: [.command, .shift])
                     }
                 }
-                .help("Export options")
-                .popover(isPresented: $model.showsExportOptions, arrowEdge: .top) {
-                    ExportOptions(model: model)
-                }
-                Divider().frame(height: 20).padding(.horizontal, 2)
-                Button("Copy", action: actions.copy)
-                    .help("Copy the exported file (⌘C)")
-                Button("Save As…", action: actions.saveAs)
-                    .help("Choose where to save (⇧⌘S)")
-                Button("Save", action: actions.save)
-                    .buttonStyle(.borderedProminent)
-                    .help("Save to the capture folder (⌘S)")
+                .controlSize(.large)
             }
         }
-        .controlSize(.large)
-        .frame(height: 32)
-        .animation(.easeOut(duration: 0.18), value: model.isExporting)
+        .animation(.easeOut(duration: Motion.layout), value: model.isExporting)
     }
 }
 
@@ -232,7 +257,7 @@ private struct AudioControl: View {
                     model.isMuted.toggle()
                 } label: {
                     Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(Design.IconButton.Size.small.symbolFont)
                         .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(model.isMuted ? Color.secondary : Color.primary)
                         // As wide as the play button above, so the two icons share a centre line.
@@ -257,10 +282,10 @@ private struct AudioControl: View {
         } else {
             HStack(spacing: 4) {
                 Image(systemName: "speaker.slash")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Design.IconButton.Size.small.symbolFont)
                     .frame(width: 36, height: 28)
                 Text("No audio")
-                    .font(.system(size: 12))
+                    .font(Design.Typography.label.font)
             }
             .foregroundStyle(.secondary)
             .help("This recording has no sound")
@@ -281,18 +306,19 @@ private struct ExportProgress: View {
     let cancel: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Design.Space.md) {
             Text("Exporting \(format.title)")
-                .font(.system(size: 12, weight: .medium))
+                .font(Design.Typography.labelEmphasis.font)
             ProgressView(value: progress)
                 .progressViewStyle(.linear)
                 .controlSize(.small)
                 .frame(width: 180)
             Text("\(Int((progress * 100).rounded(.down)))%")
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .font(Design.Typography.labelEmphasis.font.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 34, alignment: .trailing)
             Button("Cancel", action: cancel)
+                .controlSize(.large)
                 .help("Stop exporting (Esc)")
         }
     }
@@ -349,7 +375,7 @@ private struct ExportOptions: View {
     }
 
     private var footnote: String {
-        let length = "Exports \(Timecode.string(model.trim.length)) of \(Timecode.string(model.duration))."
+        let length = "Exports \(Timecode.duration(model.trim.length)) of \(Timecode.duration(model.duration))."
         switch model.format {
         case .mp4: return length + " HEVC makes smaller files; H.264 plays everywhere."
         case .gif: return length + " A lower frame rate or width makes a smaller GIF."
