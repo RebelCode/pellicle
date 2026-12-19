@@ -389,7 +389,11 @@ enum URLRouter {
                     try FileManager.default.copyItem(at: url, to: DebugRecording.unusedURL(like: out))
                 }
                 let capture = Capture(kind: .video(url, gifURL: nil))
-                if gif {
+                if gif && hover {
+                    let target = url.deletingPathExtension().appendingPathExtension("gif")
+                    try await GIFConverter.convert(video: url, to: target, fps: 10, maxWidth: 480) { _ in }
+                    QuickAccessController.shared.show(Capture(kind: .video(url, gifURL: target)), forceHover: true)
+                } else if gif {
                     QuickAccessController.shared.deliverRecordedGIF(capture)
                 } else {
                     QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: progress)
