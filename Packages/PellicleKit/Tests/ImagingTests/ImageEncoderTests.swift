@@ -61,6 +61,24 @@ struct ImageEncoderTests {
         }
     }
 
+    @Test(arguments: ImageFormat.allCases)
+    func scalesThatAreNotNumbersOrOutOfRangeStillEncode(format: ImageFormat) throws {
+        let image = try solidImage(width: 4, height: 4, red: 10, green: 20, blue: 30, alpha: 255)
+        let cases: [(scale: CGFloat, reopens: CGFloat)] = [(.nan, 1), (0, 1), (-2, 1), (.infinity, 1), (1e12, 16), (CGFloat.greatestFiniteMagnitude, 16)]
+        for (scale, reopens) in cases {
+            let loaded = try #require(ImageEncoder.load(data: try ImageEncoder.encode(image, as: format, scale: scale)))
+            #expect(loaded.scale == reopens, "\(format.title) at \(scale)")
+        }
+    }
+
+    @Test func dpiStaysInRange() {
+        #expect(ImageEncoder.dpi(for: 2) == 144)
+        #expect(ImageEncoder.dpi(for: .nan) == 72)
+        #expect(ImageEncoder.dpi(for: -.infinity) == 72)
+        #expect(ImageEncoder.dpi(for: 0) == 1)
+        #expect(ImageEncoder.dpi(for: 1e9) == 10_000)
+    }
+
     @Test func webpWithAlphaKeepsScaleAndTransparency() throws {
         let image = try solidImage(width: 4, height: 4, red: 0, green: 0, blue: 0, alpha: 0)
         for quality in [0.8, 1.0] {

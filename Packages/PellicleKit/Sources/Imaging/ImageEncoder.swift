@@ -64,15 +64,16 @@ public enum ImageEncoder {
     /// Encodes the image, writing DPI metadata of 72 × scale so a 2x capture opens at its point size.
     /// JPEG output is flattened onto white, since JPEG has no alpha.
     public static func encode(_ image: CGImage, as format: ImageFormat, quality: Double = 0.9, scale: CGFloat = 1) throws -> Data {
-        if format == .webp { return try withResolution(webp(image, quality: quality), dpi: 72 * scale) }
+        let dpi = dpi(for: scale)
+        if format == .webp { return try withResolution(webp(image, quality: quality), dpi: dpi) }
         let source = format == .jpeg ? try flattened(image) : image
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, format.utType.identifier as CFString, 1, nil) else {
             throw ImageEncodingError.cannotCreateDestination
         }
         var properties: [CFString: Any] = [
-            kCGImagePropertyDPIWidth: 72 * scale,
-            kCGImagePropertyDPIHeight: 72 * scale,
+            kCGImagePropertyDPIWidth: dpi,
+            kCGImagePropertyDPIHeight: dpi,
         ]
         if format.isLossy {
             properties[kCGImageDestinationLossyCompressionQuality] = min(max(quality, 0), 1)
@@ -95,7 +96,8 @@ public enum ImageEncoder {
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let dpi = (properties?[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
-        return (image, max(1, (dpi / 72).rounded()))
+        let scale = (dpi / 72).rounded()
+        return (image, scale.isFinite ? min(max(scale, 1), 16) : 1)
     }
 
     /// ImageIO reads WebP but can't write it, so this goes through libwebp. Quality 1 is lossless.
@@ -131,9 +133,18 @@ public enum ImageEncoder {
         return Data(bytes: output, count: size)
     }
 
+    /// 72 × scale, kept to 1...10,000 DPI; a scale that isn't a number writes 72.
+    static func dpi(for scale: CGFloat) -> CGFloat {
+        scale.isFinite ? clamped(dpi: 72 * scale) : 72
+    }
+
+    private static func clamped(dpi: CGFloat) -> CGFloat {
+        dpi.isNaN ? 72 : min(max(dpi.rounded(), 1), 10_000)
+    }
+
     /// libwebp writes no resolution, so the DPI goes in an EXIF chunk, which ImageIO reads back like a JPEG's.
     static func withResolution(_ webp: Data, dpi: CGFloat) throws -> Data {
-        let exif = resolutionEXIF(dpi: UInt32(dpi.rounded()))
+        let exif = resolutionEXIF(dpi: UInt32(clamped(dpi: dpi)))
         return try webp.withUnsafeBytes { image in
             try exif.withUnsafeBytes { metadata in
                 var bitstream = WebPData(bytes: image.bindMemory(to: UInt8.self).baseAddress, size: image.count)
