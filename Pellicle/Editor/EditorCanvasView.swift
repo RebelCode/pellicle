@@ -47,7 +47,9 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var panOffset: CGPoint = .zero
     private var zoomAnimation: (from: (zoom: CGFloat, offset: CGPoint), to: (zoom: CGFloat, offset: CGPoint), fit: Bool, start: CFTimeInterval)?
     private var displayLink: CADisplayLink?
-    private let handleRadius: CGFloat = 5
+    private let handleRadius = Design.Handle.diameter / 2
+    /// The crop box's width over height while an aspect is chosen, set when it's picked so dragging never flips it.
+    private var cropAspectValue: Double?
     private let canvasMargin: CGFloat = 24
 
     init(model: EditorModel) {
@@ -362,32 +364,14 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     private func drawHandle(at point: CGPoint) {
-        let rect = CGRect(x: point.x - handleRadius, y: point.y - handleRadius, width: handleRadius * 2, height: handleRadius * 2)
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
-        shadow.shadowBlurRadius = 2
-        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
-        shadow.set()
-        NSColor.white.setFill()
-        NSBezierPath(ovalIn: rect).fill()
-        NSGraphicsContext.restoreGraphicsState()
-        let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
-        ring.lineWidth = 1.5
-        NSColor.controlAccentColor.setStroke()
-        ring.stroke()
+        Design.Handle.draw(at: point)
     }
 
-    /// Smaller and filled with the accent, so it reads as a different kind of handle from the ends.
+    /// Filled with the accent, so it reads as a different kind of handle from the ends.
     private func drawBendHandle(at point: CGPoint) {
-        let radius = handleRadius - 1
-        let rect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+        let rect = Design.Handle.rect(at: point)
         NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
-        shadow.shadowBlurRadius = 2
-        shadow.shadowOffset = NSSize(width: 0, height: -0.5)
-        shadow.set()
+        Design.Handle.shadow.nsShadow.set()
         NSColor.white.setFill()
         NSBezierPath(ovalIn: rect).fill()
         NSGraphicsContext.restoreGraphicsState()
@@ -426,13 +410,17 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
 
         let scale = model.document.scale
-        let label = "\(Int((crop.width * scale).rounded())) × \(Int((crop.height * scale).rounded()))  ·  Return to apply"
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white]
+        let label = Dimensions.pixels(Int((crop.width * scale).rounded()), Int((crop.height * scale).rounded()))
+        let attributes: [NSAttributedString.Key: Any] = [.font: Design.Typography.caption.nsFont, .foregroundColor: NSColor.white]
         let size = (label as NSString).size(withAttributes: attributes)
-        let pill = CGRect(x: rect.midX - size.width / 2 - 8, y: max(g.contentRect.minY + 6, rect.minY - size.height - 14), width: size.width + 16, height: size.height + 6)
+        let height = Design.ControlHeight.mini
+        let width = ceil(size.width) + Design.Space.md * 2
+        let y = max(g.contentRect.minY + Design.Space.xs, rect.minY - height - Design.Space.sm)
+        let pill = CGRect(x: (rect.midX - width / 2).rounded(), y: y.rounded(), width: width, height: height)
         NSColor.black.withAlphaComponent(0.7).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-        (label as NSString).draw(at: CGPoint(x: pill.minX + 8, y: pill.minY + 3), withAttributes: attributes)
+        let radius = Design.Radius.capsule(height: height)
+        NSBezierPath(roundedRect: pill, xRadius: radius, yRadius: radius).fill()
+        (label as NSString).draw(at: CGPoint(x: pill.minX + Design.Space.md, y: (pill.midY - size.height / 2).rounded()), withAttributes: attributes)
     }
 
     // MARK: Handles and hit testing
@@ -553,7 +541,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 drag = .crop(nil, origin: point, original: crop)
             } else {
                 let start = clamp(point, to: model.document.bounds)
-                drag = .crop(.box(1, 1), origin: start, original: CGRect(origin: start, size: .zero))
+                drag = .crop(nil, origin: start, original: .null)
             }
             return
         }
@@ -704,7 +692,12 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .crop(let handle, let origin, let original):
             let bounds = model.document.bounds
             var rect: CGRect
-            if let handle {
+            if original.isNull {
+                rect = SelectionGeometry.drawn(from: origin, to: point, aspect: cropAspectValue, fromCenter: false, within: bounds)
+            } else if let handle, let aspect = cropAspectValue, case .box(let fx, let fy) = handle {
+                let grip = ResizeHandle(x: fx == 0 ? .min : fx == 1 ? .max : nil, y: fy == 0 ? .min : fy == 1 ? .max : nil)
+                rect = SelectionGeometry.resized(original, handle: grip, to: point, aspect: aspect, fromCenter: false, within: bounds)
+            } else if let handle {
                 rect = resizedRect(original, handle: handle, to: clamp(point, to: bounds))
             } else {
                 rect = original.offsetBy(dx: point.x - origin.x, dy: point.y - origin.y)
@@ -972,6 +965,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if textView != nil { endTextEditing() }
         if model.tool == .crop {
             cropDraft = model.document.crop?.standardized ?? model.document.bounds
+            model.cropAspect = .free
+            cropAspectValue = nil
         } else if old == .crop {
             cropDraft = nil
         }
@@ -990,6 +985,30 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             model.document.crop = crop
         }
         model.tool = .select
+    }
+
+    func cancelCrop() {
+        guard model.tool == .crop else { return }
+        model.tool = .select
+    }
+
+    /// Reshapes the crop box to the aspect around its centre, as large as the image allows.
+    func setCropAspect(_ aspect: CropAspect) {
+        guard model.tool == .crop else { return }
+        let bounds = model.document.bounds
+        let draft = cropDraft ?? bounds
+        model.cropAspect = aspect
+        cropAspectValue = switch aspect {
+        case .free: nil
+        case .original: Double(bounds.width / max(bounds.height, 1))
+        case .ratio(let ratio): ratio.value(matching: draft.size)
+        }
+        if let value = cropAspectValue {
+            let fitted = SelectionGeometry.reshaped(bounds, aspect: value, within: bounds)
+            let centered = fitted.offsetBy(dx: draft.midX - fitted.midX, dy: draft.midY - fitted.midY)
+            cropDraft = SelectionGeometry.moved(centered, by: .zero, within: bounds)
+        }
+        needsDisplay = true
     }
 
     /// Debug hook so the crop overlay can be shown with a chosen rect.

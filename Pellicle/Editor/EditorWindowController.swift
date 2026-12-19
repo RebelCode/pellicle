@@ -120,7 +120,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             saveDocument: { [weak self] in self?.saveAsDocument() },
             done: { [weak self] in self?.done() },
             fileForDragging: { [weak self] in self?.fileForDragging() },
-            zoom: { [weak self] command in self?.canvas.perform(command) }
+            zoom: { [weak self] command in self?.canvas.perform(command) },
+            crop: { [weak self] command in
+                switch command {
+                case .apply: self?.canvas.applyCrop()
+                case .cancel: self?.canvas.cancelCrop()
+                case .aspect(let aspect): self?.canvas.setCropAspect(aspect)
+                }
+            }
         )
         window.contentView = NSHostingView(rootView: EditorContentView(model: model, canvas: canvas, actions: actions))
         observeDocument()

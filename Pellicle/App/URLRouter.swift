@@ -414,6 +414,9 @@ enum URLRouter {
         if let crop = value("crop")?.split(separator: ",").compactMap({ Double($0) }), crop.count == 4 {
             editor.canvas.setCropDraft(CGRect(x: crop[0], y: crop[1], width: crop[2], height: crop[3]))
         }
+        if let name = value("cropAspect"), let aspect = CropAspect.all.first(where: { $0.title.lowercased() == name.lowercased() }) {
+            editor.canvas.setCropAspect(aspect)
+        }
         if value("edit") == "1", let text = model.document.items.last(where: { $0.kind == .text }) {
             editor.canvas.beginTextEditing(text.id, isNew: false)
             if value("caret") == "end", let textView = editor.canvas.debugTextView {

@@ -1,6 +1,7 @@
 import Annotation
 import AppKit
 import Observation
+import Utilities
 
 enum EditorTool: String, CaseIterable, Identifiable {
     case select, arrow, line, rectangle, ellipse, text, highlighter, pen, counter, pixelate, blur, spotlight, blackout, crop
@@ -105,6 +106,22 @@ struct PaletteColor: Identifiable {
     ]
 }
 
+enum CropAspect: Hashable {
+    case free
+    case original
+    case ratio(AspectRatio)
+
+    static let all: [CropAspect] = [.free, .original] + AspectRatio.presets.map(CropAspect.ratio)
+
+    var title: String {
+        switch self {
+        case .free: "Free"
+        case .original: "Original"
+        case .ratio(let ratio): ratio.label
+        }
+    }
+}
+
 enum EditorSidebar {
     case inspector, beautify
 }
@@ -168,10 +185,14 @@ final class EditorModel {
         didSet {
             guard selectedIDs != oldValue else { return }
             history.endCoalescing()
+            // A drawing tool stays lit only over the item it just drew.
+            if let kind = tool.kind, selectedItems.contains(where: { $0.kind != kind }) { tool = .select }
             if let item = selectedItem { adoptStyle(of: item) }
             onCanvasChange?()
         }
     }
+    /// The shape the crop box keeps while the crop tool is out.
+    var cropAspect: CropAspect = .free
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
     /// The beautify preset whose name is being edited in place.
