@@ -30,7 +30,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     /// Without focus the window goes behind other windows and the app stays inactive.
     @discardableResult
     static func open(capture: Capture, focus: Bool = true) -> EditorWindowController? {
-        if let open = openControllers.first(where: { $0.model.capture.id == capture.id && $0.model.documentURL == nil }) {
+        if let open = openControllers.first(where: { $0.model.capture.id == capture.id }) {
             open.bringForward(focus: focus)
             return open
         }
@@ -299,18 +299,24 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
     }
 
-    func save() {
+    /// False when nothing was written, which leaves the changes counted as unsaved.
+    @discardableResult
+    func save() -> Bool {
         if let documentURL = model.documentURL {
-            saveDocument(to: documentURL)
-            return
+            return saveDocument(to: documentURL)
         }
-        guard let capture = exportCapture() else { return }
+        let lastExported = model.exportedDocument
+        guard let capture = exportCapture() else { return false }
         do {
             let url = try OutputService.shared.save(capture)
             HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
+            return true
         } catch {
+            model.exportedDocument = lastExported
+            window?.isDocumentEdited = model.hasUnexportedChanges
             Logger.pellicle.error("Editor save failed: \(error.localizedDescription, privacy: .public)")
             HUD.show("Couldn't save the image", symbol: "exclamationmark.triangle")
+            return false
         }
     }
 
@@ -401,19 +407,19 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         alert.addButton(withTitle: "Cancel")
         let discard = alert.addButton(withTitle: "Don't Save")
         discard.hasDestructiveAction = true
-        alert.beginSheetModal(for: sender) { [weak self] response in
-            guard let self else { return }
-            switch response {
-            case .alertFirstButtonReturn:
-                self.save()
-                sender.close()
-            case .alertThirdButtonReturn:
-                sender.close()
-            default:
-                break
-            }
-        }
+        alert.beginSheetModal(for: sender) { [weak self] response in self?.closeSheetEnded(response) }
         return false
+    }
+
+    func closeSheetEnded(_ response: NSApplication.ModalResponse) {
+        switch response {
+        case .alertFirstButtonReturn:
+            if save() { window?.close() }
+        case .alertThirdButtonReturn:
+            window?.close()
+        default:
+            break
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

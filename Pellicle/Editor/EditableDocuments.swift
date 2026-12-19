@@ -9,7 +9,7 @@ extension UTType {
 }
 
 /// Keeps every capture's annotations, so reopening it from History, the menu bar or its thumbnail brings each
-/// item back editable. This session's edits answer first, then the copy History keeps on disk.
+/// item back editable. Edits History hasn't written yet answer first, then the copy History keeps on disk.
 final class EditableDocuments {
     static let shared = EditableDocuments()
 
@@ -18,14 +18,20 @@ final class EditableDocuments {
         let document: AnnotationDocument
     }
 
+    /// Edits History is still writing, or won't keep because History is off. An entry goes once History has it.
     private var session: [UUID: Restoration] = [:]
+    /// What was last handed out for each capture, so handing out the same annotations again writes nothing.
+    private var lastSaved: [UUID: AnnotationDocument] = [:]
     /// Captures whose saved annotations came from a newer Pellicle; this build leaves them as they are.
     private var keptAsIs: Set<UUID> = []
 
     func restoration(for capture: Capture) -> Restoration? {
         if let restoration = session[capture.id] { return restoration }
-        guard let image = capture.unstyled?.image ?? capture.image,
-              let data = try? Data(contentsOf: HistoryStore.shared.documentURL(for: capture.id)) else { return nil }
+        let history = HistoryStore.shared
+        // History's copy is the capture as taken; a closed card may be showing its annotated render instead.
+        guard let data = try? Data(contentsOf: history.documentURL(for: capture.id)),
+              let image = history.record(for: capture.id).flatMap(history.capture(for:))?.image ?? capture.unstyled?.image ?? capture.image
+        else { return nil }
         do {
             let document = try EditableDocument.decode(data).keepingBackgroundPictures(inside: BeautifyImages.directory)
             guard document.fits(pixelWidth: image.width, pixelHeight: image.height) else {
@@ -47,15 +53,20 @@ final class EditableDocuments {
         let id = capture.id
         guard !keptAsIs.contains(id) else { return }
         if document.isPlain {
+            lastSaved[id] = nil
             guard session.removeValue(forKey: id) != nil || HistoryStore.shared.record(for: id)?.editedAt != nil else { return }
             HistoryStore.shared.storeDocument(nil, preview: baseImage, for: id)
             QuickAccessController.shared.updateClosedCard(id, image: baseImage, scale: document.scale)
             return
         }
-        guard session[id]?.document != document else { return }
+        guard lastSaved[id] != document else { return }
+        lastSaved[id] = document
         session[id] = Restoration(baseImage: baseImage, document: document)
         do {
-            HistoryStore.shared.storeDocument(try EditableDocument.encode(document), preview: rendered, for: id)
+            HistoryStore.shared.storeDocument(try EditableDocument.encode(document), preview: rendered, for: id) {
+                guard self.session[id]?.document == document else { return }
+                self.session[id] = nil
+            }
         } catch {
             Logger.pellicle.error("Couldn't encode annotations: \(error.localizedDescription, privacy: .public)")
         }
@@ -101,8 +112,13 @@ final class EditableDocuments {
     }
 
     #if DEBUG
+    func debugKeepsImages(for id: UUID) -> Bool {
+        session[id] != nil
+    }
+
     func debugForgetSession() {
         session = [:]
+        lastSaved = [:]
         keptAsIs = []
     }
     #endif

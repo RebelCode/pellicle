@@ -78,9 +78,26 @@ private func seconds(_ time: CMTime?) -> Double? {
         #expect(seconds(timeline.map(t(5))) == 3)
     }
 
-    @Test func pauseBeforeBeginIsIgnored() {
+    @Test func pauseBeforeTheFirstFrameHoldsUntilResume() {
         var timeline = PauseTimeline()
         timeline.pause(at: t(1))
+        #expect(timeline.isPaused)
+        timeline.begin(at: t(2))
+        #expect(timeline.isPaused)
+        #expect(timeline.map(t(2)) == nil)
+        #expect(timeline.map(t(4)) == nil)
+        #expect(timeline.duration(at: t(4)) == .zero)
+        timeline.resume(at: t(5))
+        #expect(!timeline.isPaused)
+        #expect(seconds(timeline.map(t(5))) == 0)
+        #expect(seconds(timeline.map(t(6.5))) == 1.5)
+    }
+
+    @Test func resumeBeforeTheFirstFrameCancelsThePendingPause() {
+        var timeline = PauseTimeline()
+        timeline.pause(at: t(1))
+        timeline.resume(at: t(1.5))
+        #expect(!timeline.isPaused)
         timeline.begin(at: t(2))
         #expect(!timeline.isPaused)
         #expect(seconds(timeline.map(t(3))) == 1)

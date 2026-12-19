@@ -32,6 +32,19 @@ import Testing
         #expect(tiny == QuickAccessLayout.minimumCard)
     }
 
+    @Test func recordingIsMeasuredAgainstTheAreaItRecorded() {
+        let pixels = CGSize(width: 1440, height: 900)
+        #expect(QuickAccessLayout.videoContentSize(pixelSize: pixels, recordedArea: CGSize(width: 720, height: 450), fallbackScale: 1) == CGSize(width: 720, height: 450))
+        #expect(QuickAccessLayout.videoContentSize(pixelSize: pixels, recordedArea: CGSize(width: 1440, height: 900), fallbackScale: 2) == pixels)
+    }
+
+    @Test func recordingWithoutAnAreaUsesTheFallbackScale() {
+        let pixels = CGSize(width: 1440, height: 900)
+        #expect(QuickAccessLayout.videoContentSize(pixelSize: pixels, recordedArea: nil, fallbackScale: 2) == CGSize(width: 720, height: 450))
+        #expect(QuickAccessLayout.videoContentSize(pixelSize: pixels, recordedArea: .zero, fallbackScale: 1) == pixels)
+        #expect(QuickAccessLayout.videoContentSize(pixelSize: .zero, recordedArea: CGSize(width: 10, height: 10), fallbackScale: 2) == .zero)
+    }
+
     @Test func emptyContentFallsBackToMaximum() {
         #expect(QuickAccessLayout.cardSize(for: .zero, size: .large) == QuickAccessSize.large.maximum)
     }

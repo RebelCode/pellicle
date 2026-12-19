@@ -9,6 +9,8 @@ final class QuickAccessController {
     private let settings = SettingsStore.shared
     private var panels: [QuickAccessPanel] = []
     private var converting: [UUID: Task<Void, Never>] = [:]
+    /// Conversions asked for from a card, which end with it; Record GIF's keeps going without one.
+    private var cardConversions: Set<UUID> = []
     private var screen: NSScreen?
     /// Captures of cards that were closed, newest last, so the last one can be brought back.
     private(set) var recentlyClosed: [Capture] = []
@@ -26,6 +28,7 @@ final class QuickAccessController {
         panel.onDismiss = { [weak self, weak panel] restorable in
             guard let self, let panel else { return }
             panels.removeAll { $0 === panel }
+            if cardConversions.contains(panel.capture.id) { converting[panel.capture.id]?.cancel() }
             if restorable { remember(panel.capture) }
             layout(animated: true)
         }
@@ -39,7 +42,7 @@ final class QuickAccessController {
         }
         panel.onCloseAll = { [weak self] in self?.closeAll() }
         panels.append(panel)
-        panel.prepare { [weak self, weak panel] in
+        panel.prepare(displayScale: screen?.backingScaleFactor ?? 2) { [weak self, weak panel] in
             guard let self, let panel, panels.contains(where: { $0 === panel }) else { return }
             evictOverflow(keeping: panel)
             layout(animated: true)
@@ -92,6 +95,7 @@ final class QuickAccessController {
     private func convertToGIF(_ capture: Capture, afterCaptureActions: Bool) {
         guard case .video(let video, nil) = capture.kind, converting[capture.id] == nil else { return }
         let id = capture.id
+        if !afterCaptureActions { cardConversions.insert(id) }
         panel(for: id)?.showProgress(0)
         let target = video.deletingPathExtension().appendingPathExtension("gif")
         let fps = settings.gifFPS
@@ -114,6 +118,7 @@ final class QuickAccessController {
                     HUD.show("GIF ready", symbol: "checkmark.circle")
                 }
                 converting[id] = nil
+                cardConversions.remove(id)
                 panel(for: id)?.conversionFinished(result)
             } catch {
                 if !(error is CancellationError) {
@@ -121,6 +126,7 @@ final class QuickAccessController {
                     HUD.show("Couldn't convert to GIF", symbol: "exclamationmark.triangle")
                 }
                 converting[id] = nil
+                cardConversions.remove(id)
                 panel(for: id)?.conversionFailed()
                 if afterCaptureActions {
                     AppCoordinator.shared.didCapture(panel(for: id)?.capture ?? capture, showQuickAccess: false)
@@ -172,5 +178,6 @@ final class QuickAccessController {
 
     #if DEBUG
     var debugPanels: [QuickAccessPanel] { panels }
+    var debugConversionCount: Int { converting.count }
     #endif
 }

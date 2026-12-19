@@ -66,17 +66,19 @@ final class QuickAccessPanel: NSPanel {
     }
 
     /// Calls ready once the card knows its final size: at once for images, after the first frame for recordings.
-    func prepare(_ ready: @escaping () -> Void) {
+    /// A recording is measured against the area it recorded, or at displayScale when that isn't known.
+    func prepare(displayScale: CGFloat, _ ready: @escaping () -> Void) {
         guard case .video(let url, _) = capture.kind else { return ready() }
         let maximum = size.maximum
-        let pointScale = NSScreen.main?.backingScaleFactor ?? 2
+        let recordedArea = capture.sourceRect?.size
         Task { [weak self] in
             let asset = AVURLAsset(url: url)
             var content = CGSize.zero
             if let track = try? await asset.loadTracks(withMediaType: .video).first,
                let loaded = try? await track.load(.naturalSize, .preferredTransform) {
                 let oriented = loaded.0.applying(loaded.1)
-                content = CGSize(width: abs(oriented.width) / pointScale, height: abs(oriented.height) / pointScale)
+                let pixels = CGSize(width: abs(oriented.width), height: abs(oriented.height))
+                content = QuickAccessLayout.videoContentSize(pixelSize: pixels, recordedArea: recordedArea, fallbackScale: displayScale)
             }
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true

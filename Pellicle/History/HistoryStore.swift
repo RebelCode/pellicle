@@ -16,7 +16,7 @@ final class HistoryStore {
     private(set) var isLoaded = false
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var isIndexing = false
-    @ObservationIgnored private var documentWrite: Task<Void, Never>?
+    @ObservationIgnored private var fileWork: Task<Void, Never>?
     @ObservationIgnored let directory: URL
 
     init() {
@@ -61,7 +61,7 @@ final class HistoryStore {
         switch capture.kind {
         case .image(let image, let scale):
             // A preset rendered into the capture is kept as its style, so History reopens the image as taken.
-            source = capture.unstyled.map { .image($0.image, scale: scale, savedFile: nil) } ?? .image(image, scale: scale, savedFile: capture.fileURL)
+            source = .image(capture.unstyled?.image ?? image, scale: scale)
         case .video(let video, let gif): source = .video(gif ?? video)
         }
         let styledDocument = capture.unstyled.flatMap { unstyled -> (Data, CGImage)? in
@@ -92,25 +92,31 @@ final class HistoryStore {
     func delete(_ records: [HistoryRecord]) {
         let ids = Set(records.map(\.id))
         self.records.removeAll { ids.contains($0.id) }
-        let fileManager = FileManager.default
-        try? fileManager.createDirectory(at: deletedDirectory, withIntermediateDirectories: true)
-        for record in records {
-            for name in fileNames(of: record) {
+        let names = records.flatMap(fileNames(of:))
+        let directory = directory
+        let deletedDirectory = deletedDirectory
+        afterFileWork {
+            let fileManager = FileManager.default
+            try? fileManager.createDirectory(at: deletedDirectory, withIntermediateDirectories: true)
+            for name in names {
                 try? fileManager.moveItem(at: directory.appendingPathComponent(name), to: deletedDirectory.appendingPathComponent(name))
             }
         }
     }
 
     func restore(_ restored: [HistoryRecord]) {
-        let fileManager = FileManager.default
         let known = Set(records.map(\.id))
-        for record in restored where !known.contains(record.id) {
-            for name in fileNames(of: record) {
-                try? fileManager.moveItem(at: deletedDirectory.appendingPathComponent(name), to: directory.appendingPathComponent(name))
-            }
-            records.append(record)
-        }
+        let returning = restored.filter { !known.contains($0.id) }
+        records.append(contentsOf: returning)
         records.sort { $0.createdAt > $1.createdAt }
+        let names = returning.flatMap(fileNames(of:))
+        let directory = directory
+        let deletedDirectory = deletedDirectory
+        afterFileWork {
+            for name in names {
+                try? FileManager.default.moveItem(at: deletedDirectory.appendingPathComponent(name), to: directory.appendingPathComponent(name))
+            }
+        }
     }
 
     func clear() {
@@ -141,7 +147,8 @@ final class HistoryStore {
         switch record.kind {
         case .image:
             guard let loaded = ImageEncoder.load(contentsOf: url) else { return nil }
-            return Capture(id: record.id, kind: .image(loaded.image, scale: loaded.scale), createdAt: record.createdAt)
+            let scale = record.scale > 0 ? CGFloat(record.scale) : loaded.scale
+            return Capture(id: record.id, kind: .image(loaded.image, scale: scale), createdAt: record.createdAt)
         case .video:
             let gif = url.pathExtension.lowercased() == "gif" ? url : nil
             return Capture(id: record.id, kind: .video(url, gifURL: gif), fileURL: url, createdAt: record.createdAt)
@@ -171,17 +178,17 @@ final class HistoryStore {
 
     /// Keeps a screenshot's annotations next to it, or drops them when document is nil, and redraws its
     /// thumbnail from preview. The record changes once the files are written, so History reloads the new thumbnail.
-    func storeDocument(_ document: Data?, preview: CGImage, for id: UUID) {
-        guard var record = record(for: id), record.kind == .image, document != nil || record.editedAt != nil,
+    /// written runs once they are on disk; never when the record is gone or the write failed.
+    func storeDocument(_ document: Data?, preview: CGImage, for id: UUID, written: (() -> Void)? = nil) {
+        guard let record = record(for: id), record.kind == .image, document != nil || record.editedAt != nil,
               let thumbnail = Self.thumbnail(of: preview).flatMap({ try? ImageEncoder.encode($0, as: .png) }) else { return }
-        record.editedAt = document == nil ? nil : Date()
+        let editedAt = document == nil ? nil : Date()
         let documentURL = documentURL(for: id)
         let thumbnailURL = thumbnailURL(for: record)
         let directory = directory
-        let updated = record
-        let previous = documentWrite
-        documentWrite = Task {
-            await previous?.value
+        afterFileWork {
+            guard var snapshot = self.record(for: id) else { return }
+            snapshot.editedAt = editedAt
             do {
                 try await Task.detached(priority: .userInitiated) {
                     if let document {
@@ -190,10 +197,11 @@ final class HistoryStore {
                         try? FileManager.default.removeItem(at: documentURL)
                     }
                     try thumbnail.write(to: thumbnailURL, options: .atomic)
-                    try Self.writeRecord(updated, to: directory)
+                    try Self.writeRecord(snapshot, to: directory)
                 }.value
-                guard let index = records.firstIndex(where: { $0.id == id }) else { return }
-                records[index].editedAt = updated.editedAt
+                guard let index = self.records.firstIndex(where: { $0.id == id }) else { return }
+                self.records[index].editedAt = editedAt
+                written?()
             } catch {
                 Logger.pellicle.error("Saving annotations failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -226,9 +234,14 @@ final class HistoryStore {
             await loading().value
             let cleared = records.indices.filter { records[$0].text != nil }
             for index in cleared { records[index].text = nil }
-            let changed = cleared.map { records[$0] }
+            let ids = cleared.map { records[$0].id }
             let directory = directory
-            Task.detached(priority: .utility) { for record in changed { try? Self.writeRecord(record, to: directory) } }
+            afterFileWork {
+                for id in ids {
+                    guard let record = self.record(for: id) else { continue }
+                    await Task.detached(priority: .utility) { try? Self.writeRecord(record, to: directory) }.value
+                }
+            }
         }
     }
 
@@ -248,9 +261,21 @@ final class HistoryStore {
     private func store(_ text: String, for id: UUID) {
         guard SettingsStore.shared.historyTextSearch, let index = records.firstIndex(where: { $0.id == id }) else { return }
         records[index].text = text
-        let record = records[index]
         let directory = directory
-        Task.detached(priority: .utility) { try? Self.writeRecord(record, to: directory) }
+        afterFileWork {
+            guard let record = self.record(for: id) else { return }
+            await Task.detached(priority: .utility) { try? Self.writeRecord(record, to: directory) }.value
+        }
+    }
+
+    /// History's file changes run one at a time in the order asked for. Each reads the record when its turn
+    /// comes, so an older copy never lands last and a deleted record is never written back.
+    private func afterFileWork(_ work: @escaping @MainActor () async -> Void) {
+        let previous = fileWork
+        fileWork = Task {
+            await previous?.value
+            await work()
+        }
     }
 
     private var deletedDirectory: URL { directory.appendingPathComponent("Deleted", isDirectory: true) }
@@ -268,9 +293,12 @@ final class HistoryStore {
     }
 
     private func removeFiles(of record: HistoryRecord) {
-        let fileManager = FileManager.default
-        for name in fileNames(of: record) {
-            try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+        let directory = directory
+        let urls = fileNames(of: record).map { directory.appendingPathComponent($0) }
+        afterFileWork {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 
@@ -298,7 +326,7 @@ final class HistoryStore {
     }
 
     private nonisolated enum Source: @unchecked Sendable {
-        case image(CGImage, scale: CGFloat, savedFile: URL?)
+        case image(CGImage, scale: CGFloat)
         case video(URL)
     }
 
@@ -315,14 +343,11 @@ final class HistoryStore {
         var record: HistoryRecord
 
         switch source {
-        case .image(let image, let scale, let savedFile):
-            let ext = savedFile.flatMap { ImageFormat(fileExtension: $0.pathExtension)?.fileExtension } ?? "png"
-            let fileName = "\(id.uuidString).\(ext)"
+        case .image(let image, let scale):
+            // Always lossless, whatever format the capture was saved in, so re-editing never builds on compression.
+            let fileName = "\(id.uuidString).png"
             let destination = directory.appendingPathComponent(fileName)
-            let copied = savedFile.map { (try? fileManager.copyItem(at: $0, to: destination)) != nil } ?? false
-            if !copied {
-                try ImageEncoder.encode(image, as: .png, scale: scale).write(to: destination, options: .atomic)
-            }
+            try ImageEncoder.encode(image, as: .png, scale: scale).write(to: destination, options: .atomic)
             record = HistoryRecord(
                 id: id, createdAt: createdAt, kind: .image, pixelWidth: image.width, pixelHeight: image.height,
                 scale: Double(scale), fileName: fileName, thumbnailName: thumbnailName
@@ -392,4 +417,10 @@ final class HistoryStore {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
+
+    #if DEBUG
+    func debugStore(text: String, for id: UUID) {
+        store(text, for: id)
+    }
+    #endif
 }

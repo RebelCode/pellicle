@@ -38,6 +38,14 @@ public enum QuickAccessLayout {
         return CGSize(width: width, height: height)
     }
 
+    /// A recording's size in points: measured against the screen area it recorded, which knows the display's
+    /// scale, or at fallbackScale when the area is unknown.
+    public static func videoContentSize(pixelSize: CGSize, recordedArea: CGSize?, fallbackScale: CGFloat) -> CGSize {
+        let measured = recordedArea.flatMap { $0.width > 0 && pixelSize.width > 0 ? pixelSize.width / $0.width : nil }
+        let scale = measured ?? max(fallbackScale, 1)
+        return CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
+    }
+
     /// The largest rect with content's aspect ratio centred in bounds, never scaled above 1.
     public static func aspectFit(_ content: CGSize, in bounds: CGRect) -> CGRect {
         guard content.width > 0, content.height > 0 else { return bounds }
