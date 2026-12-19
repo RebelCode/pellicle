@@ -18,6 +18,9 @@ enum DebugSelfTest {
         Task {
             results = []
             let started = Date()
+            if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+                info("display", "asleep: animated steps (card swipes and closes, zoom steps) can't finish until it wakes, so their checks fail")
+            }
             switch suite {
             case "record": await record(gif: options["gif"] == "1", seconds: Double(options["seconds"] ?? "") ?? 3)
             case "record-race": await recordRace(cancelAfter: Double(options["cancelAt"] ?? "") ?? 0.4)
