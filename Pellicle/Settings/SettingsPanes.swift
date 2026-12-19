@@ -266,7 +266,7 @@ struct CapturePane: View {
             return "Save a preset in the editor\u{2019}s Beautify panel to start captures with it."
         }
         if settings.beautifyAutoApply == .never || settings.beautifyPresets.defaultPreset == nil {
-            return "Captures open plain. Pick a preset to frame them as you take them."
+            return "Captures open plain. Pick a preset to frame them."
         }
         return settings.beautifyAutoApplyOutside
             ? "Copies, saves and the thumbnail get the background straight away. The editor still opens with it as a style you can change or remove."

@@ -134,7 +134,7 @@ struct ScreenAccessCard: View {
     private var detail: String {
         switch access.state {
         case .denied where hasRequested || Permissions.hasAskedBefore:
-            "Turn on Pellicle in System Settings. It notices as soon as you do."
+            "Turn on Pellicle in System Settings.\nIt notices right away."
         case .denied:
             "Pellicle needs this to see what\u{2019}s on your screen. Captures stay on your Mac."
         case .needsRestart:
