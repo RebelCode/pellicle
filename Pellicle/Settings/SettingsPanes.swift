@@ -127,7 +127,7 @@ struct CapturePane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Show Quick Access Overlay", isOn: $settings.afterCaptureShowQuickAccess)
+                Toggle("Show Quick Access thumbnail", isOn: $settings.afterCaptureShowQuickAccess)
                 Toggle("Copy to clipboard", isOn: $settings.afterCaptureCopy)
                 Toggle("Save to folder", isOn: $settings.afterCaptureSave)
                 Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
@@ -269,7 +269,7 @@ struct QuickAccessPane: View {
                     }
                 }
             } footer: {
-                Text("Swipe a thumbnail towards the screen edge to close it, or away from the edge to save it. While the pointer is over it, ⌘C copies, ⌘S saves, Space opens Quick Look and Esc closes. Option-click Copy to keep it open.")
+                Text("Swipe toward the screen edge to close, away to save. Hover and press ⌘C, ⌘S or Space.")
             }
         }
         .paneStyle()
