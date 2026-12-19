@@ -2,9 +2,9 @@ import AppKit
 import AVFoundation
 import Trimming
 
-/// Filmstrip with in and out handles and a playhead. The top lane holds the time bubble shown while dragging.
+/// Filmstrip with in and out handles and a playhead. While a handle or the playhead is dragged, a time bubble
+/// floats above the strip, outside the view's bounds, so the row reserves no space for it.
 final class VideoTimelineView: NSView {
-    static let bubbleLane: CGFloat = 28
     static let stripLane: CGFloat = 52
 
     private enum Part {
@@ -22,12 +22,19 @@ final class VideoTimelineView: NSView {
     private var wasPlaying = false
     private var hovered: Part?
     private var hoverX: CGFloat?
+    private let bubble = CALayer()
+    private let bubbleText = CATextLayer()
 
     init(model: VideoEditorModel) {
         self.model = model
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layer?.masksToBounds = false
+        bubble.isHidden = true
+        bubbleText.alignmentMode = .center
+        bubble.addSublayer(bubbleText)
+        layer?.addSublayer(bubble)
         setAccessibilityElement(true)
         setAccessibilityRole(.slider)
         setAccessibilityLabel("Timeline")
@@ -219,11 +226,7 @@ final class VideoTimelineView: NSView {
             let playhead = low <= high ? min(max(x(model.currentTime), low), high) : (start + end) / 2
             drawPlayhead(in: context, at: playhead)
         }
-        if let dragging {
-            let time = dragging == .start ? model.trim.start : dragging == .end ? model.trim.end : model.currentTime
-            let anchor = dragging == .start ? start - handleWidth / 2 : dragging == .end ? end + handleWidth / 2 : x(model.currentTime)
-            drawBubble(Timecode.string(time), at: anchor)
-        }
+        updateBubble(start: start, end: end)
     }
 
     private func drawPlayhead(in context: CGContext, at x: CGFloat) {
@@ -238,20 +241,35 @@ final class VideoTimelineView: NSView {
         NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
     }
 
-    private func drawBubble(_ text: String, at x: CGFloat) {
-        // Inverted against the window so it reads as a callout in both appearances.
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.windowBackgroundColor,
-        ]
-        let size = (text as NSString).size(withAttributes: attributes)
-        let width = ceil(size.width) + 14
-        let height: CGFloat = 20
-        let originX = min(max(x - width / 2, 0), bounds.width - width).rounded()
-        let rect = NSRect(x: originX, y: Self.stripLane + 4, width: width, height: height)
-        NSColor.labelColor.withAlphaComponent(0.92).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: height / 2, yRadius: height / 2).fill()
-        (text as NSString).draw(at: NSPoint(x: rect.minX + 7, y: (rect.midY - size.height / 2).rounded()), withAttributes: attributes)
+    /// The time at the dragged handle or playhead, inverted against the window so it reads as a callout in both appearances.
+    private func updateBubble(start: CGFloat, end: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let dragging else {
+            bubble.isHidden = true
+            return
+        }
+        let time = dragging == .start ? model.trim.start : dragging == .end ? model.trim.end : model.currentTime
+        let anchor = dragging == .start ? start - handleWidth / 2 : dragging == .end ? end + handleWidth / 2 : x(model.currentTime)
+        let text = Timecode.string(time)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: Design.Typography.caption.size, weight: .semibold)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let height = Design.ControlHeight.mini - Design.Space.xxs
+        let width = ceil(textSize.width) + Design.Space.md
+        let originX = min(max(anchor - width / 2, 0), bounds.width - width).rounded()
+        bubble.frame = CGRect(x: originX, y: Self.stripLane + Design.Space.xxs, width: width, height: height)
+        bubble.cornerRadius = Design.Radius.capsule(height: height)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            bubble.backgroundColor = NSColor.labelColor.withAlphaComponent(0.92).cgColor
+            bubbleText.foregroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        bubbleText.string = text
+        bubbleText.font = font
+        bubbleText.fontSize = font.pointSize
+        bubbleText.contentsScale = window?.backingScaleFactor ?? 2
+        bubbleText.frame = CGRect(x: 0, y: ((height - ceil(textSize.height)) / 2).rounded(), width: width, height: ceil(textSize.height))
+        bubble.isHidden = false
     }
 
     // MARK: Mouse
