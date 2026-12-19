@@ -121,6 +121,19 @@ struct TimecodeTests {
         #expect(Timecode.string(-2) == "0:00.00")
         #expect(Timecode.string(.infinity) == "0:00.00")
     }
+
+    @Test func durationRoundsToTheNearestSecond() {
+        #expect(Timecode.duration(7.98) == "0:08")
+        #expect(Timecode.duration(5.4) == "0:05")
+        #expect(Timecode.duration(65.5) == "1:06")
+        #expect(Timecode.duration(0) == "0:00")
+        #expect(Timecode.duration(-.infinity) == "0:00")
+    }
+
+    @Test func durationUnderASecondShowsTenths() {
+        #expect(Timecode.duration(0.47) == "0:00.4")
+        #expect(Timecode.duration(0.96) == "0:01")
+    }
 }
 
 struct ExportSizingTests {

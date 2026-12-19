@@ -4,9 +4,8 @@ import SwiftUI
 import Trimming
 import UniformTypeIdentifiers
 
-final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
     private static var openControllers: [VideoEditorWindowController] = []
-    private static let resetItem = NSToolbarItem.Identifier("reset")
 
     let model: VideoEditorModel
     let timeline: VideoTimelineView
@@ -40,7 +39,6 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             backing: .buffered, defer: false
         )
         window.title = model.url.deletingPathExtension().lastPathComponent
-        window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 760, height: 480)
@@ -49,16 +47,11 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         window.delegate = self
         window.keyHandler = { [weak self] event in self?.handleKey(event) ?? false }
 
-        let toolbar = NSToolbar(identifier: "PellicleVideoEditor")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        window.toolbar = toolbar
-
         let actions = VideoEditorActions(
             copy: { [weak self] in self?.model.export(.copy) },
             save: { [weak self] in self?.model.export(.save) },
-            saveAs: { [weak self] in self?.saveAs() }
+            saveAs: { [weak self] in self?.saveAs() },
+            done: { [weak self] in self?.done() }
         )
         window.contentView = NSHostingView(rootView: VideoEditorView(model: model, timeline: timeline, actions: actions))
     }
@@ -84,7 +77,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
     private func initialFrame() -> NSRect {
         let screen = Displays.screenUnderMouse()
         let visible = screen.visibleFrame
-        let chrome = NSSize(width: 48, height: 242)
+        let chrome = NSSize(width: 48, height: 222)
         let aspect = model.pixelSize.width / max(model.pixelSize.height, 1)
         let maxStage = NSSize(width: visible.width * 0.85 - chrome.width, height: visible.height * 0.85 - chrome.height)
         var stage = NSSize(width: model.pixelSize.width / screen.backingScaleFactor, height: model.pixelSize.height / screen.backingScaleFactor)
@@ -96,24 +89,6 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         }
         let size = NSSize(width: stage.width + chrome.width, height: max(stage.height + chrome.height, window?.minSize.height ?? 0))
         return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height).integral
-    }
-
-    // MARK: Toolbar
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.resetItem]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard itemIdentifier == Self.resetItem else { return nil }
-        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.view = NSHostingView(rootView: ResetTrimButton(model: model))
-        item.label = "Reset Trim"
-        return item
     }
 
     // MARK: Keys
@@ -129,6 +104,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         case ([.command], "c"): model.export(.copy)
         case ([.command], "."): model.cancelExport()
         case ([.command], "w"): window?.performClose(nil)
+        case ([.command], "\r"): done()
         default:
             if event.keyCode == 53 && model.isExporting {
                 model.cancelExport()
@@ -163,6 +139,11 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: Actions
 
+    /// Copies what the editor would export, then closes once it's on the clipboard.
+    private func done() {
+        model.export(.copy) { [weak self] in self?.window?.close() }
+    }
+
     private func saveAs() {
         guard let window, !model.isExporting else { return }
         let panel = NSSavePanel()
@@ -190,28 +171,5 @@ final class VideoEditorWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, !(firstResponder is NSTextView), keyHandler?(event) == true { return }
         super.sendEvent(event)
-    }
-}
-
-private struct ResetTrimButton: View {
-    let model: VideoEditorModel
-
-    var body: some View {
-        let trimmed = !model.trim.isFullLength()
-        Button {
-            withAnimation(.snappy(duration: 0.2)) { model.resetTrim() }
-        } label: {
-            Label("Reset Trim", systemImage: "arrow.uturn.backward")
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .opacity(trimmed ? 1 : 0.35)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!trimmed || model.isExporting)
-        .help("Keep the whole recording. ⌘Z undoes a trim.")
-        .fixedSize()
     }
 }

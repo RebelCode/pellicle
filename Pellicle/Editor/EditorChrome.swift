@@ -11,6 +11,12 @@ struct EditorActions {
     var done: () -> Void
     var fileForDragging: () -> URL?
     var zoom: (ZoomCommand) -> Void
+    var crop: (CropCommand) -> Void
+}
+
+enum CropCommand {
+    case apply, cancel
+    case aspect(CropAspect)
 }
 
 extension RGBAColor {
@@ -86,14 +92,13 @@ extension AnnotationItem.Kind {
 
 // MARK: Shared controls
 
-/// Hover and press feedback for the flat icon buttons in the editor's bars.
+/// The editor's icon buttons: the shared icon button, plus an accent fill for the chosen tool.
 private struct BarButtonStyle: ButtonStyle {
     var isSelected = false
     var isOn = false
-    var width: CGFloat = 30
 
     func makeBody(configuration: Configuration) -> some View {
-        BarButtonBody(configuration: configuration, isSelected: isSelected, isOn: isOn, width: width)
+        BarButtonBody(configuration: configuration, isSelected: isSelected, isOn: isOn)
     }
 }
 
@@ -101,29 +106,43 @@ private struct BarButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let isSelected: Bool
     let isOn: Bool
-    let width: CGFloat
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
+    private let size = Design.IconButton.Size.small
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Design.IconButton.cornerRadius, style: .continuous)
         configuration.label
-            .font(.system(size: 14, weight: .medium))
-            .frame(width: width, height: 28)
-            .foregroundStyle(isSelected ? AnyShapeStyle(.white) : isOn ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
-            .opacity(isEnabled ? 1 : 0.3)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(fill))
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .font(size.symbolFont)
+            .frame(width: size.height, height: size.height)
+            .foregroundStyle(foreground)
+            .background(shape.fill(fill))
+            .contentShape(shape)
             .onHover { isHovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: isHovering)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .animation(.easeOut(duration: Motion.hover), value: isHovering)
+            .animation(.easeOut(duration: Motion.hover), value: isSelected)
+    }
+
+    private var foreground: Color {
+        if !isEnabled { return Color(nsColor: .tertiaryLabelColor) }
+        return isSelected ? .white : Color(nsColor: .labelColor)
     }
 
     private var fill: Color {
         if isSelected { return configuration.isPressed ? Color.accentColor.opacity(0.85) : .accentColor }
         guard isEnabled else { return .clear }
-        if configuration.isPressed { return Color.primary.opacity(0.16) }
-        if isOn { return Color.accentColor.opacity(isHovering ? 0.2 : 0.14) }
-        return Color.primary.opacity(isHovering ? 0.08 : 0)
+        let alpha = Design.IconButton.fillAlpha(hovered: isHovering, pressed: configuration.isPressed, on: isOn)
+        return Color(nsColor: .labelColor).opacity(alpha)
+    }
+}
+
+/// The hairline between groups in a bar: 12pt from item to item across it.
+private struct GroupDivider: View {
+    var body: some View {
+        Divider()
+            .frame(height: Design.Bar.dividerHeight)
+            .padding(.horizontal, (Design.Bar.groupSpacing - Design.Bar.itemSpacing * 2 - 1) / 2)
     }
 }
 
@@ -133,9 +152,9 @@ struct EditorSwitchStyle: ToggleStyle {
         Button {
             configuration.isOn.toggle()
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: Design.Space.sm) {
                 configuration.label
-                    .font(.system(size: 12))
+                    .font(Design.Typography.label.font)
                     .foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 Capsule()
@@ -163,11 +182,9 @@ struct EditorToolsBar: View {
     @Bindable var model: EditorModel
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: Design.Bar.itemSpacing) {
             ForEach(Array(EditorTool.groups.enumerated()), id: \.offset) { index, group in
-                if index > 0 {
-                    Divider().frame(height: 16).padding(.horizontal, 5)
-                }
+                if index > 0 { GroupDivider() }
                 ForEach(group) { tool in
                     Button { model.tool = tool } label: { Image(systemName: tool.symbol) }
                         .buttonStyle(BarButtonStyle(isSelected: model.tool == tool))
@@ -185,7 +202,7 @@ struct EditorTrailingBar: View {
     @Bindable var model: EditorModel
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: Design.Bar.itemSpacing) {
             Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .buttonStyle(BarButtonStyle())
                 .help("Undo (⌘Z)")
@@ -196,15 +213,17 @@ struct EditorTrailingBar: View {
                 .help("Redo (⇧⌘Z)")
                 .accessibilityLabel("Redo")
                 .disabled(!model.canRedo)
-            Divider().frame(height: 16).padding(.horizontal, 5)
+            GroupDivider()
             Button { toggle(.beautify) } label: { Image(systemName: "photo.artframe") }
                 .buttonStyle(BarButtonStyle(isOn: model.sidebar == .beautify))
                 .help("Background, padding and shadow")
                 .accessibilityLabel("Beautify")
+                .accessibilityAddTraits(model.sidebar == .beautify ? .isSelected : [])
             Button { toggle(.inspector) } label: { Image(systemName: "sidebar.right") }
                 .buttonStyle(BarButtonStyle(isOn: model.sidebar == .inspector))
                 .help("Inspector (⌥⌘I)")
                 .accessibilityLabel("Inspector")
+                .accessibilityAddTraits(model.sidebar == .inspector ? .isSelected : [])
         }
         .fixedSize()
     }
@@ -225,7 +244,7 @@ struct EditorContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OptionsBar(model: model)
+            OptionsBar(model: model, crop: actions.crop)
             Divider()
             HStack(spacing: 0) {
                 CanvasRepresentable(canvas: canvas)
@@ -258,48 +277,54 @@ private struct CanvasRepresentable: NSViewRepresentable {
 
 private struct OptionsBar: View {
     @Bindable var model: EditorModel
+    let crop: (CropCommand) -> Void
 
     private var kind: AnnotationItem.Kind? { model.styleKind }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Design.Space.md) {
             if model.tool == .crop {
-                hint("Drag the handles to crop. Return applies, Esc cancels.")
-            } else if let kind {
-                if kind.usesColor {
-                    ColorRow(model: model)
-                }
-                if kind.usesSize {
-                    if kind.usesColor { divider }
-                    SizePicker(model: model, kind: kind)
-                }
-                options(for: kind)
-                if kind == .spotlight {
-                    hint("Drag over the part to keep bright.")
-                }
-            } else if model.selectedIDs.isEmpty {
-                hint("Click an item to select it, or drag to select several.")
+                CropAspectPicker(selection: model.cropAspect) { crop(.aspect($0)) }
+                Spacer(minLength: 0)
+                Button("Cancel") { crop(.cancel) }
+                    .help("Keep the image as it was (Esc)")
+                Button("Apply") { crop(.apply) }
+                    .buttonStyle(.borderedProminent)
+                    .help("Crop to the box (Return)")
             } else {
-                ColorRow(model: model)
-                Text("\(model.selectedIDs.count) items selected")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                if let kind {
+                    if kind.usesColor {
+                        ColorRow(model: model)
+                    }
+                    if kind.usesSize {
+                        if kind.usesColor { divider }
+                        SizePicker(model: model, kind: kind)
+                    }
+                    options(for: kind)
+                } else if model.selectedIDs.isEmpty {
+                    hint("Click an item to select it, or drag to select several.")
+                } else {
+                    ColorRow(model: model)
+                    Text("\(model.selectedIDs.count) items selected")
+                        .font(Design.Typography.label.font)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        .padding(.horizontal, Design.Space.md)
+        .frame(height: Design.Bar.floatingHeight)
         .background(.bar)
-        .animation(.easeOut(duration: 0.15), value: kind)
+        .animation(.easeOut(duration: Motion.hover), value: kind)
     }
 
     private var divider: some View {
-        Divider().frame(height: 20)
+        Divider().frame(height: Design.Bar.dividerHeight)
     }
 
     private func hint(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 12))
+            .font(Design.Typography.label.font)
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .padding(.leading, 4)
@@ -349,7 +374,13 @@ private struct OptionsBar: View {
             divider
             CornerPicker(model: model)
             hint("Covers what's underneath with solid colour.")
-        case .pen, .pixelate, .blur, .spotlight:
+        case .pixelate, .blur:
+            divider
+            CornerPicker(model: model)
+        case .spotlight:
+            CornerPicker(model: model)
+            hint("Drag over the part to keep bright.")
+        case .pen:
             EmptyView()
         }
     }
@@ -502,14 +533,14 @@ private struct OpacitySlider: View {
     var body: some View {
         HStack(spacing: 10) {
             Text("Opacity")
-                .font(.system(size: 12))
+                .font(Design.Typography.label.font)
                 .frame(width: 52, alignment: .leading)
             Slider(value: Binding(get: { model.color.alpha }, set: { model.setOpacity(($0 * 100).rounded() / 100, live: true) }), in: 0.1...1) { editing in
                 if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
             }
             .controlSize(.small)
             Text("\(Int((model.color.alpha * 100).rounded()))%")
-                .font(.system(size: 11).monospacedDigit())
+                .font(Design.Typography.caption.font)
                 .foregroundStyle(.secondary)
                 .frame(width: 34, alignment: .trailing)
         }
@@ -542,7 +573,7 @@ private struct GlyphPicker<Value: Hashable, Glyph: View>: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(Color.primary.opacity(0.07)))
         .opacity(isEnabled ? 1 : 0.4)
         .animation(.snappy(duration: 0.2), value: selection)
         .fixedSize(horizontal: segmentWidth != nil, vertical: false)
@@ -561,16 +592,16 @@ private struct GlyphSegment<Glyph: View>: View {
         Button(action: action) {
             glyph
                 .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .frame(width: width, height: 24)
+                .frame(width: width, height: Design.ControlHeight.mini)
                 .frame(maxWidth: width == nil ? .infinity : nil)
                 .background {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: Design.Radius.sm - 2, style: .continuous)
                             .fill(Color(nsColor: .controlColor))
                             .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
                             .matchedGeometryEffect(id: "knob", in: namespace)
                     } else if isHovering {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: Design.Radius.sm - 2, style: .continuous)
                             .fill(Color.primary.opacity(0.06))
                     }
                 }
@@ -639,11 +670,10 @@ private struct SizePicker: View {
 
 private struct ArrowStylePicker: View {
     @Bindable var model: EditorModel
-    var segmentWidth: CGFloat? = 30
 
     var body: some View {
         GlyphPicker(
-            values: AnnotationItem.ArrowStyle.allCases, selection: model.arrowStyle, segmentWidth: segmentWidth,
+            values: AnnotationItem.ArrowStyle.allCases, selection: model.arrowStyle,
             title: \.title, select: model.setArrowStyle
         ) { style in
             ArrowStyleGlyph(style: style).frame(width: 20, height: 12)
@@ -653,11 +683,10 @@ private struct ArrowStylePicker: View {
 
 private struct DashPicker: View {
     @Bindable var model: EditorModel
-    var segmentWidth: CGFloat? = 30
 
     var body: some View {
         GlyphPicker(
-            values: AnnotationItem.LineDash.allCases, selection: model.dash, segmentWidth: segmentWidth,
+            values: AnnotationItem.LineDash.allCases, selection: model.dash,
             title: \.title, select: model.setDash
         ) { dash in
             DashGlyph(dash: dash).frame(width: 18, height: 4)
@@ -674,20 +703,41 @@ private struct CornerPicker: View {
             title: { $0 == 0 ? "Square corners" : "Corner radius \(Int($0)) pt" },
             select: { model.setCornerRadius($0) }
         ) { radius in
-            RoundedRectangle(cornerRadius: [0, 2, 3.5, 5.5][EditorModel.cornerRadii.firstIndex(of: radius) ?? 0], style: .continuous)
+            RoundedRectangle(cornerRadius: [0, 3, 4.5, 6][EditorModel.cornerRadii.firstIndex(of: radius) ?? 0], style: .continuous)
                 .strokeBorder(lineWidth: 1.5)
                 .frame(width: 14, height: 14)
         }
     }
 }
 
+private struct CropAspectPicker: View {
+    let selection: CropAspect
+    let select: (CropAspect) -> Void
+
+    var body: some View {
+        GlyphPicker(values: CropAspect.all, selection: selection, segmentWidth: nil, title: help, select: select) { aspect in
+            Text(aspect.title)
+                .font(Design.Typography.labelEmphasis.font.monospacedDigit())
+                .padding(.horizontal, Design.Space.sm)
+        }
+        .fixedSize()
+    }
+
+    private func help(_ aspect: CropAspect) -> String {
+        switch aspect {
+        case .free: "Any shape"
+        case .original: "The image's own proportions"
+        case .ratio(let ratio): "\(ratio.label), turned to match the box"
+        }
+    }
+}
+
 private struct TextStylePicker: View {
     @Bindable var model: EditorModel
-    var segmentWidth: CGFloat? = 30
 
     var body: some View {
         GlyphPicker(
-            values: AnnotationItem.TextStyle.allCases, selection: model.textStyle, segmentWidth: segmentWidth,
+            values: AnnotationItem.TextStyle.allCases, selection: model.textStyle,
             title: \.title, select: model.setTextStyle
         ) { style in
             TextStyleGlyph(style: style)
@@ -712,11 +762,10 @@ private struct WeightPicker: View {
 
 private struct AlignmentPicker: View {
     @Bindable var model: EditorModel
-    var segmentWidth: CGFloat? = 30
 
     var body: some View {
         GlyphPicker(
-            values: AnnotationItem.TextAlignment.allCases, selection: model.textAlignment, segmentWidth: segmentWidth,
+            values: AnnotationItem.TextAlignment.allCases, selection: model.textAlignment,
             title: \.title, select: model.setTextAlignment
         ) { alignment in
             Image(systemName: alignment.symbol).font(.system(size: 12, weight: .medium))
@@ -726,11 +775,10 @@ private struct AlignmentPicker: View {
 
 private struct CounterStylePicker: View {
     @Bindable var model: EditorModel
-    var segmentWidth: CGFloat? = 30
 
     var body: some View {
         GlyphPicker(
-            values: AnnotationItem.CounterStyle.allCases, selection: model.counterStyle, segmentWidth: segmentWidth,
+            values: AnnotationItem.CounterStyle.allCases, selection: model.counterStyle,
             title: \.title, select: model.setCounterStyle
         ) { style in
             CounterStyleGlyph(style: style)
@@ -740,11 +788,10 @@ private struct CounterStylePicker: View {
 
 private struct CounterFormatPicker: View {
     @Bindable var model: EditorModel
-    var segmentWidth: CGFloat? = 30
 
     var body: some View {
         GlyphPicker(
-            values: AnnotationItem.CounterFormat.allCases, selection: model.counterFormat, segmentWidth: segmentWidth,
+            values: AnnotationItem.CounterFormat.allCases, selection: model.counterFormat,
             title: \.title, select: model.setCounterFormat
         ) { format in
             Text(format == .numbers ? "12" : "AB")
@@ -756,17 +803,14 @@ private struct CounterFormatPicker: View {
 /// The value the first counter shows, in the format new counters use.
 private struct CounterStartStepper: View {
     @Bindable var model: EditorModel
-    var showsLabel = true
 
     var body: some View {
-        HStack(spacing: 6) {
-            if showsLabel {
-                Text("Start")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: Design.Space.xs) {
+            Text("Start")
+                .font(Design.Typography.label.font)
+                .foregroundStyle(.secondary)
             Text(model.counterFormat.label(for: max(model.document.counterStart, 1)))
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .font(Design.Typography.emphasis.font.monospacedDigit())
                 .frame(minWidth: 18)
             Stepper("Start", value: Binding(get: { model.document.counterStart }, set: { model.setCounterStart($0) }), in: 1...999)
                 .labelsHidden()
@@ -1001,19 +1045,71 @@ private struct OptionChip: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 9)
-                .frame(height: 26)
-                .foregroundStyle(isOn ? Color.accentColor : Color.primary)
+                .font(Design.Typography.labelEmphasis.font)
+                .padding(.horizontal, Design.Space.sm)
+                .frame(height: Design.ControlHeight.small)
+                .foregroundStyle(Color(nsColor: .labelColor))
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isOn ? Color.accentColor.opacity(isHovering ? 0.2 : 0.14) : Color.primary.opacity(isHovering ? 0.1 : 0.06))
+                    RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous)
+                        .fill(Color(nsColor: .labelColor).opacity(isOn ? (isHovering ? Design.IconButton.pressedAlpha : Design.IconButton.onAlpha) : (isHovering ? Design.IconButton.hoverAlpha : 0.05)))
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: Motion.hover), value: isHovering)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// Copy, then Save with its Save As choices behind the arrow, then Done: the same row in both editors.
+struct ExportButtons<SaveMenu: View>: View {
+    let copyHelp: String
+    let saveHelp: String
+    let doneHelp: String
+    let copy: () -> Void
+    let save: () -> Void
+    let done: () -> Void
+    @ViewBuilder let saveMenu: () -> SaveMenu
+
+    var body: some View {
+        HStack(spacing: Design.Space.md) {
+            Button("Copy", action: copy)
+                .help(copyHelp)
+            Menu(content: saveMenu) {
+                Text("Save")
+            } primaryAction: {
+                save()
+            }
+            .menuStyle(.button)
+            .fixedSize()
+            .help(saveHelp)
+            Button("Done", action: done)
+                .buttonStyle(.borderedProminent)
+                .help(doneHelp)
+        }
+        .controlSize(.large)
+    }
+}
+
+/// The strip under both editors' canvases: what the document is on the left, how it leaves on the right.
+struct ExportBar<Leading: View, Trailing: View>: View {
+    var leadingInset = Design.Space.sm
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    static var height: CGFloat { 56 }
+
+    var body: some View {
+        HStack(spacing: Design.Space.md) {
+            leading()
+            Spacer(minLength: Design.Space.md)
+            trailing()
+        }
+        .padding(.leading, leadingInset)
+        .padding(.trailing, Design.Space.lg)
+        .frame(height: Self.height)
+        .background(.bar)
     }
 }
 
@@ -1024,35 +1120,23 @@ private struct BottomBar: View {
     let actions: EditorActions
 
     var body: some View {
-        HStack(spacing: 10) {
+        ExportBar {
             DocumentChip(model: model, fileForDragging: actions.fileForDragging)
-            Divider().frame(height: 20)
+            Divider().frame(height: Design.Bar.dividerHeight)
             ZoomMenu(model: model, zoom: actions.zoom)
-            Spacer(minLength: 12)
-            Button("Copy", action: actions.copy)
-                .help("Copy the image (⇧⌘C)")
-            Menu {
+        } trailing: {
+            ExportButtons(
+                copyHelp: "Copy the image (⇧⌘C)",
+                saveHelp: model.documentURL == nil ? "Save to the capture folder (⌘S)" : "Save \u{201C}\(model.name)\u{201D} (⌘S)",
+                doneHelp: "Copy the image and close (⌘↩)",
+                copy: actions.copy, save: actions.save, done: actions.done
+            ) {
                 Button("Save Image As\u{2026}", action: actions.saveAs)
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Save as Pellicle Document\u{2026}", action: actions.saveDocument)
                     .keyboardShortcut("s", modifiers: [.command, .option])
-            } label: {
-                Text("Save")
-            } primaryAction: {
-                actions.save()
             }
-            .menuStyle(.button)
-            .fixedSize()
-            .help(model.documentURL == nil ? "Save to the capture folder (⌘S)" : "Save \u{201C}\(model.name)\u{201D} (⌘S)")
-            Button("Done", action: actions.done)
-                .buttonStyle(.borderedProminent)
-                .help("Copy the image and close (⌘↩)")
         }
-        .controlSize(.large)
-        .padding(.leading, 8)
-        .padding(.trailing, 14)
-        .frame(height: 54)
-        .background(.bar)
     }
 }
 
@@ -1063,19 +1147,19 @@ private struct DocumentChip: View {
     @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: Design.Space.sm) {
             thumbnail
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.name)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Design.Typography.labelEmphasis.font)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(dimensions)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(Design.Typography.caption.font)
                     .foregroundStyle(.secondary)
             }
             Image(systemName: "arrow.up.forward.app")
-                .font(.system(size: 11, weight: .medium))
+                .font(Design.IconButton.Size.mini.symbolFont)
                 .foregroundStyle(.secondary)
                 .opacity(isHovering ? 1 : 0)
         }
@@ -1083,10 +1167,10 @@ private struct DocumentChip: View {
         .padding(.trailing, 10)
         .frame(height: 40)
         .frame(maxWidth: 300, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(isHovering ? 0.07 : 0)))
+        .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(Color(nsColor: .labelColor).opacity(isHovering ? Design.IconButton.hoverAlpha : 0)))
         .overlay(DragSource(fileForDragging: fileForDragging, isHovering: $isHovering))
         .fixedSize()
-        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .animation(.easeOut(duration: Motion.hover), value: isHovering)
         .help("Drag into another app to share the image")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(model.name), \(dimensions). Drag to share the image")
@@ -1105,8 +1189,8 @@ private struct DocumentChip: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(aspect, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous).strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.15), radius: 1.5, y: 0.5)
                 .frame(width: 40, height: 28)
         }
@@ -1131,7 +1215,7 @@ private struct ZoomMenu: View {
             }
         } label: {
             Text(CanvasViewport.label(for: model.zoom))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .font(Design.Typography.labelEmphasis.font.monospacedDigit())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
@@ -1209,7 +1293,7 @@ struct SidebarSection<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: Design.Space.sm) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
@@ -1228,11 +1312,11 @@ struct SliderRow: View {
     let editingChanged: (Bool) -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Design.Space.md) {
             Slider(value: Binding(get: { value }, set: { set(($0 / step).rounded() * step) }), in: range, onEditingChanged: editingChanged)
                 .controlSize(.small)
             Text("\(Int(value.rounded()))\(unit)")
-                .font(.system(size: 11).monospacedDigit())
+                .font(Design.Typography.caption.font)
                 .foregroundStyle(.secondary)
                 .frame(width: 38, alignment: .trailing)
         }
@@ -1247,59 +1331,41 @@ private struct InspectorPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: Design.Space.xl) {
                 header
-                if let kind {
-                    if kind.usesColor { colorSection }
-                    if kind.usesSize { sizeSection(kind) }
-                    optionsSection(kind)
-                } else if items.contains(where: { $0.kind.usesColor }) {
-                    colorSection
+                if kind?.usesOpacity ?? items.contains(where: { $0.kind.usesOpacity }) {
+                    SidebarSection(title: "Opacity") {
+                        SliderRow(
+                            value: model.color.alpha * 100, range: 10...100, unit: "%",
+                            set: { model.setOpacity($0 / 100, live: true) },
+                            editingChanged: { editing in
+                                if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
+                            }
+                        )
+                    }
                 }
                 if let item = model.selectedItem { PositionSection(model: model, item: item) }
                 if !items.isEmpty { arrangeSection }
-                if items.isEmpty && model.tool == .select { ShortcutList() }
+                if items.isEmpty { ShortcutList() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+            .padding(Design.Space.lg)
         }
         .background(.background)
     }
 
-    private var colorSection: some View {
-        SidebarSection(title: "Colour") {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 1), count: 9), alignment: .leading, spacing: 4) {
-                ForEach(PaletteColor.presets) { preset in
-                    Swatch(color: preset.color, isSelected: model.displayColor.sameHue(as: preset.color), size: 16, help: preset.name) {
-                        model.pickPreset(preset.color)
-                    }
-                }
-            }
-            HStack(spacing: 6) {
-                CustomColorWell(model: model, size: 16)
-                if model.recentColors.isEmpty {
-                    Text("Custom").font(.system(size: 12)).foregroundStyle(.secondary)
-                } else {
-                    Divider().frame(height: 16).padding(.horizontal, 2)
-                    RecentColorsRow(model: model, size: 16)
-                }
-            }
-            if kind?.usesOpacity ?? items.contains(where: { $0.kind.usesOpacity }) {
-                OpacitySlider(model: model)
-            }
-        }
-    }
-
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Design.Space.md) {
             Image(systemName: headerSymbol)
-                .font(.system(size: 13, weight: .medium))
+                .font(Design.IconButton.Size.small.symbolFont)
                 .foregroundStyle(Color.accentColor)
-                .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.13)))
+                .frame(width: Design.ControlHeight.small, height: Design.ControlHeight.small)
+                .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(Color.accentColor.opacity(0.13)))
             VStack(alignment: .leading, spacing: 1) {
-                Text(headerTitle).font(.system(size: 13, weight: .semibold))
-                Text(headerSubtitle).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(headerTitle).font(Design.Typography.emphasis.font)
+                Text(headerSubtitle)
+                    .font(items.isEmpty ? Design.Typography.label.font : Design.Typography.caption.font)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -1316,132 +1382,57 @@ private struct InspectorPanel: View {
         return model.tool.title
     }
 
+    /// The selection's size in image pixels, or what the panel is for when nothing is selected.
     private var headerSubtitle: String {
-        if !items.isEmpty { return items.count > 1 ? "Changes apply to all of them" : "Selected" }
-        return model.tool.kind == nil ? "Select an item to edit it" : "Style for new items"
-    }
-
-    private var liveEditing: (Bool) -> Void {
-        { editing in
-            if editing { model.checkpoint() } else { model.discardCheckpointIfUnchanged() }
+        guard let first = items.first else {
+            return model.tool.kind == nil ? "Select an item to edit it" : "Style for new items"
         }
-    }
-
-    @ViewBuilder private func sizeSection(_ kind: AnnotationItem.Kind) -> some View {
-        switch kind {
-        case .text:
-            SidebarSection(title: "Text size") {
-                SliderRow(value: model.fontSize, range: 10...120, unit: " pt", set: { model.setFontSize($0, live: true) }, editingChanged: liveEditing)
-            }
-        case .pixelate, .blur:
-            SidebarSection(title: "Strength") {
-                SliderRow(value: model.strokeWidth, range: 1...24, set: { model.setStrokeWidth($0, live: true) }, editingChanged: liveEditing)
-            }
-        default:
-            SidebarSection(title: kind == .counter ? "Size" : "Stroke width") {
-                SliderRow(value: model.strokeWidth, range: 1...24, unit: " pt", set: { model.setStrokeWidth($0, live: true) }, editingChanged: liveEditing)
-            }
-        }
-    }
-
-    @ViewBuilder private func optionsSection(_ kind: AnnotationItem.Kind) -> some View {
-        switch kind {
-        case .arrow:
-            SidebarSection(title: "Style") {
-                ArrowStylePicker(model: model, segmentWidth: nil)
-                Toggle("Curved", isOn: Binding(get: { model.curvedArrows }, set: { model.setCurvedArrows($0) }))
-                    .toggleStyle(EditorSwitchStyle())
-            }
-            SidebarSection(title: "Line") {
-                DashPicker(model: model, segmentWidth: nil)
-            }
-        case .line:
-            SidebarSection(title: "Line") {
-                DashPicker(model: model, segmentWidth: nil)
-            }
-        case .rectangle, .ellipse:
-            SidebarSection(title: "Shape") {
-                Toggle("Fill", isOn: Binding(get: { model.filled }, set: { model.setFilled($0) }))
-                    .toggleStyle(EditorSwitchStyle())
-                DashPicker(model: model, segmentWidth: nil)
-                    .disabled(model.filled)
-            }
-            if kind == .rectangle { cornerSection }
-        case .text:
-            SidebarSection(title: "Style") {
-                TextStylePicker(model: model, segmentWidth: nil)
-            }
-            SidebarSection(title: "Weight") {
-                Picker("Weight", selection: Binding(get: { model.fontWeight }, set: { model.setFontWeight($0) })) {
-                    ForEach(AnnotationItem.TextWeight.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-            }
-            SidebarSection(title: "Alignment") {
-                AlignmentPicker(model: model, segmentWidth: nil)
-            }
-        case .counter:
-            SidebarSection(title: "Style") {
-                CounterStylePicker(model: model, segmentWidth: nil)
-            }
-            SidebarSection(title: "Sequence") {
-                CounterFormatPicker(model: model, segmentWidth: nil)
-                HStack {
-                    Text("Starts at").font(.system(size: 12))
-                    Spacer(minLength: 8)
-                    CounterStartStepper(model: model, showsLabel: false)
-                }
-                Text("Counters number themselves in the order you place them.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        case .highlighter:
-            SidebarSection(title: "Options") {
-                Toggle("Straighten level strokes", isOn: $model.straightensHighlighter)
-                    .toggleStyle(EditorSwitchStyle())
-            }
-        case .pixelate, .blur, .spotlight, .blackout:
-            cornerSection
-        case .pen:
-            EmptyView()
-        }
-    }
-
-    private var cornerSection: some View {
-        SidebarSection(title: "Corner radius") {
-            SliderRow(value: model.cornerRadius, range: 0...40, unit: " pt", set: { model.setCornerRadius($0, live: true) }, editingChanged: liveEditing)
-        }
+        let bounds = items.dropFirst().reduce(AnnotationRenderer.bounds(of: first)) { $0.union(AnnotationRenderer.bounds(of: $1)) }
+        let scale = model.document.scale
+        return Dimensions.pixels(Int((bounds.width * scale).rounded()), Int((bounds.height * scale).rounded())) + " px"
     }
 
     private var arrangeSection: some View {
         SidebarSection(title: "Arrange") {
-            HStack(spacing: 2) {
-                arrangeButton(.back, "square.3.layers.3d.bottom.filled", "Send to Back (⇧⌘[)")
-                arrangeButton(.backward, "square.2.layers.3d.bottom.filled", "Send Backward (⌘[)")
-                arrangeButton(.forward, "square.2.layers.3d.top.filled", "Bring Forward (⌘])")
-                arrangeButton(.front, "square.3.layers.3d.top.filled", "Bring to Front (⇧⌘])")
-                Spacer(minLength: 4)
-                Button { model.duplicateSelection() } label: { Image(systemName: "plus.square.on.square") }
-                    .buttonStyle(BarButtonStyle())
-                    .help("Duplicate (⌘D)")
-                    .accessibilityLabel("Duplicate")
-                Button { model.deleteSelected() } label: { Image(systemName: "trash") }
-                    .buttonStyle(BarButtonStyle())
-                    .help("Delete (⌫)")
-                    .accessibilityLabel("Delete")
+            HStack(spacing: Design.Space.xs) {
+                arrangeButton(.front, "square.3.layers.3d.top.filled", "Front", "Bring to Front (⇧⌘])")
+                arrangeButton(.forward, "square.2.layers.3d.top.filled", "Forward", "Bring Forward (⌘])")
+                arrangeButton(.backward, "square.2.layers.3d.bottom.filled", "Backward", "Send Backward (⌘[)")
+                arrangeButton(.back, "square.3.layers.3d.bottom.filled", "Back", "Send to Back (⇧⌘[)")
+            }
+            HStack(spacing: Design.Space.xs) {
+                actionButton("Duplicate", "plus.square.on.square", help: "Duplicate (⌘D)") { model.duplicateSelection() }
+                actionButton("Delete", "trash", help: "Delete (⌫)") { model.deleteSelected() }
             }
         }
     }
 
-    private func arrangeButton(_ arrangement: Arrangement, _ symbol: String, _ help: String) -> some View {
-        Button { model.arrangeSelection(arrangement) } label: { Image(systemName: symbol) }
-            .buttonStyle(BarButtonStyle())
-            .disabled(!model.canArrange(arrangement))
-            .help(help)
-            .accessibilityLabel(String(help.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces))
+    private func arrangeButton(_ arrangement: Arrangement, _ symbol: String, _ title: String, _ help: String) -> some View {
+        Button { model.arrangeSelection(arrangement) } label: {
+            VStack(spacing: Design.Space.xxs) {
+                Image(systemName: symbol).font(Design.IconButton.Size.small.symbolFont)
+                Text(title).font(Design.Typography.caption.font)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChipButtonStyle())
+        .disabled(!model.canArrange(arrangement))
+        .help(help)
+        .accessibilityLabel(String(help.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces))
+    }
+
+    private func actionButton(_ title: String, _ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(Design.Typography.labelEmphasis.font)
+                .frame(maxWidth: .infinity)
+                .frame(height: Design.ControlHeight.small)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ChipButtonStyle())
+        .help(help)
     }
 }
 
@@ -1455,7 +1446,7 @@ private struct PositionSection: View {
 
     var body: some View {
         SidebarSection(title: item.kind.isBox ? "Position and size" : "Position") {
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            Grid(horizontalSpacing: Design.Space.md, verticalSpacing: Design.Space.sm) {
                 GridRow {
                     field("X", frame.minX) { setFrame(x: $0) }
                     field("Y", frame.minY) { setFrame(y: $0) }
@@ -1471,18 +1462,21 @@ private struct PositionSection: View {
     }
 
     private func field(_ label: String, _ value: CGFloat, set: @escaping (CGFloat) -> Void) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Design.Space.xs) {
             Text(label)
-                .font(.system(size: 11, weight: .medium))
+                .font(Design.Typography.labelEmphasis.font)
                 .foregroundStyle(.secondary)
-                .frame(width: 12)
+                .frame(width: 12, alignment: .leading)
             TextField(label, value: Binding(get: { Int((value * scale).rounded()) }, set: { set(CGFloat($0) / scale) }), format: .number.grouping(.never))
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.small)
-                .font(.system(size: 11).monospacedDigit())
+                .font(Design.Typography.caption.font)
                 .multilineTextAlignment(.trailing)
                 .labelsHidden()
                 .accessibilityLabel(label == "W" ? "Width" : label == "H" ? "Height" : label)
+            Text("px")
+                .font(Design.Typography.caption.font)
+                .foregroundStyle(.tertiary)
         }
     }
 
@@ -1514,16 +1508,16 @@ private struct ShortcutList: View {
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(rows, id: \.0) { label, keys in
                     HStack {
-                        Text(label).font(.system(size: 12))
-                        Spacer(minLength: 8)
+                        Text(label).font(Design.Typography.label.font)
+                        Spacer(minLength: Design.Space.sm)
                         Text(keys)
-                            .font(.system(size: 11, weight: .medium).monospaced())
+                            .font(Design.Typography.caption.font.monospaced())
                             .foregroundStyle(.secondary)
                     }
                 }
                 Divider().padding(.vertical, 2)
                 Text("Each tool has a letter, shown in its tooltip.")
-                    .font(.system(size: 11))
+                    .font(Design.Typography.label.font)
                     .foregroundStyle(.secondary)
             }
         }

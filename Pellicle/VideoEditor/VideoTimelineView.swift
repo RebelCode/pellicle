@@ -4,7 +4,7 @@ import Trimming
 
 /// Filmstrip with in and out handles and a playhead. The top lane holds the time bubble shown while dragging.
 final class VideoTimelineView: NSView {
-    static let bubbleLane: CGFloat = 24
+    static let bubbleLane: CGFloat = 28
     static let stripLane: CGFloat = 52
 
     private enum Part {
@@ -213,7 +213,11 @@ final class VideoTimelineView: NSView {
         }
 
         if !model.isExporting {
-            drawPlayhead(in: context, at: x(model.currentTime))
+            // Kept clear of the grips, so at an in or out point it reads as the playhead, not a third handle.
+            let clearance: CGFloat = 4
+            let low = start + clearance, high = end - clearance
+            let playhead = low <= high ? min(max(x(model.currentTime), low), high) : (start + end) / 2
+            drawPlayhead(in: context, at: playhead)
         }
         if let dragging {
             let time = dragging == .start ? model.trim.start : dragging == .end ? model.trim.end : model.currentTime
@@ -224,11 +228,14 @@ final class VideoTimelineView: NSView {
 
     private func drawPlayhead(in context: CGContext, at x: CGFloat) {
         let rect = NSRect(x: (x - 1.5).rounded(), y: 0.5, width: 3, height: Self.stripLane - 1)
+        let outline = NSBezierPath(roundedRect: rect.insetBy(dx: -0.5, dy: -0.5), xRadius: 2, yRadius: 2)
         context.saveGState()
-        context.setShadow(offset: .zero, blur: 2.5, color: NSColor.black.withAlphaComponent(0.5).cgColor)
+        context.setShadow(offset: .zero, blur: 2.5, color: NSColor.black.withAlphaComponent(0.4).cgColor)
+        NSColor.black.withAlphaComponent(0.35).setFill()
+        outline.fill()
+        context.restoreGState()
         NSColor.white.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
-        context.restoreGState()
     }
 
     private func drawBubble(_ text: String, at x: CGFloat) {
@@ -354,6 +361,7 @@ final class VideoTimelineView: NSView {
         default: nil
         }
         hovered = dragging
+        model.isScrubbing = dragging != nil
         needsDisplay = true
     }
     #endif
