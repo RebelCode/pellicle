@@ -1343,7 +1343,7 @@ enum DebugSelfTest {
         key(panel, "a")
         check("A brings the area back", overlay.mode == .area && current(overlay) == remembered, show(current(overlay)))
         key(panel, "f")
-        check("F picks Fullscreen", overlay.mode == .fullscreen && overlay.selection == nil && !overlay.showsLoupe, "\(overlay.mode)")
+        check("F picks Full Screen", overlay.mode == .fullscreen && overlay.selection == nil && !overlay.showsLoupe, "\(overlay.mode)")
         key(panel, "g")
         check("G picks GIF on the same area", overlay.mode == .gif && current(overlay) == remembered && overlay.confirmTitle == "Record GIF", overlay.confirmTitle)
         overlay.cycleTimer()

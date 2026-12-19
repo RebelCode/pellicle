@@ -75,7 +75,7 @@ extension CaptureMode {
         switch self {
         case .area: "Area"
         case .window: "Window"
-        case .fullscreen: "Fullscreen"
+        case .fullscreen: "Full Screen"
         case .scrolling: "Scrolling"
         case .text: "Text"
         case .video: "Record Video"
