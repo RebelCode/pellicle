@@ -156,8 +156,8 @@ enum DebugRecording {
     }
 
     /// Writes a short moving-gradient mp4 so the video and GIF paths can be tested without screen access,
-    /// with a quiet 440 Hz tone when audio is on.
-    static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30, size: CGSize = CGSize(width: 480, height: 300), audio: Bool = false) async throws {
+    /// with a quiet 440 Hz tone when audio is on. `scene` draws a desktop with a window and a moving pointer instead.
+    static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30, size: CGSize = CGSize(width: 480, height: 300), audio: Bool = false, scene: Bool = false) async throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -194,7 +194,7 @@ enum DebugRecording {
                 guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
                     throw RecordingError.emptyFile
                 }
-                draw(frame: videoIndex, of: frames, into: buffer, size: size)
+                draw(frame: videoIndex, of: frames, into: buffer, size: size, scene: scene)
                 adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(videoIndex), timescale: CMTimeScale(fps)))
                 videoIndex += 1
                 if videoIndex == frames { input.markAsFinished() }
@@ -249,7 +249,7 @@ enum DebugRecording {
         return sample
     }
 
-    private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize) {
+    private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize, scene: Bool) {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(
@@ -258,6 +258,10 @@ enum DebugRecording {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return }
         let progress = CGFloat(frame) / CGFloat(max(total - 1, 1))
+        if scene {
+            drawScene(progress: progress, in: context, size: size)
+            return
+        }
         context.setFillColor(NSColor(hue: progress * 0.6, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor)
         context.fill(CGRect(origin: .zero, size: size))
         context.setFillColor(NSColor.white.cgColor)
@@ -270,6 +274,91 @@ enum DebugRecording {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 22 * unit, weight: .bold), .foregroundColor: NSColor.black,
         ])
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// A wallpaper, an app window with a sidebar and rows, and a pointer that wanders over it and clicks a row.
+    private static func drawScene(progress: CGFloat, in context: CGContext, size: CGSize) {
+        let unit = size.height / 900
+        let space = CGColorSpaceCreateDeviceRGB()
+        let wallpaper = [NSColor(srgbRed: 0.16, green: 0.22, blue: 0.48, alpha: 1).cgColor, NSColor(srgbRed: 0.5, green: 0.3, blue: 0.62, alpha: 1).cgColor]
+        if let gradient = CGGradient(colorsSpace: space, colors: wallpaper as CFArray, locations: [0, 1]) {
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+        }
+
+        let window = CGRect(x: size.width * 0.12, y: size.height * 0.1, width: size.width * 0.76, height: size.height * 0.78)
+        let radius = 14 * unit
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -14 * unit), blur: 40 * unit, color: NSColor.black.withAlphaComponent(0.45).cgColor)
+        context.setFillColor(NSColor(white: 0.98, alpha: 1).cgColor)
+        context.addPath(CGPath(roundedRect: window, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.fillPath()
+        context.restoreGState()
+
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: window, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.clip()
+        let titlebar = 52 * unit
+        let sidebar = CGRect(x: window.minX, y: window.minY, width: window.width * 0.24, height: window.height)
+        context.setFillColor(NSColor(white: 0.93, alpha: 1).cgColor)
+        context.fill(sidebar)
+        let lights: [NSColor] = [.systemRed, .systemYellow, .systemGreen]
+        for (index, color) in lights.enumerated() {
+            context.setFillColor(color.cgColor)
+            context.fillEllipse(in: CGRect(x: window.minX + (20 + CGFloat(index) * 20) * unit, y: window.maxY - 32 * unit, width: 12 * unit, height: 12 * unit))
+        }
+        let rowHeight = 44 * unit
+        let selectedRow = progress > 0.62 ? 3 : 1
+        for row in 0..<8 {
+            let y = window.maxY - titlebar - 20 * unit - CGFloat(row + 1) * rowHeight
+            let line = CGRect(x: sidebar.minX + 14 * unit, y: y, width: sidebar.width - 28 * unit, height: rowHeight - 8 * unit)
+            if row == selectedRow {
+                context.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor)
+                context.addPath(CGPath(roundedRect: line, cornerWidth: 8 * unit, cornerHeight: 8 * unit, transform: nil))
+                context.fillPath()
+            }
+            context.setFillColor(row == selectedRow ? NSColor.white.cgColor : NSColor(white: 0.62, alpha: 1).cgColor)
+            context.fill(CGRect(x: line.minX + 14 * unit, y: line.midY - 5 * unit, width: line.width * (0.45 + CGFloat(row % 3) * 0.12), height: 10 * unit))
+            let content = CGRect(x: sidebar.maxX + 32 * unit, y: y, width: window.maxX - sidebar.maxX - 64 * unit, height: rowHeight - 8 * unit)
+            context.setFillColor(NSColor(white: row == 0 ? 0.2 : 0.8, alpha: 1).cgColor)
+            context.fill(CGRect(x: content.minX, y: content.midY - 6 * unit, width: content.width * (row == 0 ? 0.4 : 0.55 + CGFloat(row % 4) * 0.1), height: row == 0 ? 16 * unit : 10 * unit))
+        }
+        context.restoreGState()
+
+        // The pointer eases along a curve from the top right to the fourth sidebar row, and clicks there.
+        let eased = progress < 0.5 ? 2 * progress * progress : 1 - pow(-2 * progress + 2, 2) / 2
+        let from = CGPoint(x: window.maxX - window.width * 0.2, y: window.maxY - window.height * 0.25)
+        let to = CGPoint(x: sidebar.midX, y: window.maxY - titlebar - 20 * unit - 4 * rowHeight + rowHeight / 2)
+        let bend = CGPoint(x: (from.x + to.x) / 2, y: window.minY + window.height * 0.15)
+        let t = min(eased / 0.62, 1)
+        let point = CGPoint(
+            x: (1 - t) * (1 - t) * from.x + 2 * (1 - t) * t * bend.x + t * t * to.x,
+            y: (1 - t) * (1 - t) * from.y + 2 * (1 - t) * t * bend.y + t * t * to.y
+        )
+        if progress > 0.62 && progress < 0.8 {
+            let ring = (progress - 0.62) / 0.18
+            context.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(1 - ring).cgColor)
+            context.setLineWidth(3 * unit)
+            let r = (10 + 26 * ring) * unit
+            context.strokeEllipse(in: CGRect(x: point.x - r, y: point.y - r, width: r * 2, height: r * 2))
+        }
+        let s = 1.6 * unit
+        let arrow = CGMutablePath()
+        let tip = CGPoint(x: point.x, y: point.y)
+        for (dx, dy) in [(0.0, 0.0), (0, -17), (4, -13), (7, -20), (10, -19), (7, -12), (12, -12), (0, 0)] as [(CGFloat, CGFloat)] {
+            let p = CGPoint(x: tip.x + dx * s, y: tip.y + dy * s)
+            if dx == 0 && dy == 0 && arrow.isEmpty { arrow.move(to: p) } else { arrow.addLine(to: p) }
+        }
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -2 * unit), blur: 4 * unit, color: NSColor.black.withAlphaComponent(0.4).cgColor)
+        context.setFillColor(NSColor.black.cgColor)
+        context.addPath(arrow)
+        context.fillPath()
+        context.restoreGState()
+        context.setStrokeColor(NSColor.white.cgColor)
+        context.setLineWidth(1.5 * unit)
+        context.setLineJoin(.round)
+        context.addPath(arrow)
+        context.strokePath()
     }
 }
 #endif

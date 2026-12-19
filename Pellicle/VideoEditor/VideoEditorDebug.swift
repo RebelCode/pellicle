@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Naming
 import OSLog
 
 /// Opens the video editor on a file or a generated clip, posed in a given state for screenshots, or runs an export headless.
@@ -17,12 +18,13 @@ enum VideoEditorDebug {
             if let file {
                 url = file
             } else {
-                url = RecordingController.recordingsDirectory.appendingPathComponent("Synthetic editor \(Int(Date().timeIntervalSince1970)).mp4")
+                let name = FilenameTemplate(SettingsStore.shared.filenameTemplate).expand(date: fixtureDate)
+                url = RecordingController.recordingsDirectory.appendingPathComponent(name).appendingPathExtension("mp4")
                 do {
                     try await DebugRecording.makeSyntheticVideo(
                         seconds: value("seconds").flatMap(Double.init) ?? 8, to: url,
                         size: CGSize(width: value("w").flatMap(Double.init) ?? 1440, height: value("h").flatMap(Double.init) ?? 900),
-                        audio: value("audio") == "1"
+                        audio: value("audio") == "1", scene: true
                     )
                 } catch {
                     Logger.pellicle.error("video-editor: synthetic video failed \(error.localizedDescription, privacy: .public)")
@@ -42,6 +44,11 @@ enum VideoEditorDebug {
         }
     }
 
+    /// The fixture is named as a recording taken at this moment would be.
+    private static var fixtureDate: Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 10, minute: 24, second: 3)) ?? Date()
+    }
+
     private static func configure(_ model: VideoEditorModel, value: (String) -> String?) {
         if let format = value("format").flatMap(VideoExportFormat.init(rawValue:)) { model.format = format }
         if let codec = value("codec").flatMap(RecordingCodec.init(rawValue:)) { model.codec = codec }
@@ -57,7 +64,7 @@ enum VideoEditorDebug {
     }
 
     private static func show(url: URL, value: (String) -> String?) async {
-        guard let editor = await VideoEditorWindowController.open(url: url, focus: false) else { return }
+        guard let editor = await VideoEditorWindowController.open(url: url, createdAt: fixtureDate, focus: false) else { return }
         let model = editor.model
         configure(model, value: value)
         if let size = value("size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2, let window = editor.window {
