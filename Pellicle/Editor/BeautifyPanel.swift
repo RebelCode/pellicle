@@ -13,11 +13,11 @@ struct BeautifyPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: Design.Space.xl) {
                 Toggle(isOn: Binding(get: { style.enabled }, set: { model.setBeautifyEnabled($0) })) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Beautify").font(.system(size: 13, weight: .semibold))
-                        Text("Frame the image for sharing").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text("Beautify").font(Design.Typography.emphasis.font)
+                        Text("Frame the image for sharing").font(Design.Typography.label.font).foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(EditorSwitchStyle())
@@ -32,7 +32,7 @@ struct BeautifyPanel: View {
                 }
                 .opacity(style.enabled ? 1 : 0.55)
             }
-            .padding(16)
+            .padding(Design.Space.lg)
         }
         .defaultScrollAnchor(scrollAnchor)
         .background(.background)
@@ -53,7 +53,7 @@ struct BeautifyPanel: View {
             Toggle(isOn: Binding(get: { style.background == .balanced }, set: setBalanced)) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Auto Balance")
-                    Text("Match the capture's edges").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Match the capture's edges").font(Design.Typography.label.font).foregroundStyle(.secondary)
                 }
             }
             .toggleStyle(EditorSwitchStyle())
@@ -142,9 +142,9 @@ struct BeautifyPanel: View {
                 sliderRow("Corners", \.cornerRadius, 0...40)
                 sliderRow("Border", \.border, 0...16)
                 if style.border > 0 {
-                    HStack(spacing: 10) {
+                    HStack(spacing: Design.Space.md) {
                         Text("Tone")
-                            .font(.system(size: 12))
+                            .font(Design.Typography.label.font)
                             .frame(width: 52, alignment: .leading)
                         Picker("Border tone", selection: Binding(get: { style.borderTone }, set: { value in model.updateStyle { $0.borderTone = value } })) {
                             Text("Light").tag(BeautifyStyle.BorderTone.light)
@@ -165,9 +165,9 @@ struct BeautifyPanel: View {
     }
 
     private func sliderRow(_ title: String, _ keyPath: WritableKeyPath<BeautifyStyle, CGFloat>, _ range: ClosedRange<CGFloat>) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Design.Space.md) {
             Text(title)
-                .font(.system(size: 12))
+                .font(Design.Typography.label.font)
                 .frame(width: 52, alignment: .leading)
             SliderRow(
                 value: style[keyPath: keyPath], range: Double(range.lowerBound)...Double(range.upperBound), unit: " pt",
@@ -195,15 +195,15 @@ struct BeautifyPanel: View {
             if style.aspect == .custom {
                 HStack(spacing: 6) {
                     RatioField(value: style.customRatio.width, label: "Width") { value in model.updateStyle { $0.customRatio.width = value } }
-                    Text(":").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Text(":").font(Design.Typography.labelEmphasis.font).foregroundStyle(.secondary)
                     RatioField(value: style.customRatio.height, label: "Height") { value in model.updateStyle { $0.customRatio.height = value } }
                     Spacer(minLength: 0)
                     Button {
                         model.updateStyle { $0.customRatio = CGSize(width: $0.customRatio.height, height: $0.customRatio.width) }
                     } label: {
                         Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 11, weight: .medium))
-                            .frame(width: 28, height: 22)
+                            .font(Design.IconButton.Size.mini.symbolFont)
+                            .frame(width: Design.ControlHeight.small, height: Design.ControlHeight.mini)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(ChipButtonStyle())
@@ -222,9 +222,9 @@ struct BeautifyPanel: View {
                 AlignmentPad(selection: style.alignment) { value in model.updateStyle { $0.alignment = value } }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(style.alignment.title)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(Design.Typography.labelEmphasis.font)
                     Text(style.alignment == .center ? "Even space all round" : "Flush against the edge")
-                        .font(.system(size: 11))
+                        .font(Design.Typography.label.font)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -251,18 +251,15 @@ private struct BeautifyPresetList: View {
                 Spacer()
                 Button(action: save) {
                     Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 22, height: 20)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(ChipButtonStyle())
+                .buttonStyle(IconButtonStyle(size: .mini))
                 .disabled(current != nil)
                 .help(current == nil ? "Save this style as a preset" : "This style is saved as \u{201C}\(current?.name ?? "")\u{201D}")
                 .accessibilityLabel("Save as preset")
             }
             if library.presets.isEmpty {
                 Text("Save a style to use it on any capture, or to apply it automatically from Settings.")
-                    .font(.system(size: 11))
+                    .font(Design.Typography.label.font)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -275,7 +272,7 @@ private struct BeautifyPresetList: View {
             if let undo = model.presetUndo, undo.after == library {
                 HStack(spacing: 6) {
                     Text("Deleted “\(undo.name)”")
-                        .font(.system(size: 11))
+                        .font(Design.Typography.label.font)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -285,7 +282,7 @@ private struct BeautifyPresetList: View {
                         model.presetUndo = nil
                     }
                     .buttonStyle(.link)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Design.Typography.labelEmphasis.font)
                 }
                 .padding(.horizontal, 6)
                 .transition(.opacity)
@@ -324,11 +321,11 @@ private struct PresetRow: View {
             if isRenaming {
                 TextField("Preset name", text: $draft)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .padding(.horizontal, 5)
+                    .font(Design.Typography.label.font)
+                    .padding(.horizontal, Design.Space.xs)
                     .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
-                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous).strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1))
                     .focused($nameFocused)
                     .onSubmit(commitRename)
                     .onExitCommand { model.renamingPresetID = nil }
@@ -339,15 +336,15 @@ private struct PresetRow: View {
                     .onChange(of: nameFocused) { _, focused in if !focused && isRenaming { commitRename() } }
             } else {
                 Text(preset.name)
-                    .font(.system(size: 12, weight: isCurrent ? .medium : .regular))
+                    .font(isCurrent ? Design.Typography.labelEmphasis.font : Design.Typography.label.font)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
                 if isDefault {
                     Text("Default")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(Design.Typography.caption.font)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, Design.Space.xs)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
                 }
@@ -355,8 +352,8 @@ private struct PresetRow: View {
                     menuItems
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 20, height: 20)
+                        .font(Design.IconButton.Size.mini.symbolFont)
+                        .frame(width: Design.ControlHeight.mini, height: Design.ControlHeight.mini)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
@@ -367,11 +364,11 @@ private struct PresetRow: View {
                 .accessibilityLabel("Options for \(preset.name)")
             }
         }
-        .padding(.leading, 5)
-        .padding(.trailing, 4)
-        .frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(rowFill))
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.leading, Design.Space.xxs)
+        .padding(.trailing, Design.Space.xxs)
+        .frame(height: Design.ControlHeight.regular)
+        .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(rowFill))
+        .contentShape(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
         .onTapGesture { if !isRenaming { model.applyPreset(preset) } }
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
@@ -426,8 +423,8 @@ private struct PresetThumbnail: View {
                     .padding(inset)
             }
             .frame(width: 32, height: 22)
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
     }
 }
 
@@ -485,11 +482,11 @@ private struct BackdropTile: View {
             BeautifyBackgroundFill(background: background)
                 .frame(maxWidth: .infinity)
                 .frame(height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5))
                 .padding(2)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: Design.Radius.sm + 2, style: .continuous)
                         .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(isHovering ? 0.2 : 0), lineWidth: 2)
                 )
                 .contentShape(Rectangle())
@@ -509,9 +506,9 @@ private struct ChoosePictureTile: View {
 
     var body: some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous)
                 .fill(Color.primary.opacity(isHovering ? 0.09 : 0.05))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .overlay(Image(systemName: "photo.badge.plus").font(.system(size: 14)).foregroundStyle(.secondary))
                 .frame(maxWidth: .infinity)
                 .frame(height: 36)
@@ -535,10 +532,10 @@ private struct ColourSwatch: View {
         Button(action: action) {
             BeautifyBackgroundFill(background: background)
                 .frame(width: 26, height: 26)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5))
                 .padding(2)
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm + 2, style: .continuous).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -569,7 +566,7 @@ private struct AspectChip: View {
             HStack(spacing: 6) {
                 glyph.frame(width: 14, height: 14)
                 Text(aspect.title)
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(Design.Typography.caption.font)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -615,17 +612,16 @@ private struct ChipButtonBody: View {
         configuration.label
             .foregroundStyle(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
             .opacity(isEnabled ? 1 : 0.35)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(fill))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1))
             .onHover { isHovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: isHovering)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .animation(.easeOut(duration: Motion.hover), value: isHovering)
     }
 
     private var fill: Color {
         if isSelected { return Color.accentColor.opacity(configuration.isPressed ? 0.22 : 0.14) }
         guard isEnabled else { return Color.primary.opacity(0.04) }
-        if configuration.isPressed { return Color.primary.opacity(0.14) }
+        if configuration.isPressed { return Color.primary.opacity(Design.IconButton.pressedAlpha) }
         return Color.primary.opacity(isHovering ? 0.09 : 0.05)
     }
 }
@@ -662,8 +658,8 @@ private struct AlignmentPad: View {
             }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
     }
 }
 
