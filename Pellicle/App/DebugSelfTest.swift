@@ -39,6 +39,7 @@ enum DebugSelfTest {
             case "documents": await documents()
             case "beautify": beautify()
             case "modes": await modes()
+            case "integrity": await integrity()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1633,6 +1634,223 @@ enum DebugSelfTest {
         let revertedThumbnail = try? Data(contentsOf: store.thumbnailURL(for: record))
         check("thumbnail goes back to the plain capture", revertedThumbnail != nil && revertedThumbnail != annotatedThumbnail, "")
         clearing.window?.close()
+    }
+
+    // MARK: Integrity
+
+    /// History file formats, the order of its writes, what the editors keep, and what closing or cancelling leaves behind.
+    private static func integrity() async {
+        let steps: [(String, () async -> Void)] = [
+            ("history scale", historyKeepsScale), ("history writes", historyWritesInOrder),
+            ("editor save failure", editorSaveFailureKeepsWindow), ("editor windows", editorsOneWindowPerCapture),
+            ("video editor windows", videoEditorOneWindowPerFile), ("closing a converting card", closingCardStopsGIF),
+            ("recording card size", recordingCardSize), ("video export folders", videoExportLeavesNoFolders),
+        ]
+        for (name, step) in steps {
+            let started = Date()
+            await step()
+            info(name, String(format: "%.1fs", Date().timeIntervalSince(started)))
+        }
+    }
+
+    private static func historyKeepsScale() async {
+        let settings = SettingsStore.shared
+        let store = HistoryStore.shared
+        let format = settings.imageFormat
+        defer { settings.imageFormat = format }
+        settings.imageFormat = .webp
+        var capture = Capture(kind: .image(pattern(width: 400, height: 300), scale: 2))
+        guard let saved = try? OutputService.shared.save(capture, to: FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-\(capture.id.uuidString).webp")) else {
+            return check("save WebP", false, "")
+        }
+        defer { try? FileManager.default.removeItem(at: saved) }
+        capture.fileURL = saved
+        store.add(capture)
+        guard let record = await waitFor(5, { store.record(for: capture.id) }) else { return check("history record", false, "never appeared") }
+        check("history keeps its own PNG", record.fileName.hasSuffix(".png"), record.fileName)
+        let reopened = store.capture(for: record)
+        check("WebP capture reopens from History at 2x", reopened?.scale == 2, "scale \(reopened?.scale ?? 0)")
+    }
+
+    private static func historyWritesInOrder() async {
+        let store = HistoryStore.shared
+        let documents = EditableDocuments.shared
+        let base = pattern(width: 400, height: 300)
+        func seeded() async -> HistoryRecord? {
+            let capture = Capture(kind: .image(base, scale: 2))
+            store.add(capture)
+            return await waitFor(5) { store.record(for: capture.id) }
+        }
+        func onDisk(_ id: UUID) -> [String: Any]? {
+            (try? Data(contentsOf: store.directory.appendingPathComponent("\(id.uuidString).json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        }
+        let document = EditorDemo.document(from: AnnotationDocument(image: base, scale: 2))
+        guard let data = try? EditableDocument.encode(document), let rendered = AnnotationRenderer.render(document, baseImage: base) else {
+            return check("demo annotations", false, "")
+        }
+
+        guard let both = await seeded() else { return check("history record", false, "") }
+        store.storeDocument(data, preview: rendered, for: both.id)
+        store.debugStore(text: "needle", for: both.id)
+        _ = await waitFor(3) { store.record(for: both.id)?.editedAt }
+        await pause(0.8)
+        let json = onDisk(both.id)
+        check("annotations and recognised text both reach the record file", json?["editedAt"] != nil && json?["text"] as? String == "needle",
+              "editedAt \(json?["editedAt"] != nil) text \(json?["text"] ?? "nil")")
+
+        guard let doomed = await seeded() else { return check("history record", false, "") }
+        store.storeDocument(data, preview: rendered, for: doomed.id)
+        store.delete([doomed])
+        await pause(0.8)
+        let live = (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path))?.filter { $0.hasPrefix(doomed.id.uuidString) } ?? ["unreadable"]
+        check("a write queued before delete leaves nothing in History", live.isEmpty, "\(live)")
+        store.restore([doomed])
+        await pause(0.5)
+        check("restore brings the record back", onDisk(doomed.id) != nil && store.record(for: doomed.id) != nil, "")
+
+        guard let kept = await seeded() else { return check("history record", false, "") }
+        let original = Capture(id: kept.id, kind: .image(base, scale: 2), createdAt: kept.createdAt)
+        documents.save(document, rendered: rendered, baseImage: base, for: original)
+        _ = await waitFor(3) { store.record(for: kept.id)?.editedAt }
+        await pause(0.3)
+        check("images leave memory once History has the annotations", !documents.debugKeepsImages(for: kept.id), "")
+        let closedCard = Capture(id: kept.id, kind: .image(rendered, scale: 2), createdAt: kept.createdAt)
+        let restored = documents.restoration(for: closedCard)
+        check("a closed card reopens on the original with its annotations",
+              restored.map { $0.document.items == document.items && $0.baseImage.width == base.width && $0.baseImage.height == base.height } ?? false,
+              restored.map { "\($0.document.items.count) items on \($0.baseImage.width)x\($0.baseImage.height)" } ?? "nil")
+        let unsaved = Capture(kind: .image(base, scale: 2))
+        documents.save(document, rendered: rendered, baseImage: base, for: unsaved)
+        check("a capture History doesn't keep stays editable", documents.restoration(for: unsaved)?.document.items == document.items, "")
+    }
+
+    private static func editorSaveFailureKeepsWindow() async {
+        let settings = SettingsStore.shared
+        let folder = settings.saveFolder
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-blocker-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: blocker.path, contents: Data())
+        defer {
+            settings.saveFolder = folder
+            try? FileManager.default.removeItem(at: blocker)
+        }
+        guard let editor = EditorWindowController.open(capture: Capture(kind: .image(pattern(width: 400, height: 300), scale: 2)), focus: false) else {
+            return check("open editor", false, "")
+        }
+        editor.model.document = EditorDemo.document(from: editor.model.document)
+        settings.saveFolder = blocker.appendingPathComponent("Shots", isDirectory: true)
+        editor.closeSheetEnded(.alertFirstButtonReturn)
+        check("a failed Save keeps the window open", editor.window?.isVisible == true, "")
+        check("and its changes still count as unsaved", editor.model.hasUnexportedChanges, "")
+        editor.closeSheetEnded(.alertThirdButtonReturn)
+        check("Don't Save closes", editor.window?.isVisible == false, "")
+    }
+
+    private static func editorsOneWindowPerCapture() async {
+        let capture = Capture(kind: .image(pattern(width: 400, height: 300), scale: 2))
+        guard let editor = EditorWindowController.open(capture: capture, focus: false) else { return check("open editor", false, "") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-integrity-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = editor.saveDocument(to: folder.appendingPathComponent("Kept.pellicle"))
+        let again = EditorWindowController.open(capture: capture, focus: false)
+        check("a capture saved as a document still opens in its one window", again === editor, "")
+        if let again, again !== editor { again.window?.close() }
+        editor.window?.close()
+    }
+
+    private static func videoEditorOneWindowPerFile() async {
+        let video = RecordingController.recordingsDirectory.appendingPathComponent("Twice \(Int(Date().timeIntervalSince1970)).mp4")
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 2, to: video)
+        } catch {
+            return check("synthetic video", false, error.localizedDescription)
+        }
+        defer { try? FileManager.default.removeItem(at: video) }
+        let first = Task { await VideoEditorWindowController.open(url: video, focus: false) }
+        let second = Task { await VideoEditorWindowController.open(url: video, focus: false) }
+        let a = await first.value, b = await second.value
+        let windows = NSApp.windows.filter { ($0.windowController as? VideoEditorWindowController)?.model.url == video && $0.isVisible }
+        check("opening a recording twice at once gives one editor", a != nil && a === b && windows.count == 1, "windows \(windows.count)")
+        windows.forEach { $0.close() }
+    }
+
+    private static func closingCardStopsGIF() async {
+        let video = RecordingController.recordingsDirectory.appendingPathComponent("Close test \(Int(Date().timeIntervalSince1970)).mp4")
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 8, to: video)
+        } catch {
+            return check("synthetic video", false, error.localizedDescription)
+        }
+        defer { try? FileManager.default.removeItem(at: video) }
+        let controller = QuickAccessController.shared
+        controller.show(Capture(kind: .video(video, gifURL: nil)))
+        guard let panel = await waitFor(5, { controller.debugPanels.first { $0.capture.mediaURL == video } }) else {
+            return check("card shown", false, "")
+        }
+        panel.onConvertToGIF?()
+        let started = await waitFor(3) { panel.isConverting ? true : nil } ?? false
+        check("conversion starts", started, "")
+        panel.dismiss(animated: false)
+        let stopped = await waitFor(15) { controller.debugConversionCount == 0 ? true : nil } ?? false
+        let gif = video.deletingPathExtension().appendingPathExtension("gif")
+        let leftover = FileManager.default.fileExists(atPath: gif.path)
+        check("closing the card stops its GIF and removes the file", stopped && !leftover, "stopped \(stopped) file left \(leftover)")
+        try? FileManager.default.removeItem(at: gif)
+        check("no GIF ready message", !HUD.debugMessages.contains("GIF ready"), "\(HUD.debugMessages)")
+    }
+
+    private static func recordingCardSize() async {
+        let controller = QuickAccessController.shared
+        let size = SettingsStore.shared.quickAccessSize
+        for scale in [1.0, 2.0] {
+            let video = RecordingController.recordingsDirectory.appendingPathComponent("Card \(Int(scale))x \(Int(Date().timeIntervalSince1970)).mp4")
+            do {
+                try await DebugRecording.makeSyntheticVideo(seconds: 1, to: video, size: CGSize(width: 400, height: 300))
+            } catch {
+                return check("synthetic video", false, error.localizedDescription)
+            }
+            defer { try? FileManager.default.removeItem(at: video) }
+            let area = CGRect(x: 100, y: 100, width: 400 / scale, height: 300 / scale)
+            controller.show(Capture(kind: .video(video, gifURL: nil), sourceRect: area))
+            let expected = QuickAccessLayout.cardSize(for: area.size, size: size)
+            let panel = await waitFor(5) { controller.debugPanels.first { $0.capture.mediaURL == video && $0.isVisible } }
+            check("a \(Int(scale))x recording's card matches its area", panel?.cardSize == expected,
+                  "\(panel.map { NSStringFromSize($0.cardSize) } ?? "no card") expected \(NSStringFromSize(expected))")
+            panel?.dismiss(animated: false)
+        }
+    }
+
+    private static func videoExportLeavesNoFolders() async {
+        let video = RecordingController.recordingsDirectory.appendingPathComponent("Export test \(Int(Date().timeIntervalSince1970)).mp4")
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 6, to: video)
+        } catch {
+            return check("synthetic video", false, error.localizedDescription)
+        }
+        defer { try? FileManager.default.removeItem(at: video) }
+        let exports = OutputService.shared.cacheDirectory.appendingPathComponent("Exports", isDirectory: true)
+        func folders() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: exports.path)) ?? [] }
+        let before = Set(folders())
+        guard let editor = await VideoEditorWindowController.open(url: video, focus: false) else { return check("open video editor", false, "") }
+        let model = editor.model
+        model.format = .mp4
+        model.setTrimEnd(model.duration / 2)
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-export-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: out) }
+        model.export(.saveAs(out))
+        _ = await waitFor(1) { model.isExporting ? true : nil }
+        _ = await waitFor(30) { model.isExporting ? nil : true }
+        check("export written", FileManager.default.fileExists(atPath: out.path), out.lastPathComponent)
+        check("a saved export leaves no cache folder", Set(folders()).subtracting(before).isEmpty, "\(Set(folders()).subtracting(before))")
+
+        model.export(.save)
+        _ = await waitFor(1) { model.isExporting ? true : nil }
+        await pause(0.1)
+        model.cancelExport()
+        _ = await waitFor(10) { model.isExporting ? nil : true }
+        check("a cancelled export leaves no cache folder", Set(folders()).subtracting(before).isEmpty, "\(Set(folders()).subtracting(before))")
+        editor.window?.close()
     }
 
     private static func newerVersion(of url: URL) throws {

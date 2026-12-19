@@ -238,7 +238,12 @@ enum URLRouter {
             }
             DebugRecording.showFrame(rect: rect, style: style)
         case "debug/synthetic-video":
-            syntheticVideo(seconds: value("seconds").flatMap(Double.init) ?? 2, gif: value("gif") == "1", hover: value("hover") == "1", progress: value("progress").flatMap(Double.init), out: fileURL("out"))
+            let area = value("area")?.split(separator: ",").compactMap { Double($0) }
+            syntheticVideo(
+                seconds: value("seconds").flatMap(Double.init) ?? 2, gif: value("gif") == "1", hover: value("hover") == "1",
+                progress: value("progress").flatMap(Double.init), area: area.flatMap { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil },
+                out: fileURL("out")
+            )
         case "debug/video-editor":
             let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
             VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
@@ -379,7 +384,8 @@ enum URLRouter {
         }
     }
 
-    private static func syntheticVideo(seconds: Double, gif: Bool, hover: Bool, progress: Double?, out: URL?) {
+    /// area is the screen area in points the clip stands in for, as a recording's card measures it.
+    private static func syntheticVideo(seconds: Double, gif: Bool, hover: Bool, progress: Double?, area: CGSize?, out: URL?) {
         Task {
             let url = RecordingController.recordingsDirectory.appendingPathComponent("Synthetic \(Int(Date().timeIntervalSince1970)).mp4")
             do {
@@ -388,7 +394,7 @@ enum URLRouter {
                     try? FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try FileManager.default.copyItem(at: url, to: DebugRecording.unusedURL(like: out))
                 }
-                let capture = Capture(kind: .video(url, gifURL: nil))
+                let capture = Capture(kind: .video(url, gifURL: nil), sourceRect: area.map { CGRect(origin: .zero, size: $0) })
                 if gif {
                     QuickAccessController.shared.deliverRecordedGIF(capture)
                 } else {
