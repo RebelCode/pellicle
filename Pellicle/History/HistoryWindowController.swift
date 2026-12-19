@@ -512,7 +512,8 @@ private struct HistoryCell: View {
     private var helpText: String {
         switch record.kind {
         case .image: "Double-click to open in the editor"
-        case .video: "\(HistoryCaption.size(of: record)). Double-click to play."
+        case .video where record.isGIF: "\(HistoryCaption.size(of: record)). Double-click to play."
+        case .video: "\(HistoryCaption.size(of: record)). Double-click to edit."
         }
     }
 
