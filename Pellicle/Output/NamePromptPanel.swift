@@ -24,7 +24,8 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
 
     private init(name: String, fileExtension: String, thumbnail: CGImage?, screen: NSScreen) {
         let padding = Self.padding, side = Self.thumbnail
-        let height = padding + side + Design.Space.md + Design.ControlHeight.small + padding
+        let buttonHeight = Design.ControlHeight.small
+        let height = padding + side + Design.Space.md + buttonHeight + padding
         let visible = screen.visibleFrame
         let frame = NSRect(
             x: (visible.midX - Self.width / 2).rounded(), y: (visible.minY + visible.height * 0.62 - height / 2).rounded(),
@@ -44,36 +45,46 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
         contentView = surface
 
         let top = height - padding
-        let preview = NSImageView(frame: NSRect(x: padding, y: top - side, width: side, height: side))
-        preview.imageScaling = .scaleProportionallyDown
+        let preview = NSImageView()
+        preview.imageScaling = .scaleProportionallyUpOrDown
         preview.wantsLayer = true
         preview.layer?.cornerRadius = Design.Radius.sm
         preview.layer?.cornerCurve = .continuous
         preview.layer?.masksToBounds = true
-        preview.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         if let thumbnail {
+            // The capture at its own shape, so no grey letterbox shows around it.
+            let aspect = CGFloat(thumbnail.width) / CGFloat(max(thumbnail.height, 1))
+            let size = aspect >= 1 ? NSSize(width: side, height: (side / aspect).rounded()) : NSSize(width: (side * aspect).rounded(), height: side)
+            preview.frame = NSRect(x: padding + ((side - size.width) / 2).rounded(), y: top - side + ((side - size.height) / 2).rounded(), width: size.width, height: size.height)
             preview.image = NSImage(cgImage: thumbnail, size: .zero)
+            preview.layer?.borderWidth = Design.CaptureEdge.width(backingScale: screen.backingScaleFactor)
+            preview.layer?.borderColor = Design.CaptureEdge.color(for: effectiveAppearance).cgColor
         } else {
+            preview.frame = NSRect(x: padding, y: top - side, width: side, height: side)
             preview.image = NSImage(systemSymbolName: "film", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 22, weight: .regular))
             preview.contentTintColor = .secondaryLabelColor
             preview.imageScaling = .scaleNone
+            preview.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         }
         preview.setAccessibilityElement(false)
         surface.addSubview(preview)
 
-        let left = padding + side + Design.Space.md
-        let title = NSTextField(labelWithString: "Save capture as")
+        let left = padding + side + Design.Space.lg
+        let title = NSTextField(labelWithString: "Name this capture")
         title.font = Design.Typography.emphasis.nsFont
+        title.textColor = .labelColor
         title.sizeToFit()
-        title.frame.origin = NSPoint(x: left, y: top - title.frame.height)
-        surface.addSubview(title)
 
         let suffix = NSTextField(labelWithString: "." + fileExtension)
         suffix.font = Design.Typography.body.nsFont
         suffix.textColor = .secondaryLabelColor
         suffix.sizeToFit()
         let fieldHeight = Design.ControlHeight.mini
-        let fieldY = top - side + 2
+        // Title and field sit as one block, centred on the thumbnail.
+        let block = title.frame.height + Design.Space.sm + fieldHeight
+        let fieldY = (top - side + (side - block) / 2).rounded()
+        title.frame.origin = NSPoint(x: left, y: fieldY + fieldHeight + Design.Space.sm)
+        surface.addSubview(title)
         suffix.frame.origin = NSPoint(x: Self.width - padding - suffix.frame.width, y: (fieldY + (fieldHeight - suffix.frame.height) / 2).rounded())
         surface.addSubview(suffix)
 
@@ -90,15 +101,19 @@ final class NamePromptPanel: NSPanel, NSTextFieldDelegate {
 
         let save = NSButton(title: "Save", target: self, action: #selector(save(_:)))
         save.keyEquivalent = "\r"
-        save.controlSize = .regular
-        save.sizeToFit()
-        save.frame.size.width = max(save.frame.width, 84)
-        save.frame.origin = NSPoint(x: Self.width - padding - save.frame.width, y: padding)
-        let skip = NSButton(title: "Don't Save", target: self, action: #selector(skip(_:)))
-        skip.controlSize = .regular
-        skip.sizeToFit()
-        skip.frame.size.width = max(skip.frame.width, 84)
-        skip.frame.origin = NSPoint(x: save.frame.minX - Design.Space.md - skip.frame.width, y: padding)
+        save.toolTip = "Save to the folder with this name"
+        let skip = NSButton(title: "Skip", target: self, action: #selector(skip(_:)))
+        skip.keyEquivalent = "\u{1b}"
+        skip.toolTip = "Don't save this capture to the folder"
+        for button in [save, skip] {
+            button.bezelStyle = .push
+            button.controlSize = .regular
+            button.sizeToFit()
+            button.frame.size.width = max(button.frame.width, 80)
+        }
+        let buttonY = (padding + (buttonHeight - save.frame.height) / 2).rounded()
+        save.frame.origin = NSPoint(x: Self.width - padding - save.frame.width, y: buttonY)
+        skip.frame.origin = NSPoint(x: save.frame.minX - Design.Space.md - skip.frame.width, y: buttonY)
         [skip, save].forEach(surface.addSubview)
         initialFirstResponder = field
         setAccessibilityLabel("Name the capture")

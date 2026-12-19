@@ -99,12 +99,10 @@ final class OverlayView: NSView {
     func fadeIn() {
         canvas.fadeIn()
         modeBar?.present()
-        for view in [hint, windowLabel] {
-            view.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                view.animator().alphaValue = 1
-            }
+        windowLabel.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            windowLabel.animator().alphaValue = 1
         }
     }
 
@@ -140,24 +138,36 @@ final class OverlayView: NSView {
             windowLabel.isHidden = true
         }
 
-        if purpose != shownPurpose {
-            shownPurpose = purpose
-            let size = "\(Int(screen.frame.width)) × \(Int(screen.frame.height))"
-            let text = purpose == .fullscreen ? "Click to capture \(screen.localizedName), \(size)" : purpose.hint
-            hint.configure(text: text, keys: purpose.keyHints)
-            hint.needsLayout = true
-        }
-        hint.isHidden = !(mouseHere && phase == .idle && selection == nil)
-        if !hint.isHidden {
-            let size = hint.fittingSize
-            let top = screen.visibleFrame.maxY - origin.y
-            hint.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: (top - size.height - 28).rounded(), width: size.width, height: size.height)
-        }
-
+        layoutHint(purpose: purpose, phase: phase, selection: selection, mouseHere: mouseHere)
         layoutModeBar(phase: phase)
         layoutBar(selection: selection, phase: phase, animated: animated)
         let overControls = !bar.isHidden && bar.frame.contains(point) || modeBar?.frame.contains(point) == true
         layoutLoupe(at: point, visible: mouseHere && overlay.showsLoupe && !overControls)
+        let surfaces: [HUDSurface?] = [hint.isShown ? hint : nil, windowLabel, bar, modeBar?.isTucked == false ? modeBar : nil]
+        let cutouts = surfaces.compactMap { $0 }.filter { !$0.isHidden }.map { surface in
+            let margin = Design.Space.xxs
+            let radius = min(surface.cornerRadius + margin, surface.frame.height / 2 + margin)
+            return CGPath(roundedRect: surface.frame.insetBy(dx: -margin, dy: -margin), cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        canvas.clipCrosshair(around: cutouts + (loupe.isHidden ? [] : loupe.cutouts))
+    }
+
+    /// The instruction and Esc at rest; the drag modifiers once a drag starts. It steps aside when the drag
+    /// reaches it and once the area is drawn, since the adjust bar takes over from there.
+    private func layoutHint(purpose: SelectionPurpose, phase: SelectionPhase, selection: NSRect?, mouseHere: Bool) {
+        let drawing = phase == .drawing && purpose.allowsDrag
+        let variant: HintView.Content = drawing ? .drag : .rest
+        if purpose != shownPurpose || variant != hint.shownContent {
+            shownPurpose = purpose
+            let size = "\(Int(screen.frame.width)) × \(Int(screen.frame.height))"
+            let text = purpose == .fullscreen ? "Click to capture \(screen.localizedName), \(size)" : purpose.hint
+            hint.configure(variant, text: drawing ? nil : text, keys: drawing ? purpose.dragKeyHints : purpose.keyHints)
+        }
+        let size = hint.fittingSize
+        let top = screen.visibleFrame.maxY - screen.frame.minY
+        hint.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: (top - size.height - 28).rounded(), width: size.width, height: size.height)
+        let clear = selection.map { !$0.insetBy(dx: -Design.Space.sm, dy: -Design.Space.sm).intersects(hint.frame) } ?? true
+        hint.setShown(mouseHere && clear && (drawing || phase == .idle && selection == nil))
     }
 
     /// Centred above the Dock; it steps aside while an area is being drawn, moved or resized.
@@ -234,6 +244,7 @@ private final class SelectionCanvas: NSView {
     private let edgeLayer = CAShapeLayer()
     private let crosshairLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
+    private let crosshairMask = CAShapeLayer()
     private weak var frozen: CGImage?
 
     init(frame: NSRect, scale: CGFloat) {
@@ -255,6 +266,8 @@ private final class SelectionCanvas: NSView {
         edgeLayer.lineWidth = 1 / scale
         crosshairLayer.strokeColor = NSColor(white: 1, alpha: 0.42).cgColor
         crosshairLayer.lineWidth = 1 / scale
+        crosshairMask.frame = bounds
+        crosshairLayer.mask = crosshairMask
         handlesLayer.fillColor = NSColor.white.cgColor
         handlesLayer.lineWidth = Design.Handle.ringWidth
         Design.Handle.shadow.apply(to: handlesLayer)
@@ -348,6 +361,18 @@ private final class SelectionCanvas: NSView {
         CATransaction.commit()
     }
 
+    /// Keeps the crosshair lines out of the floating chrome, so they never run through text.
+    func clipCrosshair(around cutouts: [CGPath]) {
+        let chrome = cutouts.reduce(CGMutablePath()) { union, path in
+            union.addPath(path)
+            return union
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        crosshairMask.path = CGPath(rect: bounds, transform: nil).subtracting(chrome, using: .winding)
+        CATransaction.commit()
+    }
+
     /// Always curved corners, even square ones, so the cut-out morphs cleanly between a window and a selection.
     private static func rounded(_ rect: NSRect, radius: CGFloat) -> CGPath {
         let radius = min(max(radius, 0.01), rect.width / 2, rect.height / 2)
@@ -406,8 +431,14 @@ class HUDSurface: FloatingSurface {
     }
 }
 
+/// Text on the overlay's glass, drawn in its true colour: vibrancy over the dimmed frame washes primary text
+/// out to grey in light mode, below the secondary labels beside it.
+private final class ChromeLabel: NSTextField {
+    override var allowsVibrancy: Bool { false }
+}
+
 private func label(_ text: String, font: NSFont, color: NSColor = .labelColor) -> NSTextField {
-    let field = NSTextField(labelWithString: text)
+    let field = ChromeLabel(labelWithString: text)
     field.font = font
     field.textColor = color
     field.lineBreakMode = .byClipping
@@ -461,29 +492,55 @@ private final class WindowLabel: HUDSurface {
     }
 }
 
-/// What to do, at the top of the screen until the first drag.
+/// What to do, at the top of the screen: the instruction at rest, the drag modifiers while drawing.
 private final class HintView: HUDSurface {
+    enum Content {
+        case rest
+        case drag
+    }
+
     private let stack = NSStackView()
+    private(set) var shownContent: Content?
+    private(set) var isShown = false
 
     override init() {
         super.init()
         stack.spacing = Design.Space.md
         stack.alignment = .centerY
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.lg, bottom: 0, right: Design.Space.lg)
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.lg, bottom: 0, right: Design.Space.md)
         isHidden = true
+        alphaValue = 0
         cornerRadius = Design.Radius.capsule(height: Design.Bar.compactHeight)
         content.addSubview(stack)
     }
 
-    func configure(text: String, keys: [(key: String, label: String)]) {
-        var views: [NSView] = [label(text, font: Design.Typography.body.nsFont)]
+    func configure(_ variant: Content, text: String?, keys: [(key: String, label: String)]) {
+        shownContent = variant
+        var views: [NSView] = text.map { [label($0, font: Design.Typography.body.nsFont)] } ?? []
         for (index, hint) in keys.enumerated() {
-            let pair = NSStackView(views: [KeyCap(hint.key), label(hint.label, font: Design.Typography.label.nsFont, color: .secondaryLabelColor)])
+            let pair = NSStackView(views: [KeyCap(hint.key), label(hint.label, font: Design.Typography.label.nsFont, color: NSColor.labelColor.withAlphaComponent(0.72))])
             pair.spacing = Design.Space.xs
-            if index == 0 { views.append(BarDivider()) }
+            if index == 0, text != nil { views.append(BarDivider()) }
             views.append(pair)
         }
+        stack.edgeInsets.left = text == nil ? Design.Space.md : Design.Space.lg
         stack.setViews(views, in: .leading)
+        needsLayout = true
+    }
+
+    func setShown(_ shown: Bool) {
+        guard shown != isShown else { return }
+        isShown = shown
+        if shown { isHidden = false }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.hover
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = shown ? 1 : 0
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.isShown == false { self?.isHidden = true }
+            }
+        }
     }
 
     override var fittingSize: NSSize {
@@ -497,14 +554,16 @@ private final class HintView: HUDSurface {
     }
 }
 
+/// A key in the hints. Modifier and arrow keys are drawn as their glyphs a size up, centred on their ink;
+/// named keys such as Space are spelled out in caption type, centred on the cap height.
 private final class KeyCap: NSView {
     private let text: NSAttributedString
+    private let isGlyph: Bool
 
     init(_ key: String) {
-        text = NSAttributedString(string: key, attributes: [
-            .font: Design.Typography.caption.nsFont,
-            .foregroundColor: NSColor.labelColor,
-        ])
+        isGlyph = key.count == 1 && !key.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+        let font = isGlyph ? NSFont.systemFont(ofSize: 12, weight: .medium) : Design.Typography.caption.nsFont
+        text = NSAttributedString(string: key, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
         super.init(frame: .zero)
     }
 
@@ -513,20 +572,29 @@ private final class KeyCap: NSView {
         fatalError("init(coder:) is not supported")
     }
 
+    private static let side: CGFloat = 20
+
     override var intrinsicContentSize: NSSize {
-        NSSize(width: max(20, ceil(text.size().width) + 10), height: 20)
+        NSSize(width: max(Self.side, ceil(text.size().width) + 12), height: Self.side)
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let scale = window?.backingScaleFactor ?? 2
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let shape = NSBezierPath(roundedRect: rect, xRadius: Design.Radius.xs, yRadius: Design.Radius.xs)
         NSColor.labelColor.withAlphaComponent(0.08).setFill()
         shape.fill()
-        NSColor.labelColor.withAlphaComponent(0.14).setStroke()
-        shape.lineWidth = 1 / (window?.backingScaleFactor ?? 2)
+        NSColor.labelColor.withAlphaComponent(0.16).setStroke()
+        shape.lineWidth = 1 / scale
         shape.stroke()
-        let size = text.size()
-        text.draw(at: NSPoint(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded() + 0.5))
+        guard let font = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return }
+        let ink = text.boundingRect(with: .zero, options: [.usesDeviceMetrics])
+        let baseline: CGFloat = isGlyph
+            ? bounds.midY - ink.midY
+            : bounds.midY - font.capHeight / 2
+        let x = isGlyph ? bounds.midX - ink.midX : (bounds.width - text.size().width) / 2
+        let pixel = { (value: CGFloat) in (value * scale).rounded() / scale }
+        text.draw(with: NSRect(x: pixel(x), y: pixel(baseline), width: bounds.width, height: 0), options: [])
     }
 }
 
@@ -539,6 +607,7 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
     private let times = label("×", font: Design.Typography.labelEmphasis.nsFont, color: .secondaryLabelColor)
     private let firstSeparator = BarDivider()
     private let secondSeparator = BarDivider()
+    private let ratioTrack = SegmentTrack()
     private let ratios: [(AspectRatio?, SelectionBarButton)]
     private let cancelButton = SelectionBarButton(style: .icon)
     private let confirmButton = SelectionBarButton(style: .primary)
@@ -575,7 +644,7 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
         }
         widthField.nextKeyView = heightField
         heightField.nextKeyView = widthField
-        [readout, widthField, times, heightField, firstSeparator, secondSeparator, cancelButton, confirmButton].forEach(content.addSubview)
+        [readout, widthField, times, heightField, firstSeparator, secondSeparator, ratioTrack, cancelButton, confirmButton].forEach(content.addSubview)
         ratios.forEach { content.addSubview($0.1) }
     }
 
@@ -647,13 +716,18 @@ private final class SelectionBar: HUDSurface, NSTextFieldDelegate {
         }
         let collapsedWidth = x + inset
 
-        let controls: [NSView] = [firstSeparator, secondSeparator, cancelButton, confirmButton] + ratios.map(\.1)
+        let controls: [NSView] = [firstSeparator, secondSeparator, ratioTrack, cancelButton, confirmButton] + ratios.map(\.1)
         controls.forEach { $0.alphaValue = expanded ? 1 : 0 }
         divider(firstSeparator)
-        for (index, (_, button)) in ratios.enumerated() {
-            if index > 0 { x += gap }
-            place(button, width: button.preferredWidth)
+        let trackStart = x
+        x += SegmentTrack.inset
+        for (_, button) in ratios {
+            place(button, width: button.preferredWidth, height: item - SegmentTrack.inset * 2)
         }
+        x += SegmentTrack.inset
+        ratioTrack.frame = NSRect(x: trackStart, y: ((height - item) / 2).rounded(), width: x - trackStart, height: item)
+        let selected = ratios.first { $0.1.isSelected }?.1.frame
+        ratioTrack.moveThumb(to: selected.map { ratioTrack.convert($0, from: content) }, animated: expanded && ratioTrack.hasThumb)
         divider(secondSeparator)
         place(cancelButton, width: item)
         x += gap
@@ -808,7 +882,6 @@ private final class SelectionBarButton: NSView {
     private var attributedTitle: NSAttributedString {
         let color: NSColor = switch style {
         case .primary: .white
-        case .segment: isSelected || hovered ? .labelColor : .secondaryLabelColor
         default: .labelColor
         }
         let text = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
@@ -823,7 +896,7 @@ private final class SelectionBarButton: NSView {
 
     var preferredWidth: CGFloat {
         let padding = style == .primary ? Design.Space.md : Design.Space.sm + 2
-        let floor = style == .segment ? Design.ControlHeight.regular + Design.Space.xxs : 0
+        let floor = style == .segment ? Design.ControlHeight.regular : 0
         return max(floor, ceil(attributedTitle.size().width) + padding * 2)
     }
 
@@ -846,15 +919,15 @@ private final class SelectionBarButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = Design.IconButton.cornerRadius
+        let radius = style == .segment ? SegmentTrack.thumbRadius : Design.IconButton.cornerRadius
         let shape = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
         if style == .primary {
             var fill = NSColor.controlAccentColor
             if pressed { fill = fill.blended(withFraction: 0.18, of: .black) ?? fill } else if hovered { fill = fill.blended(withFraction: 0.1, of: .white) ?? fill }
             fill.setFill()
             shape.fill()
-        } else {
-            let alpha = Design.IconButton.fillAlpha(hovered: hovered, pressed: pressed, on: isSelected)
+        } else if !(style == .segment && isSelected) {
+            let alpha = Design.IconButton.fillAlpha(hovered: hovered, pressed: pressed)
             if alpha > 0 {
                 NSColor.labelColor.withAlphaComponent(alpha).setFill()
                 shape.fill()
@@ -885,49 +958,95 @@ private extension NSImage {
     }
 }
 
-/// The All-In-One picker: cancel, the capture modes in three groups, and the self-timer.
+/// The well behind a row of options with a raised thumb under the chosen one, matching the bars'
+/// segmented controls. The thumb slides between options.
+private final class SegmentTrack: NSView {
+    static let inset: CGFloat = 2
+    static let thumbRadius = Design.Radius.sm - inset
+
+    private let thumb = CALayer()
+    private(set) var hasThumb = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Design.Radius.sm
+        layer?.cornerCurve = .continuous
+        thumb.cornerRadius = Self.thumbRadius
+        thumb.cornerCurve = .continuous
+        thumb.shadowColor = NSColor.black.cgColor
+        thumb.shadowRadius = 1
+        thumb.shadowOffset = CGSize(width: 0, height: -0.5)
+        layer?.addSublayer(thumb)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateLayer() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        layer?.backgroundColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.1 : 0.07).cgColor
+        thumb.backgroundColor = NSColor(white: 1, alpha: dark ? 0.22 : 1).cgColor
+        thumb.shadowOpacity = dark ? 0 : 0.16
+    }
+
+    func moveThumb(to rect: NSRect?, animated: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated || Motion.reduced)
+        CATransaction.setAnimationDuration(Motion.layout)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1))
+        thumb.isHidden = rect == nil
+        if let rect { thumb.frame = rect }
+        CATransaction.commit()
+        hasThumb = rect != nil
+    }
+}
+
+/// The All-In-One picker: the capture modes in three groups, each with its name under the glyph, then
+/// the self-timer and cancel.
 private final class ModeBar: HUDSurface {
     private unowned let overlay: AreaSelectionOverlay
-    private let cancelButton = ModeButton()
     private let modeButtons: [(CaptureMode, ModeButton)]
     private let timerButton = ModeButton()
+    private let cancelButton = ModeButton()
     private let separators = [BarDivider(), BarDivider(), BarDivider(), BarDivider()]
     private let pill = SelectionPill()
     private var shownMode: CaptureMode?
     private(set) var isTucked = false
     private(set) var preferredSize = NSSize(width: 300, height: ModeBar.height)
 
-    private static let height = Design.Bar.floatingHeight
-    private static let inset = Design.Bar.inset
-    static let modeWidth: CGFloat = 36
+    static let itemHeight: CGFloat = 40
+    private static let height = itemHeight + Design.Bar.inset * 2
 
     init(overlay: AreaSelectionOverlay) {
         self.overlay = overlay
         modeButtons = CaptureMode.allCases.map { mode in
             let button = ModeButton()
-            switch mode {
-            case .gif: button.badge = "GIF"
-            default: button.symbol = mode.symbol
-            }
+            button.symbol = mode.symbol
+            button.caption = mode.caption
             button.toolTip = "\(mode.title)  \(String(mode.key).uppercased())"
             button.setAccessibilityLabel(mode.title)
             return (mode, button)
         }
         super.init()
         cornerRadius = Design.Radius.lg
+        timerButton.symbol = "timer"
+        timerButton.action = { [unowned overlay] in overlay.cycleTimer() }
         cancelButton.symbol = "xmark"
         cancelButton.symbolSize = Design.IconButton.Size.small.symbolPointSize
-        cancelButton.toolTip = "Cancel  esc"
+        cancelButton.toolTip = "Cancel  Esc"
         cancelButton.setAccessibilityLabel("Cancel")
         cancelButton.action = { [unowned overlay] in overlay.cancel() }
         for (mode, button) in modeButtons {
             button.action = { [unowned overlay] in overlay.setMode(mode) }
         }
-        timerButton.symbol = "timer"
-        timerButton.symbolSize = Design.IconButton.Size.small.symbolPointSize
-        timerButton.action = { [unowned overlay] in overlay.cycleTimer() }
         content.addSubview(pill)
-        ([cancelButton, timerButton] + modeButtons.map(\.1) + separators).forEach(content.addSubview)
+        (modeButtons.map(\.1) + [timerButton, cancelButton] + separators).forEach(content.addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.toolbar)
         setAccessibilityLabel("Capture mode")
@@ -976,12 +1095,12 @@ private final class ModeBar: HUDSurface {
             button.isSelected = candidate == mode
         }
         let timer = overlay.timer
+        let timed = timer > 0 && mode.supportsTimer
         timerButton.isEnabled = mode.supportsTimer
-        timerButton.caption = timer == 0 || !mode.supportsTimer ? "Off" : "\(timer)s"
-        timerButton.isSelected = false
-        timerButton.isActive = timer > 0 && mode.supportsTimer
+        timerButton.caption = timed ? "\(timer)s" : "Off"
+        timerButton.isOn = timed
         timerButton.toolTip = mode.supportsTimer ? "Self-timer: click to change" : "Recordings and scrolling captures start when you're ready"
-        timerButton.setAccessibilityLabel(timer == 0 ? "Self-timer off" : "Self-timer \(timer) seconds")
+        timerButton.setAccessibilityLabel(timed ? "Self-timer \(timer) seconds" : "Self-timer off")
         layoutItems()
         guard let selected = modeButtons.first(where: { $0.0 == mode })?.1 else { return }
         let target = selected.frame
@@ -989,7 +1108,7 @@ private final class ModeBar: HUDSurface {
             pill.frame = target
         } else if shownMode != mode {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.2
+                context.duration = Motion.layout
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
                 pill.animator().frame = target
             }
@@ -998,9 +1117,8 @@ private final class ModeBar: HUDSurface {
     }
 
     private func layoutItems() {
-        let height = Self.height, inset = Self.inset
-        let item = Design.ControlHeight.regular
-        var x = inset
+        let height = Self.height, item = Self.itemHeight
+        var x = Design.Bar.inset
         func place(_ view: NSView, width: CGFloat, height itemHeight: CGFloat = item) {
             view.frame = NSRect(x: x, y: ((height - itemHeight) / 2).rounded(), width: width, height: itemHeight)
             x += width
@@ -1010,26 +1128,26 @@ private final class ModeBar: HUDSurface {
             place(separators[index], width: 1, height: Design.Bar.dividerHeight)
             x += Design.Bar.groupSpacing / 2
         }
-        place(cancelButton, width: item)
-        divider(0)
         var previous: CaptureMode?
         for (mode, button) in modeButtons {
             switch previous {
-            case .fullscreen: divider(1)
-            case .text: divider(2)
+            case .fullscreen: divider(0)
+            case .text: divider(1)
             case nil: break
             default: x += Design.Bar.itemSpacing
             }
-            place(button, width: Self.modeWidth)
+            place(button, width: button.preferredWidth)
             previous = mode
         }
-        divider(3)
+        divider(2)
         place(timerButton, width: timerButton.preferredWidth)
-        preferredSize = NSSize(width: x + inset, height: height)
+        divider(3)
+        place(cancelButton, width: Design.ControlHeight.regular, height: Design.ControlHeight.regular)
+        preferredSize = NSSize(width: x + Design.Bar.inset, height: height)
     }
 }
 
-/// The rounded tile behind the selected mode; it slides from mode to mode.
+/// The accent tile behind the selected mode; it slides from mode to mode.
 private final class SelectionPill: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1047,25 +1165,30 @@ private final class SelectionPill: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func updateLayer() {
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        layer?.backgroundColor = NSColor(white: dark ? 1 : 0, alpha: dark ? 0.16 : 0.1).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        }
     }
 }
 
+/// A glyph with its name underneath, or a lone glyph when there's no caption.
 private final class ModeButton: NSView {
     var symbol: String? { didSet { needsDisplay = true } }
     var symbolSize = Design.IconButton.Size.regular.symbolPointSize
-    /// Text drawn as the glyph, in a small outlined tag, for modes no symbol names well.
-    var badge: String?
     var caption: String? { didSet { if caption != oldValue { needsDisplay = true } } }
+    /// The chosen mode: white on the accent pill.
     var isSelected = false { didSet { if isSelected != oldValue { needsDisplay = true } } }
-    /// Tints the glyph with the accent colour, for a control that's switched on.
-    var isActive = false { didSet { if isActive != oldValue { needsDisplay = true } } }
+    /// A setting that's switched on, such as the timer: the toggle fill.
+    var isOn = false { didSet { if isOn != oldValue { needsDisplay = true } } }
     var isEnabled = true { didSet { if isEnabled != oldValue { hovered = false; needsDisplay = true } } }
     var action: (() -> Void)?
 
     private var hovered = false { didSet { if hovered != oldValue { needsDisplay = true } } }
     private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+
+    private static let captionFont = Design.Typography.micro.nsFont
+    private static let glyphBox: CGFloat = 18
+    private static let captionGap: CGFloat = 2
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1081,26 +1204,31 @@ private final class ModeButton: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func isAccessibilityEnabled() -> Bool { isEnabled }
     override func isAccessibilitySelected() -> Bool { isSelected }
+    override func accessibilityValue() -> Any? { caption == nil || isSelected ? nil : caption }
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }
         action?()
         return true
     }
 
-    private var captionAttributes: [NSAttributedString.Key: Any] {
-        [.font: barReadoutFont, .foregroundColor: glyphColor]
+    private func captionText(_ string: String, color: NSColor) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        return NSAttributedString(string: string, attributes: [.font: Self.captionFont, .foregroundColor: color, .paragraphStyle: paragraph])
     }
 
+    /// Wide enough for the longest caption it can show, so the timer doesn't change width as it counts.
     var preferredWidth: CGFloat {
-        guard caption != nil else { return ModeBar.modeWidth }
-        let widest = ["Off", "10s"].map { NSAttributedString(string: $0, attributes: captionAttributes).size().width }.max() ?? 0
-        return ceil(Design.Space.sm + 2 + symbolSize + Design.Space.xs + widest + Design.Space.sm + 2)
+        guard let caption else { return Design.ControlHeight.regular }
+        let candidates = caption == "Off" || caption.hasSuffix("s") && Int(caption.dropLast()) != nil ? ["Off", "10s"] : [caption]
+        let widest = candidates.map { captionText($0, color: .labelColor).size().width }.max() ?? 0
+        return max(44, ceil(widest) + Design.Space.md + 2)
     }
 
     private var glyphColor: NSColor {
         if !isEnabled { return .tertiaryLabelColor }
-        if isActive { return .controlAccentColor }
-        return isSelected || hovered ? .labelColor : .secondaryLabelColor
+        if isSelected { return .white }
+        return hovered || isOn ? .labelColor : NSColor.labelColor.withAlphaComponent(0.85)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -1122,45 +1250,36 @@ private final class ModeButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let alpha = Design.IconButton.fillAlpha(hovered: hovered && !isSelected, pressed: pressed)
-        if alpha > 0 {
-            NSColor.labelColor.withAlphaComponent(alpha).setFill()
-            let radius = Design.IconButton.cornerRadius
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let radius = Design.IconButton.cornerRadius
+        let shape = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        if isSelected {
+            if pressed {
+                NSColor.black.withAlphaComponent(0.14).setFill()
+                shape.fill()
+            }
+        } else {
+            let alpha = isEnabled ? Design.IconButton.fillAlpha(hovered: hovered, pressed: pressed, on: isOn) : 0
+            if alpha > 0 {
+                NSColor.labelColor.withAlphaComponent(alpha).setFill()
+                shape.fill()
+            }
         }
         let color = glyphColor
-        if let badge {
-            drawBadge(badge, color: color)
-            return
-        }
         guard let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: symbolSize, weight: isSelected ? .medium : .regular)) else { return }
+            .withSymbolConfiguration(.init(pointSize: symbolSize, weight: isSelected ? .semibold : .regular)) else { return }
         let tinted = image.tinted(color)
         let size = tinted.size
-        if let caption {
-            let text = NSAttributedString(string: caption, attributes: captionAttributes)
-            let textSize = text.size()
-            let x = Design.Space.sm + 2
-            tinted.draw(in: NSRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
-            text.draw(at: NSPoint(x: x + symbolSize + Design.Space.xs, y: ((bounds.height - textSize.height) / 2).rounded()))
+        guard let caption else {
+            tinted.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
             return
         }
-        tinted.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height))
-    }
-
-    /// The text in a rounded outline the size of a symbol, so it sits in the row like one.
-    private func drawBadge(_ text: String, color: NSColor) {
-        let base = NSFont.systemFont(ofSize: 8.5, weight: isSelected ? .heavy : .bold)
-        let font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 8.5) } ?? base
-        let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .kern: 0.3])
-        let size = string.size()
-        let tag = NSRect(x: 0, y: 0, width: ceil(size.width) + 7, height: 14)
-        let rect = tag.offsetBy(dx: ((bounds.width - tag.width) / 2).rounded(), dy: ((bounds.height - tag.height) / 2).rounded())
-        let outline = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3.5, yRadius: 3.5)
-        outline.lineWidth = isSelected ? 1.5 : 1.25
-        color.setStroke()
-        outline.stroke()
-        string.draw(at: NSPoint(x: rect.minX + ((rect.width - size.width) / 2) + 0.15, y: rect.minY + ((rect.height - size.height) / 2).rounded(.down) + 0.5))
+        let text = captionText(caption, color: color)
+        let lineHeight = ceil(text.size().height)
+        let contentHeight = Self.glyphBox + Self.captionGap + lineHeight
+        let bottom = ((bounds.height - contentHeight) / 2).rounded()
+        let boxY = bottom + lineHeight + Self.captionGap
+        tinted.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: (boxY + (Self.glyphBox - size.height) / 2).rounded(), width: size.width, height: size.height))
+        text.draw(in: NSRect(x: 0, y: bottom, width: bounds.width, height: lineHeight))
     }
 }
 
@@ -1173,7 +1292,20 @@ extension CaptureMode {
         case .scrolling: "scroll"
         case .text: "text.viewfinder"
         case .video: "record.circle"
-        case .gif: "photo.stack"
+        case .gif: "play.square.stack"
+        }
+    }
+
+    /// The name under the glyph in the All-In-One bar.
+    var caption: String {
+        switch self {
+        case .area: "Area"
+        case .window: "Window"
+        case .fullscreen: "Screen"
+        case .scrolling: "Scroll"
+        case .text: "Text"
+        case .video: "Video"
+        case .gif: "GIF"
         }
     }
 }
@@ -1214,6 +1346,20 @@ private final class LoupeView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private var circle: NSRect {
+        NSRect(x: ((bounds.width - Self.diameter) / 2).rounded(), y: bounds.height - Self.diameter, width: Self.diameter, height: Self.diameter)
+    }
+
+    /// The magnifier and its readout in the superview, which the crosshair keeps out of.
+    var cutouts: [CGPath] {
+        let margin = Design.Space.xxs
+        let readoutFrame = readout.frame.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -margin, dy: -margin)
+        return [
+            CGPath(ellipseIn: circle.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -margin, dy: -margin), transform: nil),
+            CGPath(roundedRect: readoutFrame, cornerWidth: readoutFrame.height / 2, cornerHeight: readoutFrame.height / 2, transform: nil),
+        ]
+    }
 
     func update(snapshot: CGImage, pixel: (x: Int, y: Int), color: SampledColor?, coordinates: CGPoint, copied: String?) {
         self.snapshot = snapshot
@@ -1268,8 +1414,8 @@ private final class LoupeView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let snapshot, let context = NSGraphicsContext.current?.cgContext else { return }
-        let diameter = Self.diameter, cell = Self.cell, count = Self.cells
-        let circle = NSRect(x: ((bounds.width - diameter) / 2).rounded(), y: bounds.height - diameter, width: diameter, height: diameter)
+        let cell = Self.cell, count = Self.cells
+        let circle = self.circle
         let scale = window?.backingScaleFactor ?? 2
         let hairline = 1 / scale
 

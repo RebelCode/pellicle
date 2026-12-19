@@ -1,14 +1,17 @@
 import AppKit
+import KeyboardShortcuts
 
-/// 3-2-1 centred on the area about to be recorded or captured, with a ring that runs down over the whole countdown.
+/// 3-2-1 centred on the area about to be recorded or captured, with an accent arc that runs down over the whole
+/// countdown. One dial for recordings and the self-timer: Esc or a click cancels either, and a recording's arc turns
+/// red for its last second.
 final class CountdownWindow: NSPanel {
     enum Kind {
         case recording
-        /// The self-timer: Pellicle has handed focus back, so the hint offers a click instead of Esc.
         case screenshot
     }
 
-    private static let dial: CGFloat = 112
+    private static let dial: CGFloat = 100
+    private static let ringInset: CGFloat = 6
     private static let hintHeight = Design.ControlHeight.mini
 
     private let label = NSTextField(labelWithString: "")
@@ -16,6 +19,8 @@ final class CountdownWindow: NSPanel {
     private let dialView = NSVisualEffectView()
     private var started = false
     private let kind: Kind
+    /// Esc held as a hotkey while the dial shows, since the self-timer hands focus back to the app being captured.
+    private var escape: Task<Void, Never>?
     var onCancel: (() -> Void)?
     var onSkip: (() -> Void)?
 
@@ -41,7 +46,7 @@ final class CountdownWindow: NSPanel {
         root.addSubview(dialView)
 
         let track = CAShapeLayer()
-        let ringRect = CGRect(x: 0, y: 0, width: Self.dial, height: Self.dial).insetBy(dx: 7, dy: 7)
+        let ringRect = CGRect(x: 0, y: 0, width: Self.dial, height: Self.dial).insetBy(dx: Self.ringInset, dy: Self.ringInset)
         track.path = CGPath(ellipseIn: ringRect, transform: nil)
         track.fillColor = nil
         track.lineWidth = 3
@@ -53,7 +58,7 @@ final class CountdownWindow: NSPanel {
         dialView.layer?.addSublayer(ring)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             track.strokeColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
-            ring.strokeColor = (kind == .recording ? NSColor.systemRed : NSColor.controlAccentColor).cgColor
+            ring.strokeColor = NSColor.controlAccentColor.cgColor
         }
 
         // Rounded, with tabular digits so a 1 sits where the 3 did.
@@ -68,8 +73,8 @@ final class CountdownWindow: NSPanel {
 
         let hint = NSVisualEffectView(frame: .zero)
         Design.Floating.style(hint, cornerRadius: Design.Radius.capsule(height: Self.hintHeight))
-        let hintLabel = NSTextField(labelWithString: kind == .recording ? "Esc to cancel" : "Click to cancel")
-        hintLabel.font = .systemFont(ofSize: Design.Typography.caption.size, weight: Design.Typography.caption.weight.appKit)
+        let hintLabel = NSTextField(labelWithString: "Esc or click to cancel")
+        hintLabel.font = Design.Typography.caption.nsFont
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.sizeToFit()
         let hintPadding = Design.Space.md - 2
@@ -90,6 +95,21 @@ final class CountdownWindow: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
+    override func orderOut(_ sender: Any?) {
+        escape?.cancel()
+        escape = nil
+        super.orderOut(sender)
+    }
+
+    private func holdEscape() {
+        guard !QuietMode.isOn, escape == nil else { return }
+        escape = Task { [weak self] in
+            for await _ in KeyboardShortcuts.events(.keyDown, for: KeyboardShortcuts.Shortcut(.escape)) {
+                self?.onCancel?()
+            }
+        }
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
     }
@@ -108,6 +128,11 @@ final class CountdownWindow: NSPanel {
     /// Shows one number; the first call also starts the ring running down over `total` seconds.
     func show(_ number: Int, of total: Int) {
         label.stringValue = String(number)
+        if kind == .recording && number == 1 {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                ring.strokeColor = NSColor.systemRed.cgColor
+            }
+        }
         label.setAccessibilityLabel(kind == .recording ? "Recording starts in \(number)" : "Screenshot in \(number)")
         NSAccessibility.post(element: label, notification: .valueChanged)
         if !started {
@@ -115,6 +140,7 @@ final class CountdownWindow: NSPanel {
             alphaValue = 0
             orderFrontRegardless()
             if NSApp.isActive { makeKey() }
+            holdEscape()
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Motion.reduced ? 0 : 0.18
                 animator().alphaValue = 1

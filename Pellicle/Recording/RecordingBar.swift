@@ -7,11 +7,14 @@ class RecordingBarPanel: NSPanel {
     private static let gap = Design.Space.md
 
     let stack = NSStackView()
+    private let barHeight: CGFloat
     private var area: NSRect = .zero
     private var placedOrigin: NSPoint?
 
-    init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: Self.height),
+    /// A compact bar passes a smaller height, its radius and inset, keeping the corners concentric with its buttons.
+    init(height: CGFloat = RecordingBarPanel.height, cornerRadius: CGFloat = Design.Radius.lg, inset: CGFloat = Design.Bar.inset) {
+        barHeight = height
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: height),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .statusBar
         isOpaque = false
@@ -24,19 +27,19 @@ class RecordingBarPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         let background = BarBackground()
-        Design.Floating.style(background, cornerRadius: Design.Radius.lg)
+        Design.Floating.style(background, cornerRadius: cornerRadius)
         contentView = background
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = Design.Bar.itemSpacing
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Bar.inset, bottom: 0, right: Design.Bar.inset)
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
             stack.topAnchor.constraint(equalTo: background.topAnchor),
-            stack.heightAnchor.constraint(equalToConstant: Self.height),
+            stack.heightAnchor.constraint(equalToConstant: height),
         ])
     }
 
@@ -53,7 +56,7 @@ class RecordingBarPanel: NSPanel {
     /// Resizes to fit the content, keeping the bar centred where it was placed or dragged to.
     func relayout() {
         stack.layoutSubtreeIfNeeded()
-        let size = NSSize(width: ceil(stack.fittingSize.width), height: Self.height)
+        let size = NSSize(width: ceil(stack.fittingSize.width), height: barHeight)
         let screen = Displays.screen(mostlyContaining: area) ?? NSScreen.main ?? NSScreen.screens[0]
         let visible = screen.visibleFrame
         var origin: NSPoint
@@ -155,13 +158,15 @@ class BarButton: NSButton {
     var isOn = false { didSet { refresh() } }
     var style: Style { didSet { refresh() } }
     var armedTint: NSColor? { didSet { refresh() } }
+    private let size: Design.IconButton.Size
 
     private var isHovered = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
-    init(symbol: String, help: String, style: Style = .plain) {
+    init(symbol: String, help: String, style: Style = .plain, size: Design.IconButton.Size = .regular) {
         self.symbol = symbol
         self.style = style
+        self.size = size
         super.init(frame: .zero)
         isBordered = false
         setButtonType(.momentaryChange)
@@ -169,8 +174,8 @@ class BarButton: NSButton {
         toolTip = help
         setAccessibilityLabel(help)
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: Design.ControlHeight.regular).isActive = true
-        widthAnchor.constraint(greaterThanOrEqualToConstant: Design.ControlHeight.regular).isActive = true
+        heightAnchor.constraint(equalToConstant: size.height).isActive = true
+        widthAnchor.constraint(greaterThanOrEqualToConstant: size.height).isActive = true
         refresh()
     }
 
@@ -185,11 +190,11 @@ class BarButton: NSButton {
     override var isEnabled: Bool { didSet { refresh() } }
 
     override var intrinsicContentSize: NSSize {
-        var size = super.intrinsicContentSize
-        let side = Design.ControlHeight.regular
-        size.height = side
-        size.width = label == nil && !showsChevron ? side : ceil(size.width) + (label == nil ? 14 : 20)
-        return size
+        var fitting = super.intrinsicContentSize
+        let side = size.height
+        fitting.height = side
+        fitting.width = label == nil && !showsChevron ? side : ceil(fitting.width) + (label == nil ? 14 : 20)
+        return fitting
     }
 
     override func updateTrackingAreas() {
@@ -235,7 +240,7 @@ class BarButton: NSButton {
 
     func refresh() {
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(Design.IconButton.Size.regular.symbolConfiguration)
+            .withSymbolConfiguration(size.symbolConfiguration)
         contentTintColor = tint
         let text = NSMutableAttributedString()
         if let label {
@@ -269,7 +274,7 @@ class BarButton: NSButton {
 final class BarPrimaryButton: NSButton {
     private let fill: NSColor
 
-    init(title: String?, symbol: String, fill: NSColor, help: String) {
+    init(title: String?, symbol: String?, fill: NSColor, help: String) {
         self.fill = fill
         super.init(frame: .zero)
         isBordered = false
@@ -281,7 +286,7 @@ final class BarPrimaryButton: NSButton {
         if let title {
             let font = Design.Typography.emphasis.nsFont
             let text = NSMutableAttributedString()
-            if let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            if let symbol, let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 8, weight: .bold).applying(.init(paletteColors: [.white]))) {
                 let attachment = NSTextAttachment()
                 attachment.image = glyph
@@ -294,7 +299,7 @@ final class BarPrimaryButton: NSButton {
             attributedTitle = text
             imagePosition = .noImage
         } else {
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
+            image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?.withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
             imagePosition = .imageOnly
         }
         translatesAutoresizingMaskIntoConstraints = false
@@ -329,6 +334,7 @@ final class BarPrimaryButton: NSButton {
 /// Two-option switch drawn like a compact system segmented control, legible whether or not the bar is key.
 final class BarSegmentedControl: NSControl {
     private let titles: [String]
+    private let padding: CGFloat
     private let thumb = CALayer()
     private var labels: [NSTextField] = []
     private static let height = Design.ControlHeight.small
@@ -343,8 +349,9 @@ final class BarSegmentedControl: NSControl {
         }
     }
 
-    init(titles: [String], help: String) {
+    init(titles: [String], help: String, padding: CGFloat = 22) {
         self.titles = titles
+        self.padding = padding
         super.init(frame: .zero)
         wantsLayer = true
         toolTip = help
@@ -372,7 +379,7 @@ final class BarSegmentedControl: NSControl {
 
     private var segmentWidth: CGFloat {
         let widest = titles.map { ($0 as NSString).size(withAttributes: [.font: Self.font]).width }.max() ?? 30
-        return ceil(widest) + 22
+        return ceil(widest) + padding
     }
 
     override var intrinsicContentSize: NSSize {

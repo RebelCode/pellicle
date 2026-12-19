@@ -5,7 +5,8 @@ import Recording
 
 /// The camera in a circle or rounded rectangle inside the recorded area. It's a real window over the area, so the
 /// recording holds it exactly as it looks on screen. Drag it anywhere; it settles inside the edges and remembers
-/// where it was. Hovering shows a small bar for shape, size and mirroring, which is never recorded.
+/// where it was. Hovering shows a small bar for shape and size under it, which is never recorded; a right-click
+/// offers the same choices plus mirroring.
 final class CameraBubbleWindow: NSPanel {
     var onChange: (() -> Void)?
     var onTurnOff: (() -> Void)?
@@ -37,6 +38,7 @@ final class CameraBubbleWindow: NSPanel {
         bubble.onHover = { [weak self] in self?.showBar() }
         bubble.onDragBegan = { [weak self] in self?.hideBar() }
         bubble.onDragEnded = { [weak self] in self?.settle() }
+        bubble.menuProvider = { [weak self] in self?.choicesMenu() }
         alphaValue = 0
         applySettings(animated: false)
     }
@@ -135,6 +137,31 @@ final class CameraBubbleWindow: NSPanel {
         }
     }
 
+    private func choicesMenu() -> NSMenu {
+        let menu = NSMenu()
+        func change(_ apply: @escaping (SettingsStore) -> Void) -> () -> Void {
+            { [weak self] in
+                guard let self else { return }
+                apply(settings)
+                applySettings(animated: true)
+                bar?.refresh()
+                onChange?()
+            }
+        }
+        for (shape, title) in [(CameraShape.circle, "Circle"), (.roundedRect, "Rounded Rectangle")] {
+            menu.addItem(MenuChoice.item(title, checked: settings.recordingCameraShape == shape, run: change { $0.recordingCameraShape = shape }))
+        }
+        menu.addItem(.separator())
+        for (size, title) in [(CameraSize.small, "Small"), (.medium, "Medium"), (.large, "Large")] {
+            menu.addItem(MenuChoice.item(title, checked: settings.recordingCameraSize == size, run: change { $0.recordingCameraSize = size }))
+        }
+        menu.addItem(.separator())
+        menu.addItem(MenuChoice.item("Mirror", checked: settings.recordingCameraMirror, run: change { $0.recordingCameraMirror.toggle() }))
+        menu.addItem(.separator())
+        menu.addItem(MenuChoice.item("Turn Off Camera") { [weak self] in self?.onTurnOff?() })
+        return menu
+    }
+
     // MARK: Hover bar
 
     func showBar() {
@@ -193,6 +220,7 @@ private final class BubbleView: NSView {
     var onHover: (() -> Void)?
     var onDragBegan: (() -> Void)?
     var onDragEnded: (() -> Void)?
+    var menuProvider: (() -> NSMenu?)?
     private(set) var isDragging = false
 
     var mirrored = true {
@@ -230,6 +258,7 @@ private final class BubbleView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
 
     override func layout() {
         super.layout()
@@ -359,56 +388,59 @@ private final class BubbleView: NSView {
     }
 }
 
-/// Shape, size and mirroring for the camera, shown under the bubble while the pointer is over it.
+/// Shape, size and turning the camera off, in a compact bar centred just under the bubble while the pointer
+/// is over it, narrow enough to sit within a medium bubble's width. Mirroring lives in the right-click menu.
 final class CameraBubbleBar: RecordingBarPanel {
     var onChange: (() -> Void)?
     var onTurnOff: (() -> Void)?
 
-    private let settings = SettingsStore.shared
-    private let circle = BarButton(symbol: "circle", help: "Circle", style: .toggle)
-    private let rounded = BarButton(symbol: "rectangle", help: "Rounded rectangle", style: .toggle)
-    private let size = BarSegmentedControl(titles: ["S", "M", "L"], help: "Camera size")
-    private let mirror = BarButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Mirror", style: .toggle)
-    private let off = BarButton(symbol: "video.slash", help: "Turn off camera")
+    private static let inset = (Design.Bar.compactHeight - Design.ControlHeight.small) / 2
+    private static let gap = Design.Space.sm
 
-    override init() {
-        super.init()
-        for (button, action) in [(circle, #selector(circlePressed)), (rounded, #selector(roundedPressed)),
-                                 (mirror, #selector(mirrorPressed)), (off, #selector(offPressed))] {
+    private let settings = SettingsStore.shared
+    private let shape = BarButton(symbol: "rectangle", help: "Rounded rectangle", size: .small)
+    private let size = BarSegmentedControl(titles: ["S", "M", "L"], help: "Camera size", padding: 14)
+    private let off = BarButton(symbol: "video.slash", help: "Turn off camera", size: .small)
+
+    init() {
+        super.init(height: Design.Bar.compactHeight, cornerRadius: Design.IconButton.cornerRadius + Self.inset, inset: Self.inset)
+        for (button, action) in [(shape, #selector(shapePressed)), (off, #selector(offPressed))] {
             button.target = self
             button.action = action
         }
         size.target = self
         size.action = #selector(sizeChanged)
-        for view in [circle, rounded, Self.separator(), size, Self.separator(), mirror, off] as [NSView] {
+        for view in [shape, size, Self.separator(), off] as [NSView] {
             stack.addArrangedSubview(view)
         }
         isMovableByWindowBackground = false
         refresh()
     }
 
-    /// Floats over the lower part of the bubble, where it reads as the bubble's own controls.
+    /// Centred under the bubble, or over it when the bubble sits at the bottom of the screen.
     func sit(on bubble: NSRect) {
         relayout()
         let screen = NSScreen.screens.first { $0.frame.intersects(bubble) } ?? NSScreen.main ?? NSScreen.screens[0]
         let visible = screen.visibleFrame
-        var origin = NSPoint(x: (bubble.midX - frame.width / 2).rounded(), y: bubble.minY + Design.Space.md)
+        var origin = NSPoint(x: (bubble.midX - frame.width / 2).rounded(), y: bubble.minY - Self.gap - frame.height)
+        if origin.y < visible.minY + Design.Space.sm { origin.y = bubble.maxY + Self.gap }
         origin.x = min(max(origin.x, visible.minX + Design.Space.sm), visible.maxX - frame.width - Design.Space.sm)
-        origin.y = max(origin.y, visible.minY + Design.Space.sm)
         setFrameOrigin(origin)
     }
 
+    /// The shape button shows the shape it switches to.
     func refresh() {
-        circle.isOn = settings.recordingCameraShape == .circle
-        rounded.isOn = settings.recordingCameraShape == .roundedRect
+        let circle = settings.recordingCameraShape == .circle
+        shape.symbol = circle ? "rectangle" : "circle"
+        shape.toolTip = circle ? "Switch to a rounded rectangle" : "Switch to a circle"
+        shape.setAccessibilityLabel(shape.toolTip)
         size.selectedIndex = CameraSize.allCases.firstIndex(of: settings.recordingCameraSize) ?? 1
-        mirror.isOn = settings.recordingCameraMirror
-        mirror.toolTip = settings.recordingCameraMirror ? "Mirrored" : "Not mirrored"
     }
 
-    @objc private func circlePressed() { update { $0.recordingCameraShape = .circle } }
-    @objc private func roundedPressed() { update { $0.recordingCameraShape = .roundedRect } }
-    @objc private func mirrorPressed() { update { $0.recordingCameraMirror.toggle() } }
+    @objc private func shapePressed() {
+        update { $0.recordingCameraShape = $0.recordingCameraShape == .circle ? .roundedRect : .circle }
+    }
+
     @objc private func sizeChanged() { update { $0.recordingCameraSize = CameraSize.allCases[self.size.selectedIndex] } }
     @objc private func offPressed() { onTurnOff?() }
 

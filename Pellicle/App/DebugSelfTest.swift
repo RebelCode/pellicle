@@ -1410,7 +1410,7 @@ enum DebugSelfTest {
         let skipped = Task { await NamePromptPanel.ask(defaultName: "Default", fileExtension: "png", thumbnail: nil, on: NSScreen.screens[0]) }
         let second = await waitFor(2, { NamePromptPanel.debugCurrent })
         second?.debugType("ignored", confirm: false)
-        check("Don't Save returns nothing", await skipped.value == nil, "")
+        check("Skip returns nothing", await skipped.value == nil, "")
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-modes-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
