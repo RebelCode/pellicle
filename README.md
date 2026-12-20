@@ -28,8 +28,9 @@
 - Pin any capture as an always-on-top window: scale or fade it with the trackpad, nudge it with the arrow keys, copy its text, lock it in place, and hide or close every pin with one shortcut.
 - History of recent captures grouped by day, with search that reads the text inside your screenshots, filters for screenshots, recordings and GIFs, and undo for deletes. The menu bar menu lists the latest ones.
 - Global shortcuts for every action and a `pellicle://` URL scheme for automation.
+- Updates itself: Pellicle checks for a new signed release once a day, or whenever you pick Check for Updates in the menu bar.
 
-Pellicle runs entirely on your Mac, offline.
+Pellicle runs entirely on your Mac. Its one network request is the daily update check, which you can turn off in Settings › General.
 
 ![Beautify panel](docs/images/editor-beautify.png)
 
@@ -47,7 +48,7 @@ scripts/build.sh
 open build/Pellicle.app
 ```
 
-`scripts/build.sh` produces a Release build in `build/Pellicle.app`. Set `CONFIGURATION=Debug` for a debug build. `NOTARY_PROFILE=<profile> scripts/release.sh` builds a signed, notarised DMG with a Developer ID certificate.
+`scripts/build.sh` produces a Release build in `build/Pellicle.app`. Set `CONFIGURATION=Debug` for a debug build. `NOTARY_PROFILE=<profile> scripts/release.sh [release-notes.md]` builds a signed, notarised DMG with a Developer ID certificate, then signs it with the Sparkle update key in your login Keychain and writes `build/appcast.xml`; attach both to the GitHub release, and raise `CURRENT_PROJECT_VERSION` for every release so the app sees it as new.
 
 `scripts/shot.sh <app-path> <out-dir> <name> <pellicle-url> [wait-seconds] [app arguments]` screenshots the windows a debug route opens in a Debug build, for example `scripts/shot.sh build/Pellicle.app shots settings pellicle://debug/settings 2 -appearance dark`. It runs that copy with `-pellicleQuiet YES`, which keeps it behind other windows and never active, skips the hotkeys and menu bar icon, and keeps its settings, history and caches in a temporary folder, so it runs beside an installed Pellicle without touching it.
 
