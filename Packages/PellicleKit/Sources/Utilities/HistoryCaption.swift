@@ -13,6 +13,37 @@ public enum HistoryCaption {
         }
     }
 
+    /// The record's name in the Recent Captures menu: "Screenshot", "Annotated Screenshot", "Recording" or "GIF".
+    public static func kind(of record: HistoryRecord) -> String {
+        switch record.kind {
+        case .image: record.editedAt == nil ? "Screenshot" : "Annotated Screenshot"
+        case .video: record.isGIF ? "GIF" : "Recording"
+        }
+    }
+
+    /// The line under the name in the Recent Captures menu. Screenshots add their size; a recording's length sits
+    /// on its preview, and its stored size is the poster frame's, so it shows its age alone.
+    public static func menuDetail(for record: HistoryRecord, now: Date, calendar: Calendar = .current) -> String {
+        let age = age(of: record.createdAt, now: now, calendar: calendar)
+        return record.kind == .image ? "\(age) \u{00B7} \(size(of: record))" : age
+    }
+
+    /// "Just now", "5 min ago", "3 hr ago", "Yesterday", "4 days ago", then the date: "Dec 12", with the year when it isn't this one.
+    public static func age(of date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return "Just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+        if calendar.isDate(date, inSameDayAs: now) { return "\(Int(seconds / 3600)) hr ago" }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if days == 1 { return "Yesterday" }
+        if days < 7 { return "\(days) days ago" }
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        if calendar.component(.year, from: date) != calendar.component(.year, from: now) { style = style.year() }
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return date.formatted(style.locale(calendar.locale ?? .current))
+    }
+
     public static func size(of record: HistoryRecord) -> String {
         Dimensions.pixels(record.pixelWidth, record.pixelHeight)
     }
