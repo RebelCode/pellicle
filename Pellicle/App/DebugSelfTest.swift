@@ -44,6 +44,7 @@ enum DebugSelfTest {
             case "modes": await modes()
             case "integrity": await integrity()
             case "freeze": await freeze()
+            case "video-backdrop": await videoBackdrop()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -116,6 +117,111 @@ enum DebugSelfTest {
         guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
         return size
+    }
+
+    // MARK: Video backdrop
+
+    /// sRGB bytes of one pixel, top-left origin.
+    private static func rgb(_ image: CGImage, _ x: Int, _ y: Int) -> [Int] {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [-1, -1, -1] }
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return bytes.prefix(3).map(Int.init)
+    }
+
+    private static func near(_ pixel: [Int], _ color: RGBAColor, within tolerance: Int = 24) -> Bool {
+        let target = [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
+        return zip(pixel, target).allSatisfy { abs($0 - $1) <= tolerance }
+    }
+
+    private static func videoFrame(_ url: URL, at seconds: Double, composition: AVVideoComposition? = nil) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.videoComposition = composition
+        return try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+    }
+
+    /// The backdrop on the preview and on MP4 and GIF exports: canvas size, background in the padding, rounded corners,
+    /// the recording in the opening, and nothing left once it's switched off.
+    private static func videoBackdrop() async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-selftest-backdrop-\(UUID().uuidString)", isDirectory: true)
+        let source = folder.appendingPathComponent("source.mp4")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 2, to: source, size: CGSize(width: 640, height: 400), scene: true)
+        } catch {
+            return check("synthetic video", false, error.localizedDescription)
+        }
+        guard let editor = await VideoEditorWindowController.open(url: source, focus: false) else { return check("editor opens", false, "") }
+        defer { editor.window?.close() }
+        let model = editor.model
+        check("off by default", !model.backdrop.enabled && model.player.currentItem?.videoComposition == nil, "")
+
+        let green = RGBAColor(hex: 0x37B37E)
+        model.backdrop = BeautifyStyle(enabled: true, padding: 40, background: .solid(green), cornerRadius: 16, shadow: false, aspect: .auto)
+        check("canvas adds the padding", model.canvasSize == CGSize(width: 720, height: 480), "\(model.canvasSize)")
+        let preview = await waitFor(5) { model.player.currentItem?.videoComposition }
+        check("preview composites the backdrop", preview?.renderSize == CGSize(width: 720, height: 480), "\(preview?.renderSize ?? .zero)")
+        if let preview, let frame = await videoFrame(source, at: 0.5, composition: preview) {
+            check("preview frame is framed", frame.width == 720 && near(rgb(frame, 4, 4), green) && !near(rgb(frame, 360, 240), green),
+                  "corner \(rgb(frame, 4, 4)) centre \(rgb(frame, 360, 240))")
+        } else {
+            check("preview frame is framed", false, "no frame")
+        }
+
+        model.format = .mp4
+        model.shortSide = 0
+        let mp4 = folder.appendingPathComponent("framed.mp4")
+        let exported = await model.debugExport(to: mp4)
+        let size = await videoSize(mp4)
+        check("mp4 exports at the canvas size", exported && size == CGSize(width: 720, height: 480), "\(size ?? .zero)")
+        if let frame = await videoFrame(mp4, at: 0.5) {
+            check("mp4 padding shows the background", near(rgb(frame, 4, 4), green) && near(rgb(frame, 715, 475), green),
+                  "\(rgb(frame, 4, 4)) \(rgb(frame, 715, 475))")
+            check("mp4 corners are rounded", near(rgb(frame, 41, 41), green), "\(rgb(frame, 41, 41))")
+            check("mp4 recording fills the opening", !near(rgb(frame, 44, 240), green) && !near(rgb(frame, 360, 240), green),
+                  "\(rgb(frame, 44, 240)) \(rgb(frame, 360, 240))")
+        } else {
+            check("mp4 frame", false, "unreadable")
+        }
+
+        model.setTrimStart(0.5)
+        let trimmed = folder.appendingPathComponent("trimmed.mp4")
+        let trimmedOK = await model.debugExport(to: trimmed)
+        let trimmedLength = (try? await AVURLAsset(url: trimmed).load(.duration).seconds) ?? 0
+        let trimmedSize = await videoSize(trimmed)
+        check("trimmed mp4 keeps the backdrop", trimmedOK && abs(trimmedLength - model.trim.length) < 0.1 && trimmedSize == CGSize(width: 720, height: 480),
+              String(format: "%.2fs of %.2fs", trimmedLength, model.trim.length))
+        model.resetTrim()
+
+        var portrait = model.backdrop
+        portrait.aspect = .story
+        model.backdrop = portrait
+        let ratio = model.canvasSize.width / model.canvasSize.height
+        check("9:16 shapes the canvas", abs(ratio - 9.0 / 16.0) < 0.005, "\(model.canvasSize)")
+        model.format = .gif
+        model.gifWidth = 360
+        let gif = folder.appendingPathComponent("framed.gif")
+        let gifOK = await model.debugExport(to: gif)
+        let image = CGImageSourceCreateWithURL(gif as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        let expected = model.gifSize
+        if let image {
+            check("gif exports at its size", gifOK && image.width == expected.width && image.height == expected.height, "\(image.width)x\(image.height), expected \(expected.width)x\(expected.height)")
+            check("gif is framed", near(rgb(image, 3, 3), green, within: 32) && near(rgb(image, 3, image.height / 2), green, within: 32)
+                    && !near(rgb(image, image.width / 2, image.height / 2), green, within: 32),
+                  "corner \(rgb(image, 3, 3)) centre \(rgb(image, image.width / 2, image.height / 2))")
+        } else {
+            check("gif exports at its size", false, "unreadable")
+        }
+
+        var off = model.backdrop
+        off.enabled = false
+        model.backdrop = off
+        let cleared = await waitFor(3) { model.player.currentItem?.videoComposition == nil ? true : nil }
+        check("switching off clears the preview", cleared == true && model.canvasSize == model.pixelSize, "\(model.canvasSize)")
     }
 
     // MARK: Recording

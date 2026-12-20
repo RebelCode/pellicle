@@ -479,7 +479,7 @@ struct BeautifyBackgroundFill: View {
     }
 }
 
-private struct BackdropTile: View {
+struct BackdropTile: View {
     let background: BeautifyStyle.Background
     let title: String
     let isSelected: Bool
@@ -509,7 +509,7 @@ private struct BackdropTile: View {
     }
 }
 
-private struct ChoosePictureTile: View {
+struct ChoosePictureTile: View {
     let action: () -> Void
     @State private var isHovering = false
 
@@ -532,7 +532,7 @@ private struct ChoosePictureTile: View {
     }
 }
 
-private struct ColourSwatch: View {
+struct ColourSwatch: View {
     let background: BeautifyStyle.Background
     let isSelected: Bool
     let action: () -> Void
@@ -564,28 +564,44 @@ private struct ColourSwatch: View {
 
 // MARK: Aspect and position controls
 
-private struct AspectChip: View {
+struct AspectChip: View {
     let aspect: BeautifyStyle.Aspect
     let customRatio: CGSize
     let isSelected: Bool
+    /// Glyph over title, for a single row of narrow chips.
+    var stacked = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                glyph.frame(width: 14, height: 14)
-                Text(aspect.title)
-                    .font(Design.Typography.caption.font)
-                    .lineLimit(1)
+            Group {
+                if stacked {
+                    VStack(spacing: 3) {
+                        glyph.frame(width: 14, height: 14)
+                        title
+                    }
+                    .frame(height: Design.ControlHeight.small + 16)
+                } else {
+                    HStack(spacing: 6) {
+                        glyph.frame(width: 14, height: 14)
+                        title
+                    }
+                    .frame(height: Design.ControlHeight.small)
+                }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: Design.ControlHeight.small)
             .contentShape(Rectangle())
         }
         .buttonStyle(SegmentButtonStyle(isSelected: isSelected))
         .help(aspect == .auto ? "Fit the image" : aspect == .custom ? "Your own ratio" : "\(aspect.title) canvas")
         .accessibilityLabel(aspect == .auto ? "Automatic aspect ratio" : aspect.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var title: some View {
+        Text(aspect.title)
+            .font(Design.Typography.caption.font)
+            .lineLimit(1)
     }
 
     @ViewBuilder private var glyph: some View {
