@@ -43,6 +43,7 @@ enum DebugSelfTest {
             case "beautify": beautify()
             case "modes": await modes()
             case "integrity": await integrity()
+            case "freeze": await freeze()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1434,6 +1435,87 @@ enum DebugSelfTest {
         let readable = files.filter { Capture(contentsOf: folder.appendingPathComponent($0))?.image?.width == image.width }
         check("Area and Save writes every format", files.count == ImageFormat.allCases.count && readable.count == files.count, files.joined(separator: ", "))
         check("Area and Save skips Quick Access", quickAccessPanels.count == panelsBefore, "\(quickAccessPanels.count - panelsBefore) new")
+    }
+
+    // MARK: Frozen frame
+
+    /// Opens the area overlay on a real frozen frame. The overlay window, as the window server composites it, must be
+    /// the frame under the dim with nothing moved, and the app may only take focus and give it back while it's up.
+    private static func freeze() async {
+        let settings = SettingsStore.shared
+        settings.freezeScreen = true
+        guard Permissions.hasScreenRecording else { return check("screen recording", false, "missing, nothing to freeze") }
+        let screen = NSScreen.screens[0]
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
+            return check("display", false, "no SCDisplay for the main screen")
+        }
+        info("screen", "frame \(screen.frame) visible \(screen.visibleFrame) safe top \(screen.safeAreaInsets.top) scale \(screen.backingScaleFactor)")
+        let live = await shot(SCContentFilter(display: display, excludingWindows: []), size: display.frame.size)
+
+        // Text capture can't pick windows, so the dim covers the whole display and nothing is highlighted.
+        let focusBefore = QuietMode.focusRequests.count
+        let task = Task { await AreaSelectionOverlay.select(purpose: .text, activating: true) }
+        guard let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }),
+              let overlay = AreaSelectionOverlay.active else {
+            task.cancel()
+            return check("overlay opens", false, "no overlay panel")
+        }
+        await pause(0.6)
+        check("the overlay covers the display", panel.frame == screen.frame, "\(panel.frame)")
+        guard let snapshot = overlay.snapshots[screen.displayID], overlay.isFrozen else {
+            overlay.cancel()
+            _ = await task.value
+            return check("the overlay shows a frozen frame", false, "no snapshot")
+        }
+        check("the frozen frame has the display's pixels", snapshot.width == Int(display.frame.width * screen.backingScaleFactor)
+            && snapshot.height == Int(display.frame.height * screen.backingScaleFactor), "\(snapshot.width)x\(snapshot.height)")
+        let windows = (try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false))?.windows ?? []
+        var shown: CGImage?
+        if let window = windows.first(where: { $0.windowID == CGWindowID(panel.windowNumber) }) {
+            shown = await shot(SCContentFilter(desktopIndependentWindow: window), size: window.frame.size)
+        }
+        let chrome = chromeRects(panel.overlayView, mouse: Displays.globalPoint(fromAppKit: overlay.mouse))
+        overlay.cancel()
+        _ = await task.value
+
+        guard let shown else { return check("overlay window captured", false, "no image of the overlay window") }
+        let drawn = FrameDiff.compare(shown, snapshot, dim: 0.38, scale: screen.backingScaleFactor, ignoring: chrome)
+        check("the overlay draws the frozen frame in place under the dim", drawn.matches, drawn.summary)
+        let shifted = FrameDiff.compare(shown, FrameDiff.shifted(snapshot, down: 33 * screen.backingScaleFactor), dim: 0.38,
+                                        scale: screen.backingScaleFactor, ignoring: chrome)
+        check("control: a frame 33 pt off fails the comparison", !shifted.matches, shifted.summary)
+        if let live {
+            let frozen = FrameDiff.compare(snapshot, live, dim: 0, scale: screen.backingScaleFactor, ignoring: [])
+            check("the frozen frame lines up with the live screen", frozen.offset == (0, 0), frozen.summary)
+        }
+
+        let focus = QuietMode.focusRequests.dropFirst(focusBefore)
+        let described = focus.map { "\($0.request) \($0.overlayShown ? "over" : "without") overlay" }.joined(separator: ", ")
+        check("Pellicle takes focus only once the overlay is up", focus.first?.request == "activate" && focus.first?.overlayShown == true, described)
+        let handBack = focus.first { $0.request == "hand back" }
+        check("focus goes back before the overlay comes down", handBack?.overlayShown == true, described)
+        check("the overlay is gone once selection returns", !NSApp.windows.contains { $0 is OverlayPanel && $0.isVisible }, "")
+    }
+
+    /// The overlay's floating chrome and the crosshair through the mouse, in global top-left points, which draw over the frame.
+    private static func chromeRects(_ view: NSView, mouse: CGPoint) -> [CGRect] {
+        let height = view.bounds.height
+        let floating = view.subviews.filter { !$0.isHidden && $0.frame != view.bounds }.map { subview in
+            CGRect(x: subview.frame.minX, y: height - subview.frame.maxY, width: subview.frame.width, height: subview.frame.height).insetBy(dx: -12, dy: -12)
+        }
+        let crosshair = [CGRect(x: 0, y: mouse.y - 3, width: view.bounds.width, height: 6), CGRect(x: mouse.x - 3, y: 0, width: 6, height: height)]
+        return floating + crosshair
+    }
+
+    private static func shot(_ filter: SCContentFilter, size: CGSize) async -> CGImage? {
+        let configuration = SCStreamConfiguration()
+        let scale = CGFloat(filter.pointPixelScale)
+        configuration.width = Int(size.width * scale)
+        configuration.height = Int(size.height * scale)
+        configuration.showsCursor = false
+        configuration.captureResolution = .best
+        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }
 
     // MARK: Area selection

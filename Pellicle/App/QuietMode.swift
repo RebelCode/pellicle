@@ -54,6 +54,13 @@ enum QuietMode {
     }
 
     #if DEBUG
+    /// Every activation the app asked for, and whether an area overlay was on screen at that moment, for the self-tests.
+    private(set) static var focusRequests: [(request: String, overlayShown: Bool)] = []
+
+    fileprivate static func recordFocus(_ request: String) {
+        focusRequests.append((request, NSApp.windows.contains { $0 is OverlayPanel && $0.isVisible }))
+    }
+
     /// Shows a window without putting it over anything: child windows stay just above their parent,
     /// everything else goes to the back of the normal level, where screencapture -l still sees it.
     fileprivate static func sendBack(_ window: NSWindow) {
@@ -89,11 +96,14 @@ fileprivate extension NSWindow {
 }
 
 fileprivate extension NSApplication {
-    @objc func quiet_activate() {}
+    @objc func quiet_activate() { QuietMode.recordFocus("activate") }
     @objc func quiet_activateIgnoringOtherApps(_ flag: Bool) {}
 }
 
 fileprivate extension NSRunningApplication {
-    @objc(quiet_activateWithOptions:) nonisolated func quiet_activate(options: UInt) -> Bool { false }
+    @objc(quiet_activateWithOptions:) nonisolated func quiet_activate(options: UInt) -> Bool {
+        MainActor.assumeIsolated { QuietMode.recordFocus("hand back") }
+        return false
+    }
 }
 #endif

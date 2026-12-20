@@ -129,7 +129,9 @@ final class AreaSelectionOverlay {
     private static var current: AreaSelectionOverlay?
 
     /// Takes the frozen frame before anything else, so open menus and hover states are still on screen,
-    /// then activates Pellicle for the overlay when `activating` and hands focus back afterwards.
+    /// then activates Pellicle for the overlay when `activating` and hands focus back afterwards. Both focus
+    /// changes happen while the overlay covers the screen: the app that loses focus redraws its windows as
+    /// inactive, and seen around a frozen frame that still shows them active, the screen would jump.
     static func select(purpose: SelectionPurpose, activating: Bool) async -> AreaSelection? {
         guard current == nil else { return nil }
         return await run(AreaSelectionOverlay(purpose: purpose), activating: activating)
@@ -157,13 +159,30 @@ final class AreaSelectionOverlay {
             overlay.hasFrozenFrame = !overlay.snapshots.isEmpty
         }
         let previous = activating ? NSWorkspace.shared.frontmostApplication : nil
-        if activating { NSApp.activate() }
-        let result = await withCheckedContinuation { overlay.begin($0) }
-        current = nil
-        if let previous, previous != NSRunningApplication.current {
-            previous.activate(options: [])
+        let result = await withCheckedContinuation { continuation in
+            overlay.begin(continuation)
+            if activating {
+                CATransaction.flush()
+                NSApp.activate()
+            }
         }
+        if let previous, previous != NSRunningApplication.current {
+            await handBackFocus(to: previous)
+        }
+        overlay.close()
+        current = nil
         return result
+    }
+
+    /// Gives focus back and waits, briefly, for that app to be in front and to have redrawn its windows as active,
+    /// so the overlay lifts off a screen that looks like the frame it was showing.
+    private static func handBackFocus(to app: NSRunningApplication) async {
+        app.activate(options: [])
+        let deadline = Date().addingTimeInterval(0.3)
+        while NSWorkspace.shared.frontmostApplication != app, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(8))
+        }
+        try? await Task.sleep(for: .milliseconds(34))
     }
 
     private enum Drag {
@@ -664,9 +683,14 @@ final class AreaSelectionOverlay {
         }
         copiedTask?.cancel()
         if managesCursor { NSCursor.pop() }
+        panels.forEach { $0.ignoresMouseEvents = true }
+        continuation.resume(returning: result)
+    }
+
+    /// Takes the panels down once focus is back where it was.
+    private func close() {
         panels.forEach { $0.orderOut(nil) }
         panels = []
-        continuation.resume(returning: result)
     }
 }
 
