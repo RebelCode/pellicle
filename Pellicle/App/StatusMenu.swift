@@ -14,6 +14,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let previews = RecentPreviews()
     /// The items showing each recent capture, which take its picture once it has loaded.
     private var previewItems: [UUID: [NSMenuItem]] = [:]
+    private let updateItem = NSMenuItem(title: "Check for Updates\u{2026}", action: nil, keyEquivalent: "")
     private static let recentLimit = 8
 
     override init() {
@@ -75,6 +76,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             NSApp.activate()
             AboutWindowController.show()
         })
+        let updateAction = MenuAction { Updater.shared.checkForUpdates() }
+        updateItem.target = updateAction
+        updateItem.action = #selector(MenuAction.run)
+        updateItem.representedObject = updateAction
+        menu.addItem(updateItem)
         menu.addItem(.separator())
         let settingsItem = menuItem(title: "Settings\u{2026}") {
             AppCoordinator.shared.perform(.openSettings, userInitiated: true)
@@ -102,6 +108,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         rebuildTimer()
         rebuildRecent()
         rebuildPins()
+        refreshUpdateItem()
+    }
+
+    private func refreshUpdateItem() {
+        let updater = Updater.shared
+        updateItem.isEnabled = updater.canCheck
+        updateItem.title = updater.waitingVersion == nil ? "Check for Updates\u{2026}" : "Update Available\u{2026}"
+        updateItem.subtitle = updater.waitingVersion.map { "Version \($0)" }
     }
 
     /// One item per delay; the one picked last is ticked and carries the Self-Timer shortcut.

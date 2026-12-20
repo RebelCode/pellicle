@@ -45,6 +45,7 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "recent": await recentMenu()
+            case "settings": updateSettings()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1226,6 +1227,28 @@ enum DebugSelfTest {
         settings.beautifyPresets = library
         let reloaded = SettingsStore(defaults: QuietMode.settingsDefaults).beautifyPresets
         check("presets persist", reloaded == library && reloaded.defaultPreset?.name == "Launch", "\(reloaded.presets.map(\.name))")
+    }
+
+    // MARK: Settings
+
+    /// Updates: the feed and key ship in Info.plist, this launch never starts Sparkle, the toggle defaults on,
+    /// and the menu offers the check right under About.
+    private static func updateSettings() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let feed = info["SUFeedURL"] as? String
+        check("feed URL", feed == "https://github.com/jgalea/pellicle/releases/latest/download/appcast.xml", feed ?? "missing")
+        let key = (info["SUPublicEDKey"] as? String).flatMap { Data(base64Encoded: $0) }
+        check("public EdDSA key", key?.count == 32, "\(key?.count ?? 0) bytes")
+        check("automatic checks on without asking", info["SUEnableAutomaticChecks"] as? Bool == true, "\(info["SUEnableAutomaticChecks"] ?? "missing")")
+        check("checks daily", info["SUScheduledCheckInterval"] as? Int == 86400, "\(info["SUScheduledCheckInterval"] ?? "missing")")
+        let updater = Updater.shared
+        updater.start()
+        check("updater stays off in debug launches", !Updater.isAllowed && !updater.isRunning, "allowed \(Updater.isAllowed), running \(updater.isRunning)")
+        check("toggle defaults on", updater.checksAutomatically, "\(updater.checksAutomatically)")
+        let lines = StatusMenu().describe().components(separatedBy: "\n")
+        let about = lines.firstIndex(of: "About Pellicle")
+        let item = lines.firstIndex(of: "Check for Updates\u{2026}")
+        check("menu item under About", about != nil && item == about.map { $0 + 1 }, "about \(about ?? -1), item \(item ?? -1)")
     }
 
     private static func scrollCancel() async {
