@@ -178,18 +178,25 @@ public struct UploadDestination: Equatable, Sendable {
 /// Object names. Random ones by default, so a link can't be guessed from another one.
 public enum ObjectKey {
     public static let randomLength = 22
+    public static let tagLength = 6
     private static let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 
     /// 22 characters from 62, about 131 bits.
     public static func random<G: RandomNumberGenerator>(using generator: inout G) -> String {
-        String((0..<randomLength).map { _ in alphabet[Int.random(in: 0..<alphabet.count, using: &generator)] })
+        random(length: randomLength, using: &generator)
     }
 
     /// The key for a file: the prefix, then a random name or the file's own name made safe, then its extension.
+    /// A kept name ends in a short random tag, so an upload never replaces an object that's already there.
     public static func make<G: RandomNumberGenerator>(prefix: String, name: String?, fileExtension: String, using generator: inout G) -> String {
         let ext = String(fileExtension.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(8))
-        let base = name.map(sanitizedName).flatMap { $0.isEmpty ? nil : $0 } ?? random(using: &generator)
+        let kept = name.map(sanitizedName).flatMap { $0.isEmpty ? nil : $0 }
+        let base = kept.map { "\($0)-\(random(length: tagLength, using: &generator))" } ?? random(using: &generator)
         return sanitizedPrefix(prefix) + base + (ext.isEmpty ? "" : ".\(ext)")
+    }
+
+    private static func random<G: RandomNumberGenerator>(length: Int, using generator: inout G) -> String {
+        String((0..<length).map { _ in alphabet[Int.random(in: 0..<alphabet.count, using: &generator)] })
     }
 
     /// Folders with empty, "." and ".." parts dropped and control characters removed, ending in a slash.

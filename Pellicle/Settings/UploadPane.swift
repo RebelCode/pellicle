@@ -49,7 +49,7 @@ struct UploadPane: View {
                 TextField("Folder", text: $settings.uploadPrefix, prompt: Text("None"))
                 Toggle(isOn: $settings.uploadRandomNames) {
                     Text("Random file names")
-                    Text(settings.uploadRandomNames ? "Nobody can guess one link from another." : "Files keep their names, so their links can be guessed.")
+                    Text(settings.uploadRandomNames ? "Nobody can guess one link from another." : "Files keep their names, with a short random tag so nothing gets replaced.")
                 }
             } header: {
                 Text("Links")

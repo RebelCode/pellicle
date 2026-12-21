@@ -1,4 +1,16 @@
 import Foundation
+import UniformTypeIdentifiers
+
+public enum UploadContentType {
+    private static let shown: [UTType] = [.png, .jpeg, .gif, .webP, .heic, .heif, .tiff, .bmp, .mpeg4Movie, .quickTimeMovie]
+
+    /// Pictures and movies keep their type, so a link opens them in the browser. Anything else, such as an SVG
+    /// that could run script on the bucket's domain, is sent as plain bytes and downloads instead.
+    public static func forFile(extension fileExtension: String) -> String {
+        guard let type = UTType(filenameExtension: fileExtension.lowercased()), shown.contains(type) else { return "application/octet-stream" }
+        return type.preferredMIMEType ?? "application/octet-stream"
+    }
+}
 
 /// A request ready to send: method, address and every header but Host, which URLSession writes from the address.
 public struct SignedRequest: Sendable {

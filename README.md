@@ -98,7 +98,7 @@ Self-Timer, Record GIF and Capture Area and… (Copy, Save, Annotate, Pin) have 
 | `pellicle://quick-access?file=/path/to/file.mp4` | Add an image or a video to the Quick Access Overlay |
 | `pellicle://restore-recently-closed` | Bring back the last closed Quick Access card |
 | `pellicle://annotate?file=/path/to/image.png` | Open an image in the editor |
-| `pellicle://upload?file=/path/to/image.png` | Upload an image or a video to your storage and copy its link |
+| `pellicle://upload?file=/path/to/image.png` | Upload an image or a video to your storage and copy its link, once you confirm it on the toast |
 | `pellicle://open-history` | Open History |
 | `pellicle://open-settings?tab=recording` | Open Settings, on `general`, `shortcuts`, `capture`, `quick-access`, `recording`, `history` or `upload` |
 

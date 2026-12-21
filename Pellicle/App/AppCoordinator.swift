@@ -214,7 +214,11 @@ final class AppCoordinator {
             perform(.pin(capture), userInitiated: false)
         }
         if plan.upload {
-            UploadController.shared.upload(capture)
+            if lastActionUserInitiated {
+                UploadController.shared.upload(capture)
+            } else {
+                UploadController.shared.confirm(name: capture.fileURL?.lastPathComponent ?? "the capture") { UploadController.shared.upload(capture) }
+            }
         }
         return capture
     }

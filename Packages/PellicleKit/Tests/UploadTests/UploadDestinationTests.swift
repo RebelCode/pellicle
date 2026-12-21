@@ -93,11 +93,20 @@ struct ObjectKeyTests {
         #expect(ObjectKey.random(using: &one) == ObjectKey.random(using: &two))
     }
 
-    @Test func keptNamesAreMadeSafe() {
+    @Test func keptNamesAreMadeSafe() throws {
         var generator = Seeded(state: 1)
-        #expect(ObjectKey.make(prefix: "", name: "Pellicle 2026-12-21 at 10.00", fileExtension: "png", using: &generator) == "Pellicle-2026-12-21-at-10.00.png")
-        #expect(ObjectKey.make(prefix: "", name: "../../etc/passwd", fileExtension: "p/n g", using: &generator) == "etcpasswd.png")
+        let kept = ObjectKey.make(prefix: "", name: "Pellicle 2026-12-21 at 10.00", fileExtension: "png", using: &generator)
+        let tag = try #require(kept.wholeMatch(of: /Pellicle-2026-12-21-at-10\.00-([A-Za-z0-9]+)\.png/)).1
+        #expect(tag.count == ObjectKey.tagLength)
+        #expect(ObjectKey.make(prefix: "", name: "../../etc/passwd", fileExtension: "p/n g", using: &generator).wholeMatch(of: /etcpasswd-[A-Za-z0-9]{6}\.png/) != nil)
         #expect(ObjectKey.make(prefix: "", name: "日本", fileExtension: "gif", using: &generator).count == ObjectKey.randomLength + 4)
+    }
+
+    @Test func keptNamesNeverRepeat() {
+        var generator = SystemRandomNumberGenerator()
+        let keys = (0..<200).map { _ in ObjectKey.make(prefix: "", name: "favicon", fileExtension: "png", using: &generator) }
+        #expect(Set(keys).count == keys.count)
+        #expect(!keys.contains("favicon.png"))
     }
 
     @Test func prefixes() {
@@ -168,5 +177,17 @@ struct S3RequestTests {
         #expect(!request.url.absoluteString.contains("s3cr3t-value"))
         let other = S3Requests.put(key: "a.png", payloadHash: hash, contentType: "image/png", destination: destination, secret: "another", date: date)
         #expect(other.headers["Authorization"] != authorization)
+    }
+}
+
+struct UploadContentTypeTests {
+    @Test(arguments: [("png", "image/png"), ("JPG", "image/jpeg"), ("gif", "image/gif"), ("mp4", "video/mp4"), ("mov", "video/quicktime")])
+    func picturesAndMoviesKeepTheirType(ext: String, type: String) {
+        #expect(UploadContentType.forFile(extension: ext) == type)
+    }
+
+    @Test(arguments: ["svg", "html", "xml", "pdf", "", "exe"])
+    func anythingElseDownloads(ext: String) {
+        #expect(UploadContentType.forFile(extension: ext) == "application/octet-stream")
     }
 }

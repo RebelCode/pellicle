@@ -126,9 +126,16 @@ enum URLRouter {
             }
         case "restore-recently-closed": return .action(.restoreQuickAccess)
         case "upload":
-            // Uploads to the person's own storage, from the same image and movie files the other links open.
+            // Uploads to the person's own storage, from the same image and movie files the other links open, once
+            // they've confirmed it on the toast.
             switch file(.imageOrMovie) {
-            case .success(let url): return .run { UploadController.shared.upload(file: url, historyID: nil, name: url.deletingPathExtension().lastPathComponent) }
+            case .success(let url):
+                let name = url.deletingPathExtension().lastPathComponent
+                return .run {
+                    UploadController.shared.confirm(name: url.lastPathComponent) {
+                        UploadController.shared.upload(file: url, historyID: nil, name: name)
+                    }
+                }
             case .failure(let failure): return .invalid(describe(failure))
             case nil: return .invalid("it needs a file")
             }

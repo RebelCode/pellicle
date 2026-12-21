@@ -60,6 +60,19 @@ final class UploadController {
         start(id: historyID ?? UUID(), historyID: historyID, name: name, file: { file }) { _ in }
     }
 
+    /// For an upload a link or another app started: the toast names the file and the storage, and nothing goes
+    /// out unless its Upload button is clicked.
+    func confirm(name: String, then run: @escaping () -> Void) {
+        guard let destination = try? SettingsStore.shared.uploadDestination.resolve().get() else {
+            run()
+            return
+        }
+        HUD.show(
+            "Upload \u{201C}\(name)\u{201D} to \(destination.host)?", symbol: Design.Symbol.upload, duration: 10,
+            action: HUD.Action(title: "Upload", perform: run)
+        )
+    }
+
     func copyLink(_ link: URL) {
         let pasteboard = Self.pasteboard
         pasteboard.clearContents()
@@ -109,6 +122,7 @@ final class UploadController {
             running[id] = nil
             switch result {
             case .success(let uploaded):
+                progress?(1)
                 #if DEBUG
                 debugLastLink = uploaded.link
                 debugLastFailure = nil

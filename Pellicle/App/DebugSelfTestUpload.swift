@@ -69,7 +69,8 @@ extension DebugSelfTest {
         check("the card shows upload progress", shown?.title == "Uploading" && card.isBusy, "\(String(describing: shown))")
         let finished = await waitFor(10) { controller.isUploading(capture.id) ? nil : true } ?? false
         check("the upload finishes", finished, "")
-        check("progress reached 100%", controller.debugProgress.last == 1, "\(controller.debugProgress)")
+        let reported = await waitFor(2) { controller.debugProgress.last == 1 ? true : nil } ?? false
+        check("the transport reported progress up to 100%", reported, "\(controller.debugProgress)")
         let put = mock.seen.dropFirst(before).first { $0.method == "PUT" }
         let day = SigV4.dayStamp(Date())
         let authorization = put?.headers["authorization"] ?? ""
@@ -149,24 +150,47 @@ extension DebugSelfTest {
         // Kept names, when random names are off.
         settings.uploadRandomNames = false
         _ = await service.upload(file: file, name: "Team shot 1")
-        check("names are kept when asked, made safe", service.debugLastKey == "self test/Team-shot-1.png", service.debugLastKey ?? "nil")
+        let keptKey = service.debugLastKey ?? ""
+        _ = await service.upload(file: file, name: "Team shot 1")
+        check("names are kept when asked, made safe, with a tag so nothing is replaced",
+              keptKey.wholeMatch(of: /self test\/Team-shot-1-[A-Za-z0-9]{6}\.png/) != nil && service.debugLastKey != keptKey && mock.objects[keptKey] != nil, keptKey)
         settings.uploadRandomNames = true
 
-        // After capture, with no card: the link reaches History through the entry being written.
+        // Content types: pictures open in the browser, anything else downloads.
+        let pngType = mock.seen.last { $0.method == "PUT" && $0.status == 200 }?.headers["content-type"]
+        let svg = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-upload-\(UUID().uuidString).svg")
+        try? Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".utf8).write(to: svg)
+        _ = await service.upload(file: svg, name: nil)
+        let svgType = mock.seen.last { $0.method == "PUT" }?.headers["content-type"]
+        check("a PNG goes up as image/png and an SVG as plain bytes", pngType == "image/png" && svgType == "application/octet-stream", "\(pngType ?? "nil") \(svgType ?? "nil")")
+        try? FileManager.default.removeItem(at: svg)
+
+        // After a capture a link started, with no card: the toast asks first, then the link reaches History
+        // through the entry being written.
         let delivered = Capture(kind: .image(pattern(width: 120, height: 90), scale: 2))
         let deliveredBefore = mock.objects.count
+        let askedBefore = HUD.debugMessages.count
         await AppCoordinator.shared.deliver(delivered, then: .upload)
+        try? await Task.sleep(for: .milliseconds(600))
+        let asked = HUD.debugMessages.dropFirst(askedBefore).last ?? ""
+        check("control: a capture a link started doesn't upload until confirmed", mock.objects.count == deliveredBefore && asked.hasSuffix("to 127.0.0.1:\(port)?"), asked)
+        HUD.debugPerformAction()
         let landed = await waitFor(10) { HistoryStore.shared.record(for: delivered.id)?.upload != nil ? true : nil } ?? false
-        check("Upload as an after-capture action uploads and remembers the link", landed && mock.objects.count == deliveredBefore + 1, "")
+        check("confirmed, the after-capture upload lands and History remembers the link", landed && mock.objects.count == deliveredBefore + 1, "")
 
         // The URL route, behind the automation gate.
         let blocked = AutomationLink.evaluate(route: "upload", allowed: false) { true }
         check("the upload link is blocked with automation off", { if case .blocked = blocked { true } else { false } }(), "")
         let countBefore = mock.objects.count
         if case .run(let work) = URLRouter.automation(for: "upload", value: { $0 == "file" ? file.path : nil }, activate: false) {
+            let routeAskedBefore = HUD.debugMessages.count
             work()
+            try? await Task.sleep(for: .milliseconds(600))
+            let routeAsked = HUD.debugMessages.dropFirst(routeAskedBefore).last ?? ""
+            check("control: pellicle://upload asks before anything goes out", mock.objects.count == countBefore && routeAsked == "Upload \u{201C}\(file.lastPathComponent)\u{201D} to 127.0.0.1:\(port)?", routeAsked)
+            HUD.debugPerformAction()
             let routed = await waitFor(5) { mock.objects.count > countBefore ? true : nil } ?? false
-            check("pellicle://upload?file= uploads the file", routed, "")
+            check("pellicle://upload?file= uploads the file once confirmed", routed, "")
         } else {
             check("pellicle://upload?file= uploads the file", false, "no run")
         }

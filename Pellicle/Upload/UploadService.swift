@@ -1,6 +1,5 @@
 import Foundation
 import OSLog
-import UniformTypeIdentifiers
 import Upload
 
 /// Why an upload didn't happen, in words fit for a toast. Never carries a key, a signature or a presigned link.
@@ -87,7 +86,7 @@ final class UploadService {
         let key = ObjectKey.make(
             prefix: destination.prefix, name: settings.uploadRandomNames ? nil : name, fileExtension: file.pathExtension, using: &generator
         )
-        let contentType = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        let contentType = UploadContentType.forFile(extension: file.pathExtension)
         let sent = await send(
             { S3Requests.put(key: key, payloadHash: hash, contentType: contentType, destination: destination, secret: secretKey, date: $0) },
             file: file, destination: destination, secretKey: secretKey, progress: progress
