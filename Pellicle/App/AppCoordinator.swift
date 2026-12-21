@@ -51,6 +51,8 @@ final class AppCoordinator {
             RecordingController.shared.stop()
         case .togglePauseRecording:
             RecordingController.shared.togglePause()
+        case .toggleCameraFullFrame:
+            RecordingController.shared.toggleCameraFullFrame()
         case .openHistory:
             activate(if: userInitiated)
             HistoryWindowController.show()
@@ -59,6 +61,12 @@ final class AppCoordinator {
             SettingsWindowController.show()
         case .openFile(let url):
             openFile(url, userInitiated: userInitiated)
+        case .openClipboard:
+            switch ClipboardImage.read() {
+            case .file(let url): openFile(url, userInitiated: userInitiated)
+            case .image(let capture): perform(.annotate(capture), userInitiated: userInitiated)
+            case nil: HUD.show("No image on the clipboard", symbol: "doc.on.clipboard")
+            }
         case .annotate(let capture):
             activate(if: userInitiated)
             EditorWindowController.open(capture: capture, focus: userInitiated)
@@ -70,6 +78,12 @@ final class AppCoordinator {
             PinController.shared.closeAll()
         case .restoreQuickAccess:
             QuickAccessController.shared.restoreLast()
+        case .toggleQuickAccess:
+            QuickAccessController.shared.toggleHidden()
+        case .saveAllQuickAccess:
+            QuickAccessController.shared.saveAll()
+        case .closeAllQuickAccess:
+            QuickAccessController.shared.closeAll()
         case .editVideo(let url, let createdAt):
             activate(if: userInitiated)
             Task { await VideoEditorWindowController.open(url: url, createdAt: createdAt, focus: userInitiated) }

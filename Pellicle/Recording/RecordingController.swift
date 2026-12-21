@@ -50,6 +50,9 @@ final class RecordingController {
     @ObservationIgnored private var countdownWait = 0
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var clock = RecordingClock()
+    /// Watches the microphone's level for a mic that hears nothing; only fed while one is being recorded.
+    @ObservationIgnored private var silence = SilenceDetector()
+    @ObservationIgnored private var watchesSilence = false
     /// Set while a restart is resetting the file, so a second press waits its turn.
     @ObservationIgnored private var isBusy = false
     /// Bumped by every start and by cancelling a countdown; work from an older attempt stops at its next await.
@@ -123,6 +126,7 @@ final class RecordingController {
         guard state == .recording, !isBusy, let session else { return }
         session.pause()
         clock.pause(at: Date())
+        silence.pause()
         state = .paused
         refreshControls()
     }
@@ -131,6 +135,7 @@ final class RecordingController {
         guard state == .paused, !isBusy, let session else { return }
         session.resume()
         clock.run(at: Date())
+        silence.start(at: Self.uptime)
         state = .recording
         refreshControls()
     }
@@ -167,6 +172,7 @@ final class RecordingController {
             guard attempt == id, state == .countdown, self.session === session else { return }
             session.beginAfterRestart()
             clock.run(at: Date())
+            silence.start(at: Self.uptime)
             state = .recording
             frame?.apply(.recording)
             controls?.present()
@@ -232,6 +238,7 @@ final class RecordingController {
         closeCamera()
         let bubble = CameraBubbleWindow(globalArea: area, deviceID: device?.id)
         bubble.onChange = { [weak self] in self?.setupPanel?.refresh() }
+        Hotkeys.setCameraHotkeyActive(true)
         bubble.onTurnOff = { [weak self] in
             self?.settings.recordingCamera = false
             self?.closeCamera()
@@ -245,6 +252,12 @@ final class RecordingController {
     private func closeCamera() {
         bubble?.dismiss()
         bubble = nil
+        Hotkeys.setCameraHotkeyActive(false)
+    }
+
+    /// Switches the camera between its bubble and filling the whole recorded area, during setup or recording.
+    func toggleCameraFullFrame() {
+        bubble?.setFullFrame(!(bubble?.isFullFrame ?? true), animated: true)
     }
 
     /// Ends the setup step: a format starts the recording, nil cancels it.
@@ -372,7 +385,10 @@ final class RecordingController {
         let keystrokesAllowed = KeystrokeAccess.isGranted
         #endif
         if settings.recordingKeystrokes && keystrokesAllowed {
-            let window = KeystrokeOverlayWindow(globalArea: job.rect, mode: settings.recordingKeystrokeMode)
+            let window = KeystrokeOverlayWindow(
+                globalArea: job.rect, mode: settings.recordingKeystrokeMode, position: settings.recordingKeystrokePosition,
+                size: settings.recordingKeystrokeSize, style: settings.recordingKeystrokeStyle
+            )
             window.start()
             keys = window
             if window.windowNumber > 0 { keptWindows.insert(CGWindowID(window.windowNumber)) }
@@ -413,8 +429,9 @@ final class RecordingController {
 
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-        configuration.width = evenPixels(area.width * scale)
-        configuration.height = evenPixels(area.height * scale)
+        let size = settings.recordingResolution.outputSize(points: area.size, scale: scale)
+        configuration.width = size.width
+        configuration.height = size.height
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(settings.recordingFPS))
         configuration.queueDepth = 6
         configuration.showsCursor = settings.recordingShowCursor
@@ -432,11 +449,17 @@ final class RecordingController {
         let options = StreamRecorder.Options(
             width: configuration.width, height: configuration.height, fps: settings.recordingFPS,
             codec: settings.recordingCodec == .hevc ? .hevc : .h264,
-            systemAudio: configuration.capturesAudio, microphone: configuration.captureMicrophone
+            systemAudio: configuration.capturesAudio, microphone: configuration.captureMicrophone,
+            mono: settings.recordingMonoAudio, microphoneChannels: microphone.map { Microphones.channelCount(of: $0.id) } ?? 1
         )
+        #if DEBUG
+        debugLastConfiguration = configuration
+        debugLastOptions = options
+        #endif
         func makeSession() throws -> RecordingSession {
-            let session = try RecordingSession(url: url, options: options) { [weak self] level in
+            let session = try RecordingSession(url: url, options: options, gif: job.gif) { [weak self] level in
                 self?.controls?.setLevel(level)
+                self?.silence.hear(level, at: Self.uptime)
             }
             session.onUnexpectedStop = { [weak self] in
                 guard let self, attempt == id else { return }
@@ -491,6 +514,9 @@ final class RecordingController {
         clock = RecordingClock()
         clock.run(at: Date())
         elapsedSeconds = 0
+        watchesSilence = microphone != nil && settings.recordingSilenceWarning
+        silence = SilenceDetector()
+        silence.start(at: Self.uptime)
         timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -504,7 +530,10 @@ final class RecordingController {
             HUD.show("Keystrokes need Input Monitoring", symbol: "keyboard")
         }
         guard let overlay else { return }
-        overlay.obstacle = { [weak self] in self?.bubble?.frame }
+        overlay.obstacle = { [weak self] in
+            guard let bubble = self?.bubble, !bubble.isFullFrame else { return nil }
+            return bubble.frame
+        }
         #if DEBUG
         if debugKeystrokesWithoutAccess {
             keystrokeOverlay = overlay
@@ -560,6 +589,7 @@ final class RecordingController {
     private func refreshControls() {
         guard isCapturing else { return }
         controls?.update(elapsed: clock.elapsed(at: Date()), paused: state == .paused)
+        if watchesSilence { controls?.setMicrophoneSilent(silence.isSilent(at: Self.uptime)) }
         let style: RecordingFrameWindow.Style = state == .paused ? .paused : .recording
         if frame?.style != style { frame?.apply(style) }
     }
@@ -609,11 +639,11 @@ final class RecordingController {
         job = nil
         clock = RecordingClock()
         elapsedSeconds = 0
+        watchesSilence = false
+        silence = SilenceDetector()
     }
 
-    private func evenPixels(_ value: CGFloat) -> Int {
-        max(2, Int(value.rounded()) / 2 * 2)
-    }
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
         let intersection = a.intersection(b)
@@ -630,6 +660,35 @@ final class RecordingController {
     @ObservationIgnored var debugOnlyKeptWindows = false
     @ObservationIgnored var debugIncludedWindows: [String] = []
     var debugBubble: CameraBubbleWindow? { bubble }
+    @ObservationIgnored private(set) var debugLastConfiguration: SCStreamConfiguration?
+    @ObservationIgnored private(set) var debugLastOptions: StreamRecorder.Options?
+    var debugControls: RecordingControlsPanel? { controls }
+    var debugFrame: RecordingFrameWindow? { frame }
+
+    /// Feeds the silence check as if the microphone sent this level `secondsAgo` before now, for tests without a mic.
+    func debugWatchSilence(startedSecondsAgo: TimeInterval) {
+        watchesSilence = true
+        silence = SilenceDetector()
+        silence.start(at: Self.uptime - startedSecondsAgo)
+        refreshControls()
+    }
+
+    func debugHear(_ level: Float) {
+        silence.hear(level, at: Self.uptime)
+        refreshControls()
+    }
+
+    /// Ends the recording the way a crash would: the stream stops and the file is never closed. Returns its folder.
+    func debugAbandon() async -> URL? {
+        guard isCapturing, let session else { return nil }
+        let folder = session.debugWorkFolder
+        attempt &+= 1
+        state = .finishing
+        teardown()
+        await session.debugAbandon()
+        state = .idle
+        return folder
+    }
     var debugKeystrokeOverlay: KeystrokeOverlayWindow? { keystrokeOverlay }
     var debugNotificationCenter: SCRunningApplication? {
         get async { await notificationCenter() }

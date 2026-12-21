@@ -1,9 +1,11 @@
 import AppKit
+import Annotation
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LayerImages.allow(LayerPictures.directory)
         #if DEBUG
         switch UserDefaults.standard.string(forKey: "appearance") {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -24,8 +26,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OutputService.shared.deleteOldCacheFiles()
         ScreenAccess.shared.refresh()
         HistoryStore.shared.load()
+        Task { await RecordingRecovery.recoverAll() }
         OnboardingWindowController.showIfNeeded()
         Updater.shared.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopCover.shared.set(false)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

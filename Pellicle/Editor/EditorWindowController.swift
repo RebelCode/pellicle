@@ -13,6 +13,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     let model: EditorModel
     let canvas: EditorCanvasView
+    private var pinRefresh: Task<Void, Never>?
     #if DEBUG
     /// Stands in for the key window in self-tests, which run with Pellicle inactive.
     static weak var debugFrontmost: EditorWindowController?
@@ -119,7 +120,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             saveAs: { [weak self] in self?.saveAs() },
             saveDocument: { [weak self] in self?.saveAsDocument() },
             done: { [weak self] in self?.done() },
+            pin: { [weak self] in self?.pinImage() },
             fileForDragging: { [weak self] in self?.fileForDragging() },
+            print: { [weak self] in self?.printImage() },
             zoom: { [weak self] command in self?.canvas.perform(command) },
             crop: { [weak self] command in
                 switch command {
@@ -147,6 +150,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
                 guard let self else { return }
                 self.window?.subtitle = Self.subtitle(for: self.model)
                 self.window?.isDocumentEdited = self.model.hasUnexportedChanges
+                self.schedulePinRefresh()
                 self.observeDocument()
             }
         }
@@ -189,7 +193,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             item.view = NSHostingView(rootView: EditorToolsBar(model: model))
             item.label = "Tools"
         case Self.trailingItem:
-            item.view = NSHostingView(rootView: EditorTrailingBar(model: model))
+            item.view = NSHostingView(rootView: EditorTrailingBar(
+                model: model,
+                turn: { [weak self] turn in self?.canvas.turn(turn) },
+                share: { [weak self] view in self?.share(from: view) }
+            ))
             item.label = "Edit"
         default:
             return nil
@@ -238,6 +246,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             saveAs()
         case ([.command, .option], "s"):
             saveAsDocument()
+        case ([.command], "p"):
+            printImage()
         case ([.command], "c"):
             if model.selectedIDs.isEmpty { copyImage() } else { model.copySelection() }
         case ([.command, .shift], "c"):
@@ -262,6 +272,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             canvas.perform(.zoomIn)
         case ([.command], "-"):
             canvas.perform(.zoomOut)
+        case ([.command], "l"):
+            canvas.turn(.rotateLeft)
+        case ([.command], "r"):
+            canvas.turn(.rotateRight)
         case ([.command], "0"):
             canvas.perform(.fit)
         case ([.command], "1"):
@@ -270,6 +284,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             model.showsResize.toggle()
         case ([.command, .option], "i"):
             withAnimation(.snappy(duration: 0.22)) { model.sidebar = model.sidebar == .inspector ? nil : .inspector }
+        case ([.command, .option], "p"):
+            pinImage()
         case ([.command], "w"):
             window?.performClose(nil)
         case ([.command], "\r"):
@@ -293,6 +309,25 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         EditableDocuments.shared.save(model.document, rendered: rendered, baseImage: model.baseImage, for: model.capture)
         window?.isDocumentEdited = false
         return capture
+    }
+
+    /// Pins the image as it stands. The pin keeps following this editor: every edit shows on it as you make it.
+    func pinImage() {
+        guard let exported = exportCapture(), let image = exported.image else { return }
+        var capture = Capture(id: model.capture.id, kind: .image(image, scale: exported.scale), sourceRect: model.document.isPlain ? model.capture.sourceRect : nil, createdAt: model.capture.createdAt)
+        capture.isWindow = model.capture.isWindow
+        PinController.shared.pinOrUpdate(capture: capture)
+    }
+
+    /// Renders the document onto this capture's pins a moment after the last change, so they follow along.
+    private func schedulePinRefresh() {
+        pinRefresh?.cancel()
+        guard PinController.shared.hasPin(for: model.capture.id) else { return }
+        pinRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self, let image = model.exportImage() else { return }
+            PinController.shared.updatePins(for: model.capture.id, image: image, scale: model.document.scale)
+        }
     }
 
     func copyImage() {
@@ -382,6 +417,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         window?.close()
     }
 
+    func share(from view: NSView) {
+        guard let url = fileForDragging() else { return }
+        Sharing.show([url], from: view)
+    }
+
+    func printImage() {
+        guard let capture = exportCapture() else { return }
+        ImagePrinter.print(capture, title: model.name, from: window)
+    }
+
     func fileForDragging() -> URL? {
         guard let capture = exportCapture() else { return nil }
         let folder = OutputService.shared.cacheDirectory.appendingPathComponent("Editor-\(UUID().uuidString)", isDirectory: true)
@@ -426,6 +471,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     func windowWillClose(_ notification: Notification) {
         canvas.endTextEditing()
+        pinRefresh?.cancel()
+        // Closing without saving takes the live edits back off the pins, to what was last handed out.
+        if model.hasUnexportedChanges, PinController.shared.hasPin(for: model.capture.id) {
+            let kept = model.exportedDocument
+            if let image = AnnotationRenderer.render(kept, baseImage: model.baseImage) {
+                PinController.shared.updatePins(for: model.capture.id, image: image, scale: kept.scale)
+            }
+        }
         model.colorPanelTarget = nil
         Self.openControllers.removeAll { $0 === self }
         if Self.openControllers.isEmpty { ColorPanelBridge.shared.disconnect() }
