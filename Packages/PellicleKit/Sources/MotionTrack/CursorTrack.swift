@@ -38,10 +38,60 @@ public struct CursorTrack: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool { times.isEmpty }
 
-    /// A track whose arrays disagree in length came from a damaged file, so it's treated as missing.
-    public var isConsistent: Bool {
-        xs.count == times.count && ys.count == times.count && shapeIndices.count == times.count
-            && areaWidth > 0 && areaHeight > 0 && zip(times, times.dropFirst()).allSatisfy { $0 <= $1 }
+    /// The most a track can hold. The file sits on disk where anything can edit it, and the editor sizes buffers
+    /// and loops from these values, so a track past any of them is treated as damaged.
+    public struct Limits: Sendable {
+        public var maxDuration: Double
+        public var maxSamples: Int
+        public var maxClicks: Int
+        public var maxShapes: Int
+        /// Positions are fractions of the area; the pointer can leave it, but never by more than a few screens.
+        public var maxCoordinate: Double
+        public var maxArea: Double
+        public var maxShapeSide: Double
+        public var maxShapeBytes: Int
+
+        public static let standard = Limits(
+            maxDuration: 86_400, maxSamples: 86_400 * 120, maxClicks: 500_000, maxShapes: 256,
+            maxCoordinate: 16, maxArea: 100_000, maxShapeSide: 1_024, maxShapeBytes: 1 << 20
+        )
+    }
+
+    /// Bigger than a day of samples at 120 a second, which is the most `Limits.standard` lets through.
+    public static let maxFileBytes = 400_000_000
+
+    /// A track that's damaged, edited, or past the limits is treated as missing.
+    public var isConsistent: Bool { isValid(within: .standard) }
+
+    public func isValid(within limits: Limits) -> Bool {
+        guard times.count <= limits.maxSamples, clicks.count <= limits.maxClicks, shapes.count <= limits.maxShapes,
+              xs.count == times.count, ys.count == times.count, shapeIndices.count == times.count,
+              areaWidth.isFinite, areaHeight.isFinite, areaWidth > 0, areaHeight > 0,
+              areaWidth <= limits.maxArea, areaHeight <= limits.maxArea else { return false }
+        let time = 0...limits.maxDuration
+        let coordinate = -limits.maxCoordinate...limits.maxCoordinate
+        var previous = -Double.infinity
+        for index in times.indices {
+            let t = times[index]
+            guard time.contains(t), t >= previous, coordinate.contains(xs[index]), coordinate.contains(ys[index]),
+                  (-1..<shapes.count).contains(shapeIndices[index]) else { return false }
+            previous = t
+        }
+        let side = 0...limits.maxShapeSide
+        return clicks.allSatisfy { time.contains($0.time) && coordinate.contains($0.x) && coordinate.contains($0.y) }
+            && shapes.allSatisfy { shape in
+                shape.png.count <= limits.maxShapeBytes && shape.width > 0 && shape.height > 0
+                    && side.contains(shape.width) && side.contains(shape.height)
+                    && (0...shape.width).contains(shape.hotX) && (0...shape.height).contains(shape.hotY)
+            }
+    }
+
+    /// Whether the track belongs to a recording this long: nothing in it may come after the end, give or take
+    /// the last frame's worth of time.
+    public func fits(duration: Double) -> Bool {
+        guard duration.isFinite, duration > 0 else { return false }
+        let end = duration + 1
+        return (times.last ?? 0) <= end && clicks.allSatisfy { $0.time <= end }
     }
 
     public func encoded() throws -> Data {
@@ -52,7 +102,7 @@ public struct CursorTrack: Codable, Equatable, Sendable {
 
     /// Nil for a file from a newer version or one that doesn't hold together.
     public static func decode(_ data: Data) -> CursorTrack? {
-        guard let track = try? JSONDecoder().decode(CursorTrack.self, from: data),
+        guard data.count <= maxFileBytes, let track = try? JSONDecoder().decode(CursorTrack.self, from: data),
               track.version <= currentVersion, track.isConsistent else { return nil }
         return track
     }

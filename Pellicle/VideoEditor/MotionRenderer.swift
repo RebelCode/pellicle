@@ -151,7 +151,8 @@ nonisolated final class MotionRenderer: @unchecked Sendable {
     }
 
     fileprivate static func shape(from recorded: CursorShape) -> Shape? {
-        guard recorded.width > 0, recorded.height > 0, let image = CIImage(data: recorded.png) else { return nil }
+        guard recorded.width > 0, recorded.height > 0, let image = CIImage(data: recorded.png),
+              image.extent.width <= 4 * recorded.width + 1, image.extent.height <= 4 * recorded.height + 1 else { return nil }
         return Shape(image: image, size: CGSize(width: recorded.width, height: recorded.height), hotSpot: CGPoint(x: recorded.hotX, y: recorded.hotY))
     }
 }
@@ -168,36 +169,6 @@ extension MotionRenderer {
 
     @MainActor static var accentColor: CIColor {
         CIColor(color: NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue) ?? CIColor(red: 0, green: 0.48, blue: 1)
-    }
-
-    /// A Core Image composition that sends every frame of `asset` through whichever renderer `box` holds
-    /// at that moment, so playback picks up edits without rebuilding it. timeOffset maps composition time
-    /// back onto the recording, for a composition that starts at the trim's in point.
-    nonisolated static func videoComposition(for asset: AVAsset, box: Box, renderSize: CGSize, frameRate: Double, timeOffset: Double = 0) async throws -> AVMutableVideoComposition {
-        let applier: @Sendable (AVAsynchronousCIImageFilteringRequest) -> Void = { request in
-            let time = request.compositionTime.seconds + timeOffset
-            guard let renderer = box.renderer, !renderer.isIdle || request.renderSize != request.sourceImage.extent.size else {
-                request.finish(with: request.sourceImage, context: nil)
-                return
-            }
-            request.finish(with: renderer.render(request.sourceImage, at: time, renderSize: request.renderSize), context: nil)
-        }
-        nonisolated(unsafe) let asset = asset
-        nonisolated(unsafe) var made: AVMutableVideoComposition?
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            AVMutableVideoComposition.videoComposition(with: asset, applyingCIFiltersWithHandler: applier) { composition, error in
-                made = composition
-                if composition != nil {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: error ?? VideoExporter.ExportError.noVideo)
-                }
-            }
-        }
-        guard let composition = made else { throw VideoExporter.ExportError.noVideo }
-        composition.renderSize = renderSize
-        composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, frameRate.rounded())))
-        return composition
     }
 
     /// Holds the renderer playback draws with; edits swap it out from the main actor while frames render elsewhere.

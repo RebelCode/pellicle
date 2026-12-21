@@ -149,8 +149,14 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
                     continuation.resume(returning: nil)
                     return
                 }
-                let minimum = (self.lastVideoTime ?? .zero) + CMTime(value: 1, timescale: CMTimeScale(self.options.fps))
-                self.writer.endSession(atSourceTime: CMTimeMaximum(self.timeline.duration(at: time), minimum))
+                let frame = CMTime(value: 1, timescale: CMTimeScale(self.options.fps))
+                let end = CMTimeMaximum(self.timeline.duration(at: time), (self.lastVideoTime ?? .zero) + frame)
+                // A still screen sends no new frames, and with the pointer drawn in afterwards a moving pointer doesn't
+                // either. Repeating the last frame just before the end keeps the file running to the stop, not the last change.
+                if let lastFrame = self.lastFrame, let last = self.lastVideoTime, end - frame > last {
+                    self.appendVideo(lastFrame, at: end - frame)
+                }
+                self.writer.endSession(atSourceTime: end)
                 self.video.markAsFinished()
                 self.systemAudio?.markAsFinished()
                 self.microphone?.markAsFinished()

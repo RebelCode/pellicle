@@ -24,13 +24,21 @@ nonisolated enum MotionSidecar {
     private static func cleanURL(for video: URL) -> URL { folder(for: video).appendingPathComponent("clean.mp4") }
     private static func bakedURL(for video: URL) -> URL { folder(for: video).appendingPathComponent("baked.json") }
 
-    /// What sits beside the video; nil for a recording made without one, or one whose track can't be read.
+    /// What sits beside the video; nil for a recording made without one, or one whose files can't be trusted.
     static func load(for video: URL) -> Contents? {
-        guard let data = try? Data(contentsOf: trackURL(for: video)), let track = CursorTrack.decode(data) else { return nil }
+        guard let data = read(trackURL(for: video), limit: CursorTrack.maxFileBytes), let track = CursorTrack.decode(data) else { return nil }
         let clean = cleanURL(for: video)
-        let baked = (try? Data(contentsOf: bakedURL(for: video))).flatMap { try? JSONDecoder().decode(CursorStyle.self, from: $0) }
-        guard FileManager.default.fileExists(atPath: clean.path), let baked else { return Contents(track: track) }
+        guard FileManager.default.fileExists(atPath: clean.path) else { return Contents(track: track) }
+        // Without the style the recording was drawn with, the editor can't tell its cursor apart from one it would add.
+        guard let data = read(bakedURL(for: video), limit: 64 * 1024),
+              let baked = try? JSONDecoder().decode(CursorStyle.self, from: data), baked.isValid else { return nil }
         return Contents(track: track, clean: clean, baked: baked)
+    }
+
+    /// The file's contents, or nil when it's missing or bigger than limit, which is checked before anything is read.
+    private static func read(_ url: URL, limit: Int) -> Data? {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= limit else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     /// Copies the folder that sits beside `source` to sit beside `destination`, when there is one.
@@ -74,9 +82,10 @@ nonisolated enum MotionSidecar {
             let settings = VideoExportSettings(
                 range: 0...duration, codec: codec, width: width, height: height, frameRate: frameRate,
                 bitRate: ExportSizing.bitRate(width: width, height: height, frameRate: min(frameRate, 60), bitsPerPixel: VideoQuality.high.bitsPerPixel(hevc: codec == .hevc)),
-                includeAudio: hasAudio, volume: 1
+                includeAudio: hasAudio, volume: 1,
+                pipeline: VideoFramePipeline(outputSize: size, motion: MotionRenderer.Box(renderer))
             )
-            try await VideoExporter.exportMP4(from: clean, to: video, settings: settings, motion: renderer) { _ in }
+            try await VideoExporter.exportMP4(from: clean, to: video, settings: settings) { _ in }
             try JSONEncoder().encode(style).write(to: bakedURL(for: video), options: .atomic)
             Logger.pellicle.info("Cursor drawn into the recording in \(String(format: "%.2f", Date().timeIntervalSince(started)), privacy: .public)s")
         } catch {

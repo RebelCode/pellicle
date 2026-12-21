@@ -144,6 +144,14 @@ final class SettingsStore {
     /// The editor zooms in on clicks when it opens a recording that logged them.
     var videoAutoZoom: Bool { didSet { defaults.set(videoAutoZoom, forKey: "videoAutoZoom") } }
     var videoZoomDepth: Double { didSet { defaults.set(videoZoomDepth, forKey: "videoZoomDepth") } }
+    /// The last look given to a recording's background. Whether it's on is chosen per recording, so enabled is never kept.
+    var videoBackdrop: BeautifyStyle {
+        didSet {
+            var kept = videoBackdrop
+            kept.enabled = false
+            if let data = try? JSONEncoder().encode(kept) { defaults.set(data, forKey: "videoBackdrop") }
+        }
+    }
 
     // Beautify
     var beautifyPresets: BeautifyPresetLibrary {
@@ -220,6 +228,8 @@ final class SettingsStore {
         videoClickRipple = bool("videoClickRipple", false)
         videoAutoZoom = bool("videoAutoZoom", true)
         videoZoomDepth = defaults.object(forKey: "videoZoomDepth") as? Double ?? 2
+        videoBackdrop = defaults.data(forKey: "videoBackdrop").flatMap { try? JSONDecoder().decode(BeautifyStyle.self, from: $0) }
+            ?? BeautifyStyle(padding: 72, background: .wallpaper("dawn"), cornerRadius: 12, shadow: true)
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []

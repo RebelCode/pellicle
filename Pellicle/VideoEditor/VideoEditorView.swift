@@ -23,7 +23,15 @@ struct VideoEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Stage(model: model)
+            HStack(spacing: 0) {
+                Stage(model: model)
+                if model.showsBackdropPanel {
+                    Divider()
+                    VideoBackdropPanel(model: model)
+                        .frame(width: 264)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
             Divider()
             TimelineRow(model: model, timeline: timeline, zoomLane: zoomLane)
                 .padding(.horizontal, Design.Space.lg)
@@ -43,7 +51,7 @@ private struct Stage: View {
         ZStack {
             Color(nsColor: .editorCanvasBackground)
             PlayerRepresentable(player: model.player)
-                .aspectRatio(model.pixelSize.width / max(model.pixelSize.height, 1), contentMode: .fit)
+                .aspectRatio(model.canvasSize.width / max(model.canvasSize.height, 1), contentMode: .fit)
                 .padding(24)
                 .contentShape(Rectangle())
                 .onTapGesture { if !model.isExporting { model.togglePlayback() } }
@@ -212,6 +220,7 @@ private struct ControlsRow: View {
             HStack(spacing: Design.Space.md) {
                 AudioControl(model: model)
                 Divider().frame(height: Design.Bar.dividerHeight)
+                BackdropButton(model: model)
                 MotionButton(model: model)
             }
             .disabled(model.isExporting)
@@ -263,6 +272,24 @@ private struct ControlsRow: View {
         }
         .animation(.easeOut(duration: Motion.layout), value: model.isExporting)
         .animation(.easeOut(duration: Motion.hover), value: model.trim.isFullLength())
+    }
+}
+
+/// Opens the background panel; lit while a backdrop is on, so a framed export never comes as a surprise.
+private struct BackdropButton: View {
+    @Bindable var model: VideoEditorModel
+
+    var body: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.22)) { model.showsBackdropPanel.toggle() }
+        } label: {
+            Image(systemName: "photo.artframe")
+                .foregroundStyle(model.backdrop.enabled ? Color.accentColor : Color.primary)
+        }
+        .buttonStyle(IconButtonStyle(size: .small, isOn: model.showsBackdropPanel))
+        .help("Background, padding and shadow")
+        .accessibilityLabel("Beautify")
+        .accessibilityAddTraits(model.showsBackdropPanel ? .isSelected : [])
     }
 }
 
@@ -471,9 +498,9 @@ private struct ExportOptions: View {
             }
             .pickerStyle(.segmented)
             Picker("Size", selection: $model.shortSide) {
-                Text("Original · \(Dimensions.pixels(Int(model.pixelSize.width), Int(model.pixelSize.height)))").tag(0)
+                Text("Original · \(Dimensions.pixels(Int(model.canvasSize.width), Int(model.canvasSize.height)))").tag(0)
                 ForEach(model.availableShortSides, id: \.self) { side in
-                    let size = ExportSizing.size(width: Int(model.pixelSize.width), height: Int(model.pixelSize.height), shortSide: side)
+                    let size = ExportSizing.size(width: Int(model.canvasSize.width), height: Int(model.canvasSize.height), shortSide: side)
                     Text("\(side)p · \(Dimensions.pixels(size.width, size.height))").tag(side)
                 }
             }
@@ -483,7 +510,7 @@ private struct ExportOptions: View {
             }
             .pickerStyle(.segmented)
             Picker("Width", selection: $model.gifWidth) {
-                Text("Original · \(Int(model.pixelSize.width)) px").tag(0)
+                Text("Original · \(Int(model.canvasSize.width)) px").tag(0)
                 ForEach(model.availableGIFWidths, id: \.self) { Text("\($0) px").tag($0) }
             }
         }

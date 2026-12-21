@@ -16,6 +16,7 @@ extension DebugSelfTest {
         guard let video = await bakedRecording() else { return }
         await editorOnBakedRecording(video)
         await recordingWithoutTrack()
+        await damagedSidecarsFallBack()
         await liveRecordingLogsTheCursor()
     }
 
@@ -289,6 +290,65 @@ extension DebugSelfTest {
         let frames = CGImageSourceCreateWithURL(gif as CFURL, nil).map(CGImageSourceGetCount) ?? 0
         check("plain recording still exports a GIF", gifOK && frames > 10, "\(frames) frames")
         model.format = .mp4
+    }
+
+    /// Edited or broken files beside a recording leave it opening and exporting as a plain one.
+    private static func damagedSidecarsFallBack() async {
+        let video = RecordingController.recordingsDirectory.appendingPathComponent("Motion Self-Test Damaged.mp4")
+        let folder = MotionSidecar.folder(for: video)
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 3, to: video, size: CGSize(width: 640, height: 400), audio: false, scene: true)
+        } catch {
+            return check("damaged-sidecar synthetic recording", false, "\(error)")
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let huge = #"{"areaHeight":200,"areaWidth":320,"clicks":[{"time":1e308,"x":0,"y":0}],"cursorShown":true,"shapeIndices":[-1,-1],"shapes":[],"times":[0,1e308],"version":1,"xs":[0,1e308],"ys":[0,0]}"#
+        let late = #"{"areaHeight":200,"areaWidth":320,"clicks":[{"time":50,"x":0.5,"y":0.5}],"cursorShown":true,"shapeIndices":[-1,-1],"shapes":[],"times":[0,60],"version":1,"xs":[0,1],"ys":[0,1]}"#
+        let fine = #"{"areaHeight":200,"areaWidth":320,"clicks":[],"cursorShown":true,"shapeIndices":[-1,-1],"shapes":[],"times":[0,2],"version":1,"xs":[0,1],"ys":[0,1]}"#
+        let cases: [(name: String, track: String?, oversize: Bool, cleanWithoutStyle: Bool)] = [
+            ("huge and endless values", huge, false, false),
+            ("a track longer than the recording", late, false, false),
+            ("a track file past the size cap", nil, true, false),
+            ("an original with no record of the drawn cursor", fine, false, true),
+        ]
+        for item in cases {
+            try? FileManager.default.removeItem(at: folder)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let trackFile = folder.appendingPathComponent("track.json")
+                if let json = item.track { try Data(json.utf8).write(to: trackFile) }
+                if item.oversize {
+                    // Sparse, so it costs no disk: only the size is read before the file is refused.
+                    FileManager.default.createFile(atPath: trackFile.path, contents: nil)
+                    let handle = try FileHandle(forWritingTo: trackFile)
+                    try handle.truncate(atOffset: UInt64(CursorTrack.maxFileBytes + 1))
+                    try handle.close()
+                }
+                if item.cleanWithoutStyle { try FileManager.default.copyItem(at: video, to: folder.appendingPathComponent("clean.mp4")) }
+            } catch {
+                check("damaged sidecar: \(item.name)", false, "couldn't write it: \(error)")
+                continue
+            }
+            guard let editor = await VideoEditorWindowController.open(url: video, focus: false) else {
+                check("damaged sidecar: \(item.name)", false, "the recording didn't open")
+                continue
+            }
+            let model = editor.model
+            let out = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-damaged-\(UUID().uuidString).mp4")
+            let handed = await model.debugExport(to: out)
+            let same = fileSize(out) == fileSize(video)
+            try? FileManager.default.removeItem(at: out)
+            check("damaged sidecar: \(item.name) opens as a plain recording",
+                  model.track == nil && model.zooms.isEmpty && model.motion == nil && model.sourceURL == video && handed && same,
+                  "track \(model.track != nil), zooms \(model.zooms.count), source \(model.sourceURL.lastPathComponent), export \(handed) same \(same)")
+            editor.window?.close()
+        }
+        // The control: the same writer with a track that fits is read, so the cases above failed on their content.
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data(fine.utf8).write(to: folder.appendingPathComponent("track.json"))
+        let control = MotionSidecar.load(for: video)
+        check("damaged sidecar control: a good track beside it is read", control?.track.times.count == 2, "\(control?.track.times.count ?? -1) samples")
     }
 
     // MARK: Live recording

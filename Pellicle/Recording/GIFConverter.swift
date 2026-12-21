@@ -11,12 +11,12 @@ enum GIFConverter {
         var errorDescription: String? { "The recording has no frames to convert." }
     }
 
-    /// Samples the video at fps and writes a looping GIF, from the whole clip or only the seconds in range, with
-    /// motion's zooms and cursor drawn in when there are any. Progress runs from 0 to 1. Cancelling the task stops it
-    /// and removes the partial file.
+    /// Samples the video at fps and writes a looping GIF, from the whole clip or only the seconds in range.
+    /// Progress runs from 0 to 1. Cancelling the task stops it and removes the partial file.
+    /// A pipeline composites each frame, at its own output size, before it's written.
     @concurrent
     static func convert(
-        video: URL, to gif: URL, fps: Int, maxWidth: Int, range: ClosedRange<Double>? = nil, motion: MotionRenderer? = nil,
+        video: URL, to gif: URL, fps: Int, maxWidth: Int, range: ClosedRange<Double>? = nil, pipeline: VideoFramePipeline? = nil,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         let asset = AVURLAsset(url: video)
@@ -31,15 +31,11 @@ enum GIFConverter {
         let tolerance = CMTime(seconds: 0.5 / Double(fps), preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
-        if maxWidth > 0 {
+        if let pipeline, let track = try await asset.loadTracks(withMediaType: .video).first {
+            let nominal = Double(try await track.load(.nominalFrameRate))
+            generator.videoComposition = try await pipeline.composition(for: asset, frameRate: nominal > 0 ? nominal : 60)
+        } else if maxWidth > 0 {
             generator.maximumSize = CGSize(width: maxWidth, height: 16_384)
-        }
-        if let motion, !motion.isIdle, let track = try await asset.loadTracks(withMediaType: .video).first {
-            let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
-            let upright = CGRect(origin: .zero, size: size).applying(transform).standardized.size
-            generator.videoComposition = try await MotionRenderer.videoComposition(
-                for: asset, box: MotionRenderer.Box(motion), renderSize: upright, frameRate: Double(fps)
-            )
         }
 
         let writer = try GIFWriter(url: gif, frameCount: times.count, options: GIFOptions(maxWidth: maxWidth > 0 ? maxWidth : nil))

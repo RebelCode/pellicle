@@ -17,4 +17,7 @@ public struct CursorStyle: Codable, Equatable, Sendable {
         self.size = size
         self.clickRipple = clickRipple
     }
+
+    /// A style read from disk draws nothing outlandish: the size stays within what the editor offers, give or take.
+    public var isValid: Bool { size.isFinite && (0.5...4).contains(size) }
 }
