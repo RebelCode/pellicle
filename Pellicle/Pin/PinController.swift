@@ -766,6 +766,9 @@ private final class PinContentView: NSView, NSDraggingSource {
         menu.addItem(item("Save", #selector(saveImage), key: "s"))
         menu.addItem(item("Annotate", #selector(annotate)))
         menu.addItem(item("Copy Text", #selector(copyText)))
+        if let url = try? OutputService.shared.fileForDragging(owner.capture) {
+            menu.addItem(Sharing.menuItem(for: [url]))
+        }
         menu.addItem(.separator())
         let opacity = NSMenuItem(title: "Opacity", action: nil, keyEquivalent: "")
         let submenu = NSMenu()

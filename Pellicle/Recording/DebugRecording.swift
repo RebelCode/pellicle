@@ -114,7 +114,7 @@ enum DebugRecording {
         let center = Displays.appKitRect(fromGlobal: rect)
         Task {
             for _ in 0..<150 {
-                window.pulse(atScreen: NSPoint(x: center.midX, y: center.midY))
+                window.pulse(atScreen: NSPoint(x: center.midX, y: center.midY), holdFor: 0.15)
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }

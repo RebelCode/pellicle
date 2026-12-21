@@ -362,6 +362,8 @@ private struct HistoryGrid: View {
             if let after { selection.move(to: after.id, extending: false, order: order) } else { selection.clear() }
         case KeyEquivalent("c") where press.modifiers == .command:
             HistoryActions.copy(chosen.count > 1 ? chosen : [record], store: store)
+        case KeyEquivalent("p") where press.modifiers == .command:
+            HistoryActions.print(record, store: store)
         default:
             return .ignored
         }
@@ -463,6 +465,7 @@ private struct HistoryCell: View {
     let delete: () -> Void
     @State private var thumbnail: CGImage?
     @State private var hovering = HistoryCell.startsHovering
+    @State private var shareAnchor = ShareAnchor()
     @Environment(\.colorScheme) private var colorScheme
 
     private static let tileShape = RoundedRectangle(cornerRadius: Design.Radius.md, style: .continuous)
@@ -488,6 +491,7 @@ private struct HistoryCell: View {
                 }
             }
             .aspectRatio(4 / 3, contentMode: .fit)
+            .shareAnchor(shareAnchor)
             .overlay {
                 if selection != .none {
                     Self.tileShape.strokeBorder(selectionColor, lineWidth: 2.5)
@@ -536,6 +540,11 @@ private struct HistoryCell: View {
                 }
                 Button("Show in Quick Access", systemImage: "square.stack", action: showInQuickAccess)
                 Button("Show in Finder", systemImage: Design.Symbol.reveal, action: reveal)
+                Divider()
+                Button("Share\u{2026}", systemImage: Design.Symbol.share, action: share)
+                if record.kind == .image {
+                    Button("Print\u{2026}", systemImage: "printer", action: print)
+                }
                 Divider()
                 Button("Delete", systemImage: Design.Symbol.delete, role: .destructive, action: delete)
             }
@@ -639,6 +648,15 @@ private struct HistoryCell: View {
         HistoryActions.copy(record, store: store)
     }
 
+    private func share() {
+        guard let view = shareAnchor.view else { return }
+        Sharing.show([store.fileForDragging(record)], from: view)
+    }
+
+    private func print() {
+        HistoryActions.print(record, store: store)
+    }
+
     private func copyText() {
         Task {
             let text = await store.text(for: record)
@@ -725,5 +743,13 @@ private enum HistoryActions {
         if shown < captures.count {
             HUD.show("Showing the newest \(shown) of \(captures.count)", symbol: "square.stack")
         }
+    }
+
+    /// Prints a screenshot with its annotations, as a sheet on the History window.
+    static func print(_ record: HistoryRecord, store: HistoryStore) {
+        guard record.kind == .image else { return }
+        guard let capture = store.flattenedCapture(for: record) else { return HUD.show("The capture's file is missing", symbol: "exclamationmark.triangle") }
+        let title = store.fileURL(for: record).deletingPathExtension().lastPathComponent
+        ImagePrinter.print(capture, title: title, from: NSApp.windows.first { $0.windowController is HistoryWindowController && $0.isVisible })
     }
 }

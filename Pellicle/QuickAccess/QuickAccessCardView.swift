@@ -285,7 +285,8 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private var cornerButtons: [(QuickAccessButton, Corner)] = []
     private var pills: [QuickAccessButton] = []
 
-    private enum Corner { case topLeft, topRight, bottomRight }
+    /// bottomRightInner sits just left of the bottom-right button.
+    private enum Corner { case topLeft, topRight, bottomRight, bottomRightInner }
 
     private func setImageCaption() {
         guard let image = capture.image else { return }
@@ -318,6 +319,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
             cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.pin, help: "Pin to Screen") { [weak self] in self?.perform(.pin, keepOpen: false) }, .topRight))
             cornerButtons.append((QuickAccessButton(symbol: Design.Symbol.annotate, help: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false) }, .bottomRight))
         }
+        let share = QuickAccessButton(symbol: Design.Symbol.share, help: "Share") { [weak self] in self?.share() }
+        shareButton = share
+        cornerButtons.append((share, .bottomRightInner))
         pills = [
             QuickAccessButton(title: "Copy", help: "Copy to Clipboard. Option-click to keep the thumbnail open.") { [weak self] in
                 self?.perform(.copy, keepOpen: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
@@ -353,12 +357,15 @@ final class QuickAccessView: NSView, NSDraggingSource {
             case .topLeft: origin = NSPoint(x: inset, y: bounds.maxY - inset - size.height)
             case .topRight: origin = NSPoint(x: bounds.maxX - inset - size.width, y: bounds.maxY - inset - size.height)
             case .bottomRight: origin = NSPoint(x: bounds.maxX - inset - size.width, y: inset)
+            case .bottomRightInner: origin = NSPoint(x: bounds.maxX - inset - QuickAccessButton.cornerSize - Design.Space.xs - size.width, y: inset)
             }
             button.setFrameOrigin(origin)
         }
         // Bottom left, on the centre line of the corner button beside it, and only when it clears that button.
         let captionX = inset + Design.Space.xxs / 2
-        let captionRoom = bounds.width - captionX - inset - QuickAccessButton.cornerSize - Design.Space.sm
+        let bottomButtons = cornerButtons.filter { $0.1 == .bottomRight || $0.1 == .bottomRightInner }.count
+        let bottomRow = CGFloat(bottomButtons) * QuickAccessButton.cornerSize + CGFloat(max(bottomButtons - 1, 0)) * Design.Space.xs
+        let captionRoom = bounds.width - captionX - inset - bottomRow - Design.Space.sm
         caption.setFrameOrigin(NSPoint(x: captionX, y: (inset + (QuickAccessButton.cornerSize - caption.frame.height) / 2).rounded()))
         caption.isHidden = caption.frame.width > captionRoom
         let gap = Design.Space.sm
@@ -594,6 +601,27 @@ final class QuickAccessView: NSView, NSDraggingSource {
         panel?.onConvertToGIF?()
     }
 
+    private var shareButton: QuickAccessButton?
+
+    /// The Share menu under its button. The card holds still while it's open, so it can't close under the menu.
+    private func share() {
+        guard let shareButton, let url = shareableURL() else { return }
+        panel?.isBusy = true
+        Sharing.show([url], from: shareButton) { [weak self] in
+            self?.panel?.isBusy = false
+            self?.panel?.scheduleAutoClose()
+        }
+    }
+
+    private func shareableURL() -> URL? {
+        do {
+            return try OutputService.shared.fileForDragging(capture)
+        } catch {
+            HUD.show("Couldn't prepare the file", symbol: "exclamationmark.triangle")
+            return nil
+        }
+    }
+
     // MARK: Context menu
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -614,6 +642,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
         add("Copy and Keep Open", key: "c", modifiers: [.command, .option], alternate: true) { [weak self] in self?.perform(.copy, keepOpen: true) }
         add("Save", key: "s") { [weak self] in self?.perform(.save, keepOpen: false) }
         add("Save As…", key: "s", modifiers: [.command, .shift]) { [weak self] in self?.perform(.saveAs, keepOpen: false) }
+        if let url = try? OutputService.shared.fileForDragging(capture) {
+            menu.addItem(Sharing.menuItem(for: [url]))
+        }
         menu.addItem(.separator())
         if capture.isVideo {
             if !capture.isGIF {

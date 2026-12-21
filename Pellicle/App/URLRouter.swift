@@ -95,6 +95,16 @@ enum URLRouter {
         case "debug/render-editor":
             renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
+            if value("clicks") == "1" { SettingsStore.shared.recordingHighlightClicks = true }
+            if let parts = value("clickStyle")?.split(separator: ","), parts.count == 4 {
+                SettingsStore.shared.recordingClickStyle = ClickHighlightStyle(
+                    tint: ClickHighlightStyle.Tint(rawValue: String(parts[0])) ?? .accent,
+                    size: ClickHighlightStyle.Size(rawValue: String(parts[1])) ?? .medium,
+                    shape: ClickHighlightStyle.Shape(rawValue: String(parts[2])) ?? .ring,
+                    animated: parts[3] == "1"
+                )
+            }
+            ClickHighlightPreviewView.debugHold = value("clickHold") == "1"
             if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
             if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
@@ -170,6 +180,8 @@ enum URLRouter {
                 rect: CGRect(x: x, y: y, width: w, height: h), seconds: value("seconds").flatMap(Double.init) ?? 3,
                 gif: value("gif") == "1", out: fileURL("out")
             )
+        case "debug/desktop-cover":
+            DesktopCover.shared.set(true)
         case "debug/click-highlight":
             guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
                   let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init) else { return }

@@ -57,6 +57,12 @@ final class AppCoordinator {
             SettingsWindowController.show()
         case .openFile(let url):
             openFile(url, userInitiated: userInitiated)
+        case .openClipboard:
+            switch ClipboardImage.read() {
+            case .file(let url): openFile(url, userInitiated: userInitiated)
+            case .image(let capture): perform(.annotate(capture), userInitiated: userInitiated)
+            case nil: HUD.show("No image on the clipboard", symbol: "doc.on.clipboard")
+            }
         case .annotate(let capture):
             activate(if: userInitiated)
             EditorWindowController.open(capture: capture, focus: userInitiated)

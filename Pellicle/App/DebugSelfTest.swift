@@ -45,6 +45,7 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "qao-pins": await quickAccessAndPins()
+            case "extras": await extras()
             case "video-backdrop": await videoBackdrop()
             case "recent": await recentMenu()
             case "settings": updateSettings()
@@ -59,15 +60,15 @@ enum DebugSelfTest {
         }
     }
 
-    private static func check(_ name: String, _ pass: Bool, _ detail: String) {
+    static func check(_ name: String, _ pass: Bool, _ detail: String) {
         results.append(["name": name, "result": pass ? "PASS" : "FAIL", "detail": detail])
     }
 
-    private static func info(_ name: String, _ detail: String) {
+    static func info(_ name: String, _ detail: String) {
         results.append(["name": name, "result": "INFO", "detail": detail])
     }
 
-    private static func waitFor<T>(_ seconds: Double, _ body: () -> T?) async -> T? {
+    static func waitFor<T>(_ seconds: Double, _ body: () -> T?) async -> T? {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             if let value = body() { return value }
@@ -76,17 +77,17 @@ enum DebugSelfTest {
         return body()
     }
 
-    private static func pause(_ seconds: Double) async {
+    static func pause(_ seconds: Double) async {
         try? await Task.sleep(for: .seconds(seconds))
     }
 
     /// A rect in global points near the bottom-right corner of the main display.
-    private static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
+    static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
         let main = NSScreen.screens[0].frame
         return CGRect(x: main.width - width - inset, y: main.height - height - inset, width: width, height: height)
     }
 
-    private static var quickAccessPanels: [QuickAccessPanel] {
+    static var quickAccessPanels: [QuickAccessPanel] {
         NSApp.windows.compactMap { $0 as? QuickAccessPanel }.filter(\.isVisible)
     }
 
@@ -679,14 +680,14 @@ enum DebugSelfTest {
         info("cleanup", saves.path)
     }
 
-    private static func buttons(in view: NSView?) -> [NSButton] {
+    static func buttons(in view: NSView?) -> [NSButton] {
         guard let view else { return [] }
         return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
     }
 
     // MARK: Editor helpers
 
-    private static func pattern(width: Int, height: Int) -> CGImage {
+    static func pattern(width: Int, height: Int) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -1216,7 +1217,7 @@ enum DebugSelfTest {
 
     // MARK: Pin
 
-    private static func pinWindows() -> [NSWindow] {
+    static func pinWindows() -> [NSWindow] {
         NSApp.windows.filter { "\(type(of: $0))" == "PinWindow" && $0.isVisible }
     }
 
