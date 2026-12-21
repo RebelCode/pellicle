@@ -27,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OnboardingWindowController.showIfNeeded()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopCover.shared.set(false)
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.isFileURL {
