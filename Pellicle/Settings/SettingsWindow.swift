@@ -98,27 +98,6 @@ final class SettingsWindowController: NSWindowController {
         fatalError("init(coder:) is not supported")
     }
 
-    #if DEBUG
-    /// Scrolls the open pane to its end, for screenshots of the rows below the fold.
-    static func debugScrollToEnd() {
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.6))
-            guard let content = shared?.window?.contentView else { return }
-            for scroll in scrollViews(in: content) {
-                guard let document = scroll.documentView else { continue }
-                let end = NSPoint(x: 0, y: document.isFlipped ? max(0, document.bounds.height - scroll.contentView.bounds.height) : 0)
-                scroll.contentView.scroll(to: end)
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
-        }
-    }
-
-    private static func scrollViews(in view: NSView) -> [NSScrollView] {
-        if let scroll = view as? NSScrollView { return [scroll] }
-        return view.subviews.flatMap { scrollViews(in: $0) }
-    }
-    #endif
-
     private func select(_ tab: SettingsTab) {
         guard let index = SettingsTab.allCases.firstIndex(of: tab) else { return }
         tabController.selectedTabViewItemIndex = index

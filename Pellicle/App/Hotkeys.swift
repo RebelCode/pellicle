@@ -17,6 +17,7 @@ extension KeyboardShortcuts.Name {
     static let captureAreaPin = Self("captureAreaPin")
     static let recordGIF = Self("recordGIF")
     static let pauseRecording = Self("pauseRecording", initial: .init(.p, modifiers: [.option, .shift]))
+    static let toggleCameraFullFrame = Self("toggleCameraFullFrame")
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
     static let restoreQuickAccess = Self("restoreQuickAccess")
@@ -63,6 +64,7 @@ enum Hotkeys {
         Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
         Binding(title: "Pause or Resume Recording", name: .pauseRecording, action: .togglePauseRecording, group: .record),
+        Binding(title: "Switch Camera to Full Frame or Bubble", name: .toggleCameraFullFrame, action: .toggleCameraFullFrame, group: .record),
         Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),
         Binding(title: "Show or Hide Thumbnails", name: .toggleQuickAccess, action: .toggleQuickAccess, group: .quickAccess),
         Binding(title: "Save All Thumbnails", name: .saveAllQuickAccess, action: .saveAllQuickAccess, group: .quickAccess),
@@ -82,6 +84,16 @@ enum Hotkeys {
             }
         }
         setPauseHotkeyActive(false)
+        setCameraHotkeyActive(false)
+    }
+
+    /// Like the pause shortcut, the camera shortcut only holds its keys while the camera is on screen.
+    static func setCameraHotkeyActive(_ active: Bool) {
+        if active {
+            KeyboardShortcuts.enable(.toggleCameraFullFrame)
+        } else {
+            KeyboardShortcuts.disable(.toggleCameraFullFrame)
+        }
     }
 
     /// The pause shortcut only holds its keys while a recording runs, so they type normally the rest of the time.

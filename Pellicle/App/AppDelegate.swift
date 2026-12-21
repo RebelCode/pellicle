@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OutputService.shared.deleteOldCacheFiles()
         ScreenAccess.shared.refresh()
         HistoryStore.shared.load()
+        Task { await RecordingRecovery.recoverAll() }
         OnboardingWindowController.showIfNeeded()
         Updater.shared.start()
     }

@@ -595,7 +595,18 @@ struct RecordingPane: View {
                     Text("HEVC").tag(RecordingCodec.hevc)
                 }
                 Picker("Frame rate", selection: $settings.recordingFPS) {
-                    ForEach(withCurrent([30, 60], settings.recordingFPS), id: \.self) { Text("\($0) fps").tag($0) }
+                    ForEach(withCurrent(RecordingFrameRate.choices(maximumDisplayRate: Self.fastestDisplay), settings.recordingFPS), id: \.self) {
+                        Text("\($0) fps").tag($0)
+                    }
+                }
+                Picker("Resolution", selection: $settings.recordingResolution) {
+                    Text("Full (Retina)").tag(RecordingResolution.native)
+                    Text("Standard (1x)").tag(RecordingResolution.oneX)
+                    Divider()
+                    Text("Up to 4K (2160p)").tag(RecordingResolution.p2160)
+                    Text("Up to 1440p").tag(RecordingResolution.p1440)
+                    Text("Up to 1080p").tag(RecordingResolution.p1080)
+                    Text("Up to 720p").tag(RecordingResolution.p720)
                 }
                 Picker("Countdown", selection: $settings.recordingCountdown) {
                     Text("Off").tag(0)
@@ -605,6 +616,7 @@ struct RecordingPane: View {
                     Text("Hide notifications while recording")
                     Text("Keeps banners out of the file. A Focus also hides them on screen.")
                 }
+                Toggle("Dim the screen while paused", isOn: $settings.recordingDimWhilePaused)
             }
             Section("Audio") {
                 Picker("Microphone", selection: microphone) {
@@ -614,6 +626,15 @@ struct RecordingPane: View {
                     ForEach(microphones, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 Toggle("Record system audio", isOn: $settings.recordingSystemAudio)
+                Toggle(isOn: $settings.recordingMonoAudio) {
+                    Text("Record in mono")
+                    Text("Mixes every channel into one, so a mic on one input of an interface plays in both ears.")
+                }
+                Toggle(isOn: $settings.recordingSilenceWarning) {
+                    Text("Warn when the microphone is silent")
+                    Text("The recording bar says so when the mic hears nothing for a few seconds.")
+                }
+                .disabled(!settings.recordingMicrophone)
             }
             Section("On screen") {
                 Toggle("Show cursor", isOn: $settings.recordingShowCursor)
@@ -626,6 +647,25 @@ struct RecordingPane: View {
                     Picker("Keys shown", selection: $settings.recordingKeystrokeMode) {
                         Text("Shortcuts only").tag(KeystrokeFeed.Mode.shortcuts)
                         Text("All keys").tag(KeystrokeFeed.Mode.allKeys)
+                    }
+                    Picker("Position", selection: $settings.recordingKeystrokePosition) {
+                        ForEach(KeystrokePosition.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    LabeledContent("Keystroke style") {
+                        HStack(spacing: 10) {
+                            Picker("Style", selection: $settings.recordingKeystrokeStyle) {
+                                Text("Dark").tag(KeystrokeStyle.dark)
+                                Text("Light").tag(KeystrokeStyle.light)
+                            }
+                            Picker("Size", selection: $settings.recordingKeystrokeSize) {
+                                Text("S").accessibilityLabel("Small").tag(KeystrokeSize.small)
+                                Text("M").accessibilityLabel("Medium").tag(KeystrokeSize.medium)
+                                Text("L").accessibilityLabel("Large").tag(KeystrokeSize.large)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
                     }
                     if !keystrokeAccess {
                         AccessRow(title: "Input Monitoring", detail: "Lets Pellicle see which keys you press.", action: "Allow\u{2026}") {
@@ -685,6 +725,7 @@ struct RecordingPane: View {
     }
 
     private static let systemDefault = "default"
+    private static var fastestDisplay: Int { NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60 }
 
     /// "" is no microphone, "default" follows the system, anything else is a device ID.
     private var microphone: Binding<String> {
