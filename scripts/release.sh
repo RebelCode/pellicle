@@ -2,7 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-: "${NOTARY_PROFILE:?set NOTARY_PROFILE to a notarytool keychain profile}"
+if [ -z "${NOTARY_PROFILE:-}" ] && ! command -v asc >/dev/null; then
+  echo "Set NOTARY_PROFILE to a notarytool keychain profile, or sign in to asc" >&2
+  exit 1
+fi
 IDENTITY="${SIGN_IDENTITY:-Developer ID Application}"
 NOTES=${1:-}
 
@@ -37,7 +40,11 @@ rm -f "$DMG"
 hdiutil create -quiet -volname Pellicle -srcfolder "$STAGE" -format UDZO "$DMG"
 codesign --sign "$IDENTITY" --timestamp "$DMG"
 
-xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+else
+  asc notarization submit --file "$DMG" --wait
+fi
 xcrun stapler staple "$DMG"
 spctl --assess --type open --context context:primary-signature -v "$DMG"
 echo "Built $DMG"
