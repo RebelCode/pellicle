@@ -377,8 +377,10 @@ extension DebugSelfTest {
         guard let contents = MotionSidecar.load(for: video) else { return check("live recording keeps a cursor track", false, video.lastPathComponent) }
         let track = contents.track
         let gaps = zip(track.times, track.times.dropFirst()).map { $1 - $0 }.max() ?? 99
-        check("live recording keeps a cursor track", track.times.count > 40 && track.clicks.count == 1 && contents.clean != nil,
-              "\(track.times.count) samples, \(track.clicks.count) clicks, original kept \(contents.clean != nil)")
+        // The monitor hears every click on the screen, so a real one made elsewhere while the test runs lands outside the area.
+        let inside = track.clicks.filter { (0...1).contains($0.x) && (0...1).contains($0.y) }
+        check("live recording keeps a cursor track", track.times.count > 40 && inside.count == 1 && contents.clean != nil,
+              "\(track.times.count) samples, \(inside.count) clicks in the area (\(track.clicks.count) on screen), original kept \(contents.clean != nil)")
         check("the pause leaves no hole in the track", gaps < 0.25 && (track.times.last ?? 99) <= duration + 0.1,
               String(format: "largest step %.3fs, last sample %.2fs of %.2fs", gaps, track.times.last ?? -1, duration))
         panel.close()

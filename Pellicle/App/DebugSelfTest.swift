@@ -443,7 +443,8 @@ enum DebugSelfTest {
             let range = try? await tracks.first?.load(.timeRange)
             check("system audio track", tracks.count == 1, String(format: "%d tracks, %.2fs", tracks.count, range?.duration.seconds ?? 0))
         }
-        let times = await sampleTimes(video)
+        // The stamps under test are the recorder's own, so read its file: with the cursor drawn in, that's the original beside it.
+        let times = await sampleTimes(MotionSidecar.load(for: video)?.clean ?? video)
         let steps = zip(times.dropFirst(), times).map { $0 - $1 }
         check("samples in order, none past the active time", !times.isEmpty && steps.allSatisfy { $0 > 0 } && (times.last ?? 99) < 3.6,
               String(format: "%d samples, first %.3f last %.3f, largest step %.3f", times.count, times.first ?? -1, times.last ?? -1, steps.max() ?? 0))
@@ -456,7 +457,8 @@ enum DebugSelfTest {
         }
         await pause(0.3)
         info("files", listing())
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        // The cursor track's folder sits beside the recording by design; anything else is a stray.
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0 != MotionSidecar.folder(for: video).lastPathComponent }
         check("one file written", files == [video.lastPathComponent], "\(files)")
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }

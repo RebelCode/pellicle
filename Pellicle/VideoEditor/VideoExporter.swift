@@ -13,6 +13,8 @@ nonisolated struct VideoExportSettings: Sendable {
     var volume: Float
     /// Per-frame compositing, such as a backdrop; nil scales the recording to width by height and nothing more.
     var pipeline: VideoFramePipeline?
+    /// Copies every audio track as it is, channels and all, instead of mixing them to one stereo track at volume.
+    var copiesAudio = false
 }
 
 enum VideoExporter {
@@ -72,8 +74,18 @@ enum VideoExporter {
         videoOutput.alwaysCopiesSampleData = false
         reader.add(videoOutput)
 
-        var audioOutput: AVAssetReaderAudioMixOutput?
-        if !audio.isEmpty {
+        // Each output feeds the writer input at the same index.
+        var audioOutputs: [AVAssetReaderOutput] = []
+        var audioFormats: [CMFormatDescription?] = []
+        if settings.copiesAudio {
+            for (track, source) in zip(audio, sourceAudio) {
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                output.alwaysCopiesSampleData = false
+                reader.add(output)
+                audioOutputs.append(output)
+                audioFormats.append(try await source.load(.formatDescriptions).first)
+            }
+        } else if !audio.isEmpty {
             let output = AVAssetReaderAudioMixOutput(audioTracks: audio, audioSettings: [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVLinearPCMBitDepthKey: 16,
@@ -92,7 +104,7 @@ enum VideoExporter {
             output.audioMix = mix
             output.alwaysCopiesSampleData = false
             reader.add(output)
-            audioOutput = output
+            audioOutputs = [output]
         }
 
         try? FileManager.default.removeItem(at: destination)
@@ -124,8 +136,15 @@ enum VideoExporter {
         videoInput.expectsMediaDataInRealTime = false
         writer.add(videoInput)
 
-        var audioInput: AVAssetWriterInput?
-        if audioOutput != nil {
+        var audioInputs: [AVAssetWriterInput] = []
+        if settings.copiesAudio {
+            for format in audioFormats {
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
+                input.expectsMediaDataInRealTime = false
+                writer.add(input)
+                audioInputs.append(input)
+            }
+        } else if !audioOutputs.isEmpty {
             var layout = AudioChannelLayout()
             layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -137,7 +156,7 @@ enum VideoExporter {
             ])
             input.expectsMediaDataInRealTime = false
             writer.add(input)
-            audioInput = input
+            audioInputs = [input]
         }
 
         guard reader.startReading() else { throw ExportError.failed(reader.error?.localizedDescription) }
@@ -146,10 +165,10 @@ enum VideoExporter {
 
         let total = max(composition.duration.seconds, 0.001)
         var videoDone = false
-        var audioDone = audioOutput == nil
+        var audioDone = audioOutputs.map { _ in false }
         var reported = 0.0
         do {
-            while !videoDone || !audioDone {
+            while !videoDone || audioDone.contains(false) {
                 try Task.checkCancellation()
                 var moved = false
                 if !videoDone && videoInput.isReadyForMoreMediaData {
@@ -166,12 +185,12 @@ enum VideoExporter {
                     }
                     moved = true
                 }
-                if !audioDone, let audioOutput, let audioInput, audioInput.isReadyForMoreMediaData {
-                    if let sample = audioOutput.copyNextSampleBuffer() {
-                        guard audioInput.append(sample) else { throw ExportError.failed(writer.error?.localizedDescription) }
+                for index in audioOutputs.indices where !audioDone[index] && audioInputs[index].isReadyForMoreMediaData {
+                    if let sample = audioOutputs[index].copyNextSampleBuffer() {
+                        guard audioInputs[index].append(sample) else { throw ExportError.failed(writer.error?.localizedDescription) }
                     } else {
-                        audioInput.markAsFinished()
-                        audioDone = true
+                        audioInputs[index].markAsFinished()
+                        audioDone[index] = true
                     }
                     moved = true
                 }

@@ -179,8 +179,10 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
                 let end = CMTimeMaximum(self.timeline.duration(at: time), (self.lastVideoTime ?? .zero) + frame)
                 // A still screen sends no new frames, and with the pointer drawn in afterwards a moving pointer doesn't
                 // either. Repeating the last frame just before the end keeps the file running to the stop, not the last change.
-                if let lastFrame = self.lastFrame, let last = self.lastVideoTime, end - frame > last {
-                    self.appendVideo(lastFrame, at: end - frame)
+                // Two copies a frame apart: a fragmented movie times its last sample by the gap before it, so a
+                // single copy after a long still stretch would run the file past the stop by that whole gap.
+                if let lastFrame = self.lastFrame, let last = self.lastVideoTime {
+                    for at in [end - frame - frame, end - frame] where at > last { self.appendVideo(lastFrame, at: at) }
                 }
                 self.writer.endSession(atSourceTime: end)
                 self.video.markAsFinished()

@@ -83,7 +83,7 @@ nonisolated enum MotionSidecar {
                 range: 0...duration, codec: codec, width: width, height: height, frameRate: frameRate,
                 bitRate: ExportSizing.bitRate(width: width, height: height, frameRate: min(frameRate, 60), bitsPerPixel: VideoQuality.high.bitsPerPixel(hevc: codec == .hevc)),
                 includeAudio: hasAudio, volume: 1,
-                pipeline: VideoFramePipeline(outputSize: size, motion: MotionRenderer.Box(renderer))
+                pipeline: VideoFramePipeline(outputSize: size, motion: MotionRenderer.Box(renderer)), copiesAudio: true
             )
             try await VideoExporter.exportMP4(from: clean, to: video, settings: settings) { _ in }
             try JSONEncoder().encode(style).write(to: bakedURL(for: video), options: .atomic)
