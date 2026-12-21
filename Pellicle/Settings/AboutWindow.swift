@@ -35,7 +35,7 @@ final class AboutWindowController: NSWindowController {
 
 enum AppInfo {
     static let tagline = "Screenshots, annotations and recordings,\nfrom the menu bar."
-    static let repository = URL(string: "https://github.com/jgalea/pellicle")!
+    static let repository = URL(string: "https://github.com/RebelCode/pellicle")!
 }
 
 private struct AboutView: View {

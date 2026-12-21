@@ -99,7 +99,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Pellicle shows your camera in screen recordings only when you turn it on.</string>
 	<key>SUFeedURL</key>
-	<string>https://github.com/jgalea/pellicle/releases/latest/download/appcast.xml</string>
+	<string>https://github.com/RebelCode/pellicle/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>zpljQUXarWb4bU6/Y5GuHb0knFlGEkTjIQO5WfsJUJI=</string>
 	<key>SUEnableAutomaticChecks</key>

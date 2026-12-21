@@ -226,6 +226,73 @@ extension DebugSelfTest {
         check("folder cleared", folders(in: folder).isEmpty, "\(folders(in: folder))")
     }
 
+    /// A two-minute 1080p movie with sound, written in fragments as a recording is, then finished the way stopping
+    /// finishes one: the result must be a standard MP4 of the same length and tracks, made in a few seconds.
+    static func recordFinalize(out: URL?) async {
+        let folder = out ?? FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-finalize-\(getpid())", isDirectory: true)
+        let fragmented = folder.appendingPathComponent("fragmented.mp4")
+        let finished = folder.appendingPathComponent("finished.mp4")
+        let seconds = 120.0
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: seconds, to: fragmented, fps: 30, size: CGSize(width: 1920, height: 1080), audio: true, fragmented: true, bitRate: 12_000_000)
+        } catch {
+            check("synthetic movie written", false, "\(error)")
+            return
+        }
+        let source = (try? Data(contentsOf: fragmented, options: .mappedIfSafe)) ?? Data()
+        let sourceBoxes = topLevelBoxes(source)
+        // The writer folds its fragments together when it closes normally, but leaves the index at the end.
+        let sourceIndexFirst = (sourceBoxes.firstIndex(of: "moov") ?? .max) < (sourceBoxes.firstIndex(of: "mdat") ?? .max)
+        check("control: as written, the index comes after the media", !sourceIndexFirst, "\(source.count / 1_000_000) MB, boxes \(sourceBoxes.prefix(6))")
+        let started = Date()
+        do {
+            try await MovieRemux.standardize(fragmented, to: finished)
+        } catch {
+            check("remuxed", false, "\(error)")
+            return
+        }
+        let took = Date().timeIntervalSince(started)
+        check("finishing a two-minute recording is quick", took < 5, String(format: "%.2fs for %d MB", took, source.count / 1_000_000))
+        let result = (try? Data(contentsOf: finished, options: .mappedIfSafe)) ?? Data()
+        let boxes = topLevelBoxes(result)
+        check("finished file has no fragments", !boxes.isEmpty && !boxes.contains("moof"), "\(result.count / 1_000_000) MB, boxes \(boxes)")
+        let moov = boxes.firstIndex(of: "moov") ?? .max
+        let mdat = boxes.firstIndex(of: "mdat") ?? .max
+        check("index before the media", moov < mdat, "\(boxes)")
+        for (name, url) in [("source", fragmented), ("finished", finished)] {
+            let asset = AVURLAsset(url: url)
+            let duration = (try? await asset.load(.duration).seconds) ?? 0
+            let video = (try? await asset.loadTracks(withMediaType: .video).count) ?? 0
+            let audio = (try? await asset.loadTracks(withMediaType: .audio).count) ?? 0
+            info(name, String(format: "%.3fs, %d video, %d audio", duration, video, audio))
+        }
+        let sourceDuration = (try? await AVURLAsset(url: fragmented).load(.duration).seconds) ?? 0
+        let finishedDuration = (try? await AVURLAsset(url: finished).load(.duration).seconds) ?? 0
+        check("same length", abs(sourceDuration - finishedDuration) < 0.05 && abs(finishedDuration - seconds) < 0.2,
+              String(format: "%.3fs then %.3fs", sourceDuration, finishedDuration))
+        let tracks = (try? await AVURLAsset(url: finished).loadTracks(withMediaType: .video).count) ?? 0
+        let sounds = (try? await AVURLAsset(url: finished).loadTracks(withMediaType: .audio).count) ?? 0
+        check("same tracks", tracks == 1 && sounds == 1, "\(tracks) video, \(sounds) audio")
+        info("files", folder.path)
+    }
+
+    /// The kinds of an MP4's top-level boxes in file order.
+    static func topLevelBoxes(_ data: Data) -> [String] {
+        var boxes: [String] = []
+        var offset = 0
+        while offset + 8 <= data.count {
+            let size32 = data[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) }
+            let kind = String(decoding: data[offset + 4..<offset + 8], as: UTF8.self)
+            var size = size32
+            if size32 == 1, offset + 16 <= data.count { size = data[offset + 8..<offset + 16].reduce(0) { $0 << 8 | Int($1) } }
+            if size32 == 0 { size = data.count - offset }
+            guard size >= 8 else { break }
+            boxes.append(kind)
+            offset += size
+        }
+        return boxes
+    }
+
     private static func recordBriefly(rect: CGRect, seconds: Double) async -> URL? {
         let controller = RecordingController.shared
         controller.debugRecord(rect: rect, seconds: 600, gif: false, out: nil)
