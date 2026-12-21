@@ -79,9 +79,23 @@ final class VideoEditorModel {
     /// 0 keeps the recording's width.
     var gifWidth: Int { didSet { settings.gifMaxWidth = gifWidth } }
 
+    /// The frame around the recording: background, padding, corners, shadow and canvas shape. Previewed live, applied on export.
+    var backdrop: BeautifyStyle {
+        didSet {
+            guard backdrop != oldValue else { return }
+            settings.videoBackdrop = backdrop
+            keepExportSizesAvailable()
+            refreshPreview()
+        }
+    }
+    var showsBackdropPanel = false
+
     /// Nil while idle, 0...1 while an export runs.
     private(set) var exportProgress: Double?
     @ObservationIgnored private var exportTask: Task<Void, Never>?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    /// The colour along the recording's edges, for the balanced background and the inset band.
+    @ObservationIgnored private var edgeTask: Task<RGBAColor?, Never>?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
     @ObservationIgnored private var seekInFlight = false
@@ -129,16 +143,20 @@ final class VideoEditorModel {
         shortSide = settings.videoExportShortSide < shorter ? settings.videoExportShortSide : 0
         gifFPS = settings.gifFPS
         gifWidth = settings.gifMaxWidth < Int(pixelSize.width) ? settings.gifMaxWidth : 0
+        backdrop = settings.videoBackdrop
 
         let item = AVPlayerItem(asset: asset)
         player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         player.preventsDisplaySleepDuringVideoPlayback = false
         observe(item)
+        edgeTask = Task { [url] in await Self.readEdgeColor(of: url) }
     }
 
     func tearDown() {
         exportTask?.cancel()
+        previewTask?.cancel()
+        edgeTask?.cancel()
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
@@ -305,27 +323,93 @@ final class VideoEditorModel {
         currentTime = min(max(time, 0), duration)
     }
 
+    // MARK: Backdrop
+
+    /// The picture's pixel size before export scaling: the framed canvas with a backdrop, else the recording.
+    var canvasSize: CGSize {
+        backdrop.enabled ? FramedVideo.canvasSize(contentSize: pixelSize, style: backdrop) : pixelSize
+    }
+
+    /// Nil without a backdrop, so the export keeps its plain scaling path.
+    private func pipeline(outputSize: CGSize) async -> VideoFramePipeline? {
+        guard backdrop.enabled else { return nil }
+        let edge = await edgeTask?.value
+        guard let framed = FramedVideo(style: backdrop, contentSize: pixelSize, outputSize: outputSize, edgeColor: edge) else { return nil }
+        return VideoFramePipeline(outputSize: framed.outputSize, backdrop: framed)
+    }
+
+    /// Puts the backdrop on the player, drawn small enough to keep playback smooth; slider drags coalesce into one rebuild.
+    private func refreshPreview() {
+        previewTask?.cancel()
+        guard let item = player.currentItem else { return }
+        guard backdrop.enabled else {
+            item.videoComposition = nil
+            redrawIfPaused()
+            return
+        }
+        let style = backdrop
+        let content = pixelSize
+        let canvas = canvasSize
+        let factor = min(1, 2048 / max(canvas.width, canvas.height, 1))
+        let output = CGSize(width: (canvas.width * factor).rounded(), height: (canvas.height * factor).rounded())
+        previewTask = Task {
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled else { return }
+            let edge = await edgeTask?.value
+            guard let framed = await Self.frame(style: style, contentSize: content, outputSize: output, edgeColor: edge), !Task.isCancelled else { return }
+            let pipeline = VideoFramePipeline(outputSize: framed.outputSize, backdrop: framed)
+            guard let composition = try? await pipeline.composition(for: asset, frameRate: frameRate), !Task.isCancelled else { return }
+            item.videoComposition = composition
+            redrawIfPaused()
+        }
+    }
+
+    /// A smaller canvas can drop the chosen size preset; fall back to the original size rather than show no choice.
+    private func keepExportSizesAvailable() {
+        if shortSide > 0 && !availableShortSides.contains(shortSide) { shortSide = 0 }
+        if gifWidth > 0 && !availableGIFWidths.contains(gifWidth) { gifWidth = 0 }
+    }
+
+    /// A paused player keeps showing the old frame until it's asked for one again.
+    private func redrawIfPaused() {
+        if !isPlaying { seek(to: currentTime) }
+    }
+
+    @concurrent
+    private static func frame(style: BeautifyStyle, contentSize: CGSize, outputSize: CGSize, edgeColor: RGBAColor?) async -> FramedVideo? {
+        FramedVideo(style: style, contentSize: contentSize, outputSize: outputSize, edgeColor: edgeColor)
+    }
+
+    @concurrent
+    private static func readEdgeColor(of url: URL) async -> RGBAColor? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        guard let frame = try? await generator.image(at: .zero).image else { return nil }
+        return BeautifyBackdrop.edgeColor(of: frame)
+    }
+
     // MARK: Export
 
     var isExporting: Bool { exportProgress != nil }
 
     var mp4Size: (width: Int, height: Int) {
-        ExportSizing.size(width: Int(pixelSize.width), height: Int(pixelSize.height), shortSide: shortSide > 0 ? shortSide : nil)
+        ExportSizing.size(width: Int(canvasSize.width), height: Int(canvasSize.height), shortSide: shortSide > 0 ? shortSide : nil)
     }
 
     var gifSize: (width: Int, height: Int) {
-        ExportSizing.size(width: Int(pixelSize.width), height: Int(pixelSize.height), maxWidth: gifWidth > 0 ? gifWidth : nil)
+        ExportSizing.size(width: Int(canvasSize.width), height: Int(canvasSize.height), maxWidth: gifWidth > 0 ? gifWidth : nil)
     }
 
-    /// Short-side presets smaller than the recording; bigger ones would only upscale.
+    /// Short-side presets smaller than the picture; bigger ones would only upscale.
     var availableShortSides: [Int] {
-        let shorter = Int(min(pixelSize.width, pixelSize.height))
+        let shorter = Int(min(canvasSize.width, canvasSize.height))
         return Self.shortSides.filter { $0 < shorter }
     }
 
-    /// The presets narrower than the recording, plus a width picked in Settings that isn't a preset.
+    /// The presets narrower than the picture, plus a width picked in Settings that isn't a preset.
     var availableGIFWidths: [Int] {
-        Set(Self.gifWidths + [gifWidth]).filter { $0 > 0 && $0 < Int(pixelSize.width) }.sorted(by: >)
+        Set(Self.gifWidths + [gifWidth]).filter { $0 > 0 && $0 < Int(canvasSize.width) }.sorted(by: >)
     }
 
     var availableGIFFrameRates: [Int] {
@@ -345,7 +429,7 @@ final class VideoEditorModel {
 
     /// Nothing to change: Save and Copy can hand over the recording itself.
     private var isUnchanged: Bool {
-        format == .mp4 && trim.isFullLength() && mp4Size == (Int(pixelSize.width), Int(pixelSize.height)) && codec == sourceCodec
+        !backdrop.enabled && format == .mp4 && trim.isFullLength() && mp4Size == (Int(pixelSize.width), Int(pixelSize.height)) && codec == sourceCodec
             && quality == .high && (!hasAudio || (!isMuted && volume == 1))
     }
 
@@ -410,11 +494,16 @@ final class VideoEditorModel {
             let settings = VideoExportSettings(
                 range: trim.start...trim.end, codec: codec.avCodec, width: size.width, height: size.height, frameRate: frameRate,
                 bitRate: ExportSizing.bitRate(width: size.width, height: size.height, frameRate: min(frameRate, 60), bitsPerPixel: quality.bitsPerPixel(hevc: codec == .hevc)),
-                includeAudio: hasAudio && !isMuted && volume > 0, volume: volume
+                includeAudio: hasAudio && !isMuted && volume > 0, volume: volume,
+                pipeline: await pipeline(outputSize: CGSize(width: size.width, height: size.height))
             )
             try await VideoExporter.exportMP4(from: url, to: destination, settings: settings, progress: report)
         case .gif:
-            try await GIFConverter.convert(video: url, to: destination, fps: gifFPS, maxWidth: gifWidth, range: trim.start...trim.end, progress: report)
+            let size = gifSize
+            try await GIFConverter.convert(
+                video: url, to: destination, fps: gifFPS, maxWidth: gifWidth, range: trim.start...trim.end,
+                pipeline: await pipeline(outputSize: CGSize(width: size.width, height: size.height)), progress: report
+            )
         }
     }
 

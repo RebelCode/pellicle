@@ -48,6 +48,7 @@ private struct FittingPane<Content: View>: View {
 
 struct GeneralPane: View {
     @Bindable private var settings = SettingsStore.shared
+    @Bindable private var updater = Updater.shared
     private let login = LaunchAtLogin.shared
 
     var body: some View {
@@ -80,9 +81,31 @@ struct GeneralPane: View {
                     Text("Lets apps and websites start captures with pellicle:// links.")
                 }
             }
+            Section("Updates") {
+                Toggle(isOn: $updater.checksAutomatically) {
+                    Text("Check for updates automatically")
+                    Text("Pellicle looks for a new version once a day.")
+                }
+                LabeledContent {
+                    Button("Check for Updates\u{2026}") { updater.checkForUpdates() }
+                } label: {
+                    Text("Version \(Self.version)")
+                    Text(lastChecked)
+                }
+            }
         }
         .paneStyle()
-        .onAppear { login.refresh() }
+        .onAppear {
+            login.refresh()
+            updater.refresh()
+        }
+    }
+
+    private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+
+    private var lastChecked: String {
+        guard let date = updater.lastChecked else { return "Not checked yet." }
+        return "Last checked \(date.formatted(.relative(presentation: .named)))."
     }
 }
 

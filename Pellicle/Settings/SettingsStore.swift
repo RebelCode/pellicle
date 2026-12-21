@@ -142,6 +142,14 @@ final class SettingsStore {
     var videoExportQuality: String { didSet { defaults.set(videoExportQuality, forKey: "videoExportQuality") } }
     /// Shorter side in pixels of an exported video; 0 keeps the recording's size.
     var videoExportShortSide: Int { didSet { defaults.set(videoExportShortSide, forKey: "videoExportShortSide") } }
+    /// The last look given to a recording's background. Whether it's on is chosen per recording, so enabled is never kept.
+    var videoBackdrop: BeautifyStyle {
+        didSet {
+            var kept = videoBackdrop
+            kept.enabled = false
+            if let data = try? JSONEncoder().encode(kept) { defaults.set(data, forKey: "videoBackdrop") }
+        }
+    }
 
     // Beautify
     var beautifyPresets: BeautifyPresetLibrary {
@@ -216,6 +224,8 @@ final class SettingsStore {
         videoExportCodec = defaults.string(forKey: "videoExportCodec").flatMap(RecordingCodec.init) ?? .h264
         videoExportQuality = defaults.string(forKey: "videoExportQuality") ?? "high"
         videoExportShortSide = defaults.object(forKey: "videoExportShortSide") as? Int ?? 0
+        videoBackdrop = defaults.data(forKey: "videoBackdrop").flatMap { try? JSONDecoder().decode(BeautifyStyle.self, from: $0) }
+            ?? BeautifyStyle(padding: 72, background: .wallpaper("dawn"), cornerRadius: 12, shadow: true)
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []

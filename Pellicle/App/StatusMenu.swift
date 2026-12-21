@@ -2,7 +2,8 @@ import AppKit
 import KeyboardShortcuts
 import Utilities
 
-/// The menu bar menu. Recent captures and pin controls are rebuilt each time the menu opens.
+/// The menu bar menu. Recent captures and pin controls are rebuilt each time the menu opens; the recent captures'
+/// pictures start loading then, so they are in by the time the submenu opens.
 final class StatusMenu: NSObject, NSMenuDelegate {
     let menu = NSMenu()
     private let recentMenu = NSMenu()
@@ -10,12 +11,18 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let pinsMenu = NSMenu()
     private let pinsItem = NSMenuItem(title: "Pinned Screenshots", action: nil, keyEquivalent: "")
     private let timerMenu = NSMenu()
+    private let previews = RecentPreviews()
+    /// The items showing each recent capture, which take its picture once it has loaded.
+    private var previewItems: [UUID: [NSMenuItem]] = [:]
+    private let updateItem = NSMenuItem(title: "Check for Updates\u{2026}", action: nil, keyEquivalent: "")
     private static let recentLimit = 8
 
     override init() {
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
+        // Rebuilt again as it opens, in case History finished loading after the menu did.
+        recentMenu.delegate = self
         for group in [Hotkeys.Group.capture, .record] {
             if group != .capture { menu.addItem(.separator()) }
             menu.addItem(.sectionHeader(title: group.title))
@@ -69,6 +76,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             NSApp.activate()
             AboutWindowController.show()
         })
+        let updateAction = MenuAction { Updater.shared.checkForUpdates() }
+        updateItem.target = updateAction
+        updateItem.action = #selector(MenuAction.run)
+        updateItem.representedObject = updateAction
+        menu.addItem(updateItem)
         menu.addItem(.separator())
         let settingsItem = menuItem(title: "Settings\u{2026}") {
             AppCoordinator.shared.perform(.openSettings, userInitiated: true)
@@ -85,13 +97,25 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        refresh()
+        if menu === recentMenu {
+            rebuildRecent()
+        } else {
+            refresh()
+        }
     }
 
     private func refresh() {
         rebuildTimer()
         rebuildRecent()
         rebuildPins()
+        refreshUpdateItem()
+    }
+
+    private func refreshUpdateItem() {
+        let updater = Updater.shared
+        updateItem.isEnabled = updater.canCheck
+        updateItem.title = updater.waitingVersion == nil ? "Check for Updates\u{2026}" : "Update Available\u{2026}"
+        updateItem.subtitle = updater.waitingVersion.map { "Version \($0)" }
     }
 
     /// One item per delay, with the length set in Settings among them; the one picked last is ticked and carries
@@ -117,9 +141,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private func rebuildRecent() {
         recentMenu.removeAllItems()
+        previewItems = [:]
         let store = HistoryStore.shared
         store.load()
-        let records = store.records.prefix(Self.recentLimit)
+        let records = Array(store.records.prefix(Self.recentLimit))
         if SettingsStore.shared.historyLimit == 0 {
             recentMenu.addItem(disabled("History is off"))
         } else if !store.isLoaded {
@@ -127,24 +152,31 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         } else if records.isEmpty {
             recentMenu.addItem(disabled("No captures yet"))
         } else {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .full
+            previews.prefetch(records)
+            let now = Date.now
             for record in records {
-                let title = Date.now.timeIntervalSince(record.createdAt) < 60 ? "Just now" : formatter.localizedString(for: record.createdAt, relativeTo: .now)
-                let item = menuItem(title: title.prefix(1).uppercased() + title.dropFirst()) { Self.open(record) }
-                item.subtitle = HistoryCaption.detail(for: record)
-                item.image = Self.thumbnail(for: record)
-                recentMenu.addItem(item)
+                let item = menuItem(title: HistoryCaption.kind(of: record)) { Self.open(record) }
+                item.subtitle = HistoryCaption.menuDetail(for: record, now: now)
                 let reveal = menuItem(title: "Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([HistoryStore.shared.fileURL(for: record)])
                 }
                 reveal.subtitle = item.subtitle
-                reveal.image = item.image
                 reveal.isAlternate = true
                 reveal.keyEquivalentModifierMask = .option
+                let image = previews.image(for: record) { [weak self] image in
+                    self?.previewItems[record.id]?.forEach { $0.image = image }
+                }
+                item.image = image
+                reveal.image = image
+                previewItems[record.id] = [item, reveal]
+                recentMenu.addItem(item)
                 recentMenu.addItem(reveal)
             }
         }
+        recentMenu.addItem(.separator())
+        recentMenu.addItem(menuItem(title: "Open History\u{2026}") {
+            AppCoordinator.shared.perform(.openHistory, userInitiated: true)
+        })
     }
 
     private func rebuildPins() {
@@ -186,27 +218,17 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
     }
 
-    /// The thumbnail fitted into a fixed 40 by 28 point tile so every title lines up.
-    private static func thumbnail(for record: HistoryRecord) -> NSImage? {
-        guard let image = HistoryStore.loadThumbnail(at: HistoryStore.shared.thumbnailURL(for: record)) else { return nil }
-        let tile = NSSize(width: 40, height: 28)
-        let ratio = min(tile.width / CGFloat(image.width), tile.height / CGFloat(image.height))
-        let fitted = NSSize(width: CGFloat(image.width) * ratio, height: CGFloat(image.height) * ratio)
-        let rect = NSRect(x: (tile.width - fitted.width) / 2, y: (tile.height - fitted.height) / 2, width: fitted.width, height: fitted.height)
-        return NSImage(size: tile, flipped: false) { _ in
-            let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-            NSGraphicsContext.saveGraphicsState()
-            path.addClip()
-            NSGraphicsContext.current?.cgContext.draw(image, in: rect)
-            NSGraphicsContext.restoreGraphicsState()
-            NSColor.separatorColor.setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
-            return true
-        }
+    #if DEBUG
+    /// The Recent Captures submenu as it is rebuilt on opening.
+    func debugRecentItems() -> [NSMenuItem] {
+        rebuildRecent()
+        return recentMenu.items
     }
 
-    #if DEBUG
+    func debugPicture(for record: HistoryRecord) -> CGImage? {
+        previews.debugPicture(for: record)
+    }
+
     /// The menu as indented text, for checking its structure without opening it.
     func describe() -> String {
         refresh()
