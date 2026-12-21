@@ -214,6 +214,7 @@ extension SettingsBackup.Schema {
             "filenameUsesUTC": .bool,
             "filenameCounter": .int(0...999_999_999),
             "convertToSRGB": .bool,
+            "videoCursorSmoothing": .bool, "videoClickRipple": .bool, "videoAutoZoom": .bool,
             "suppressedWarnings": .choices(["discardRecording", "restartRecording", "quitWhileRecording", "moveToTrash"]),
             "playSound": .bool, "confirmSelectionOnRelease": .bool, "freezeScreen": .bool,
             "quickAccessCorner": .choice(Set(QuickAccessCorner.allCases.map(\.rawValue))),
