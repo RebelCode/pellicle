@@ -354,29 +354,22 @@ private struct MotionButton: View {
         Button {
             model.showsMotionOptions.toggle()
         } label: {
-            HStack(spacing: Design.Space.xs) {
-                Image(systemName: model.hasTrack ? "cursorarrow.motionlines" : "plus.magnifyingglass")
-                    .font(Design.IconButton.Size.small.symbolFont)
-                Text(summary).monospacedDigit()
-                Image(systemName: "chevron.down")
-                    .font(Design.IconButton.Size.mini.symbolFont)
-                    .foregroundStyle(.secondary)
-            }
+            Image(systemName: model.hasTrack ? "cursorarrow.motionlines" : "plus.magnifyingglass")
+                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
         }
-        .controlSize(.large)
+        .buttonStyle(IconButtonStyle(size: .small, isOn: model.showsMotionOptions))
         .help(model.hasTrack ? "Cursor and zoom" : "Zoom")
+        .accessibilityLabel(model.hasTrack ? "Cursor and zoom" : "Zoom")
+        .accessibilityAddTraits(model.showsMotionOptions ? .isSelected : [])
         .popover(isPresented: $model.showsMotionOptions, arrowEdge: .top) {
             MotionOptions(model: model)
                 .presentationBackground(Color(nsColor: .windowBackgroundColor))
         }
     }
 
-    private var summary: String {
-        let zooms = model.zooms.count
-        let zoomText = zooms == 0 ? "No zoom" : zooms == 1 ? "1 zoom" : "\(zooms) zooms"
-        guard model.hasTrack else { return zoomText }
-        let cursor = model.cursorStyle.isVisible ? (model.cursorStyle.smoothing ? "Smooth cursor" : "Cursor") : "No cursor"
-        return cursor + " · " + zoomText
+    /// Lit while the export will change the picture: a zoom, or a cursor drawn differently from the recording's own.
+    private var isActive: Bool {
+        !model.zooms.isEmpty || (model.hasTrack && model.cursorStyle.isVisible)
     }
 }
 

@@ -169,9 +169,10 @@ final class ZoomLaneView: NSView {
         }
         context.restoreGState()
         if selected {
-            context.addPath(CGPath(roundedRect: frame.insetBy(dx: 0.75, dy: 0.75), cornerWidth: 3.5, cornerHeight: 3.5, transform: nil))
-            NSColor.white.withAlphaComponent(0.95).setStroke()
-            context.setLineWidth(1.5)
+            // A ring in the accent colour outside the segment, so the selection reads on a light lane as well as a dark one.
+            context.addPath(CGPath(roundedRect: frame.insetBy(dx: -1.5, dy: -1.5), cornerWidth: 5.5, cornerHeight: 5.5, transform: nil))
+            NSColor.controlAccentColor.setStroke()
+            context.setLineWidth(2)
             context.strokePath()
         }
         drawLabel(for: segment, in: frame)
