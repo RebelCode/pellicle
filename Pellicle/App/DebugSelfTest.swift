@@ -45,6 +45,9 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "qao-pins": await quickAccessAndPins()
+            case "video-backdrop": await videoBackdrop()
+            case "recent": await recentMenu()
+            case "settings": updateSettings()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -117,6 +120,111 @@ enum DebugSelfTest {
         guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
         return size
+    }
+
+    // MARK: Video backdrop
+
+    /// sRGB bytes of one pixel, top-left origin.
+    private static func rgb(_ image: CGImage, _ x: Int, _ y: Int) -> [Int] {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [-1, -1, -1] }
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return bytes.prefix(3).map(Int.init)
+    }
+
+    private static func near(_ pixel: [Int], _ color: RGBAColor, within tolerance: Int = 24) -> Bool {
+        let target = [color.red, color.green, color.blue].map { Int(($0 * 255).rounded()) }
+        return zip(pixel, target).allSatisfy { abs($0 - $1) <= tolerance }
+    }
+
+    private static func videoFrame(_ url: URL, at seconds: Double, composition: AVVideoComposition? = nil) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.videoComposition = composition
+        return try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+    }
+
+    /// The backdrop on the preview and on MP4 and GIF exports: canvas size, background in the padding, rounded corners,
+    /// the recording in the opening, and nothing left once it's switched off.
+    private static func videoBackdrop() async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-selftest-backdrop-\(UUID().uuidString)", isDirectory: true)
+        let source = folder.appendingPathComponent("source.mp4")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 2, to: source, size: CGSize(width: 640, height: 400), scene: true)
+        } catch {
+            return check("synthetic video", false, error.localizedDescription)
+        }
+        guard let editor = await VideoEditorWindowController.open(url: source, focus: false) else { return check("editor opens", false, "") }
+        defer { editor.window?.close() }
+        let model = editor.model
+        check("off by default", !model.backdrop.enabled && model.player.currentItem?.videoComposition == nil, "")
+
+        let green = RGBAColor(hex: 0x37B37E)
+        model.backdrop = BeautifyStyle(enabled: true, padding: 40, background: .solid(green), cornerRadius: 16, shadow: false, aspect: .auto)
+        check("canvas adds the padding", model.canvasSize == CGSize(width: 720, height: 480), "\(model.canvasSize)")
+        let preview = await waitFor(5) { model.player.currentItem?.videoComposition }
+        check("preview composites the backdrop", preview?.renderSize == CGSize(width: 720, height: 480), "\(preview?.renderSize ?? .zero)")
+        if let preview, let frame = await videoFrame(source, at: 0.5, composition: preview) {
+            check("preview frame is framed", frame.width == 720 && near(rgb(frame, 4, 4), green) && !near(rgb(frame, 360, 240), green),
+                  "corner \(rgb(frame, 4, 4)) centre \(rgb(frame, 360, 240))")
+        } else {
+            check("preview frame is framed", false, "no frame")
+        }
+
+        model.format = .mp4
+        model.shortSide = 0
+        let mp4 = folder.appendingPathComponent("framed.mp4")
+        let exported = await model.debugExport(to: mp4)
+        let size = await videoSize(mp4)
+        check("mp4 exports at the canvas size", exported && size == CGSize(width: 720, height: 480), "\(size ?? .zero)")
+        if let frame = await videoFrame(mp4, at: 0.5) {
+            check("mp4 padding shows the background", near(rgb(frame, 4, 4), green) && near(rgb(frame, 715, 475), green),
+                  "\(rgb(frame, 4, 4)) \(rgb(frame, 715, 475))")
+            check("mp4 corners are rounded", near(rgb(frame, 41, 41), green), "\(rgb(frame, 41, 41))")
+            check("mp4 recording fills the opening", !near(rgb(frame, 44, 240), green) && !near(rgb(frame, 360, 240), green),
+                  "\(rgb(frame, 44, 240)) \(rgb(frame, 360, 240))")
+        } else {
+            check("mp4 frame", false, "unreadable")
+        }
+
+        model.setTrimStart(0.5)
+        let trimmed = folder.appendingPathComponent("trimmed.mp4")
+        let trimmedOK = await model.debugExport(to: trimmed)
+        let trimmedLength = (try? await AVURLAsset(url: trimmed).load(.duration).seconds) ?? 0
+        let trimmedSize = await videoSize(trimmed)
+        check("trimmed mp4 keeps the backdrop", trimmedOK && abs(trimmedLength - model.trim.length) < 0.1 && trimmedSize == CGSize(width: 720, height: 480),
+              String(format: "%.2fs of %.2fs", trimmedLength, model.trim.length))
+        model.resetTrim()
+
+        var portrait = model.backdrop
+        portrait.aspect = .story
+        model.backdrop = portrait
+        let ratio = model.canvasSize.width / model.canvasSize.height
+        check("9:16 shapes the canvas", abs(ratio - 9.0 / 16.0) < 0.005, "\(model.canvasSize)")
+        model.format = .gif
+        model.gifWidth = 360
+        let gif = folder.appendingPathComponent("framed.gif")
+        let gifOK = await model.debugExport(to: gif)
+        let image = CGImageSourceCreateWithURL(gif as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+        let expected = model.gifSize
+        if let image {
+            check("gif exports at its size", gifOK && image.width == expected.width && image.height == expected.height, "\(image.width)x\(image.height), expected \(expected.width)x\(expected.height)")
+            check("gif is framed", near(rgb(image, 3, 3), green, within: 32) && near(rgb(image, 3, image.height / 2), green, within: 32)
+                    && !near(rgb(image, image.width / 2, image.height / 2), green, within: 32),
+                  "corner \(rgb(image, 3, 3)) centre \(rgb(image, image.width / 2, image.height / 2))")
+        } else {
+            check("gif exports at its size", false, "unreadable")
+        }
+
+        var off = model.backdrop
+        off.enabled = false
+        model.backdrop = off
+        let cleared = await waitFor(3) { model.player.currentItem?.videoComposition == nil ? true : nil }
+        check("switching off clears the preview", cleared == true && model.canvasSize == model.pixelSize, "\(model.canvasSize)")
     }
 
     // MARK: Recording
@@ -1228,6 +1336,28 @@ enum DebugSelfTest {
         check("presets persist", reloaded == library && reloaded.defaultPreset?.name == "Launch", "\(reloaded.presets.map(\.name))")
     }
 
+    // MARK: Settings
+
+    /// Updates: the feed and key ship in Info.plist, this launch never starts Sparkle, the toggle defaults on,
+    /// and the menu offers the check right under About.
+    private static func updateSettings() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let feed = info["SUFeedURL"] as? String
+        check("feed URL", feed == "https://github.com/jgalea/pellicle/releases/latest/download/appcast.xml", feed ?? "missing")
+        let key = (info["SUPublicEDKey"] as? String).flatMap { Data(base64Encoded: $0) }
+        check("public EdDSA key", key?.count == 32, "\(key?.count ?? 0) bytes")
+        check("automatic checks on without asking", info["SUEnableAutomaticChecks"] as? Bool == true, "\(info["SUEnableAutomaticChecks"] ?? "missing")")
+        check("checks daily", info["SUScheduledCheckInterval"] as? Int == 86400, "\(info["SUScheduledCheckInterval"] ?? "missing")")
+        let updater = Updater.shared
+        updater.start()
+        check("updater stays off in debug launches", !Updater.isAllowed && !updater.isRunning, "allowed \(Updater.isAllowed), running \(updater.isRunning)")
+        check("toggle defaults on", updater.checksAutomatically, "\(updater.checksAutomatically)")
+        let lines = StatusMenu().describe().components(separatedBy: "\n")
+        let about = lines.firstIndex(of: "About Pellicle")
+        let item = lines.firstIndex(of: "Check for Updates\u{2026}")
+        check("menu item under About", about != nil && item == about.map { $0 + 1 }, "about \(about ?? -1), item \(item ?? -1)")
+    }
+
     private static func scrollCancel() async {
         let controller = ScrollCaptureController.shared
         let area = cornerRect(width: 200, height: 150)
@@ -1748,6 +1878,132 @@ enum DebugSelfTest {
     // MARK: Integrity
 
     /// History file formats, the order of its writes, what the editors keep, and what closing or cancelling leaves behind.
+    /// The Recent Captures submenu: a tile per capture that opens with a placeholder and takes its picture once it
+    /// has loaded off the main thread, pictures at the screen's pixel size, a cached reopen, and the reveal and
+    /// History items kept.
+    private static func recentMenu() async {
+        let store = HistoryStore.shared
+        store.load()
+        _ = await waitFor(5) { store.isLoaded ? true : nil }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-recent-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let video = folder.appendingPathComponent("clip.mp4")
+        let gif = folder.appendingPathComponent("clip.gif")
+        do {
+            try await DebugRecording.makeSyntheticVideo(seconds: 2, to: video)
+            try await GIFConverter.convert(video: video, to: gif, fps: 10, maxWidth: 480) { _ in }
+        } catch {
+            check("synthetic media", false, error.localizedDescription)
+            return
+        }
+        guard let wide = bands(width: 2880, height: 1800), let tall = bands(width: 1200, height: 9000) else {
+            check("synthetic pictures", false, "couldn't draw")
+            return
+        }
+        let now = Date()
+        store.add(Capture(kind: .image(tall, scale: 2), createdAt: now.addingTimeInterval(-7200)))
+        store.add(Capture(kind: .image(wide, scale: 2), createdAt: now.addingTimeInterval(-3600)))
+        store.add(Capture(kind: .video(video, gifURL: nil), fileURL: video, createdAt: now.addingTimeInterval(-120)))
+        store.add(Capture(kind: .video(video, gifURL: gif), fileURL: gif, createdAt: now))
+        guard let records = await waitFor(15, { store.records.count >= 4 ? Array(store.records.prefix(4)) : nil }) else {
+            check("history seeded", false, "\(store.records.count) records")
+            return
+        }
+
+        let started = Date()
+        let menu = StatusMenu()
+        let items = menu.debugRecentItems()
+        let coldMilliseconds = Date().timeIntervalSince(started) * 1000
+        let rows = items.filter { $0.image != nil && !$0.isAlternate }
+        let reveals = items.filter(\.isAlternate)
+        let coldColours = rows.map { colourCount($0.image) }
+        check("one row per capture", rows.count == 4, rows.map(\.title).joined(separator: ", "))
+        check("rows name their kind", rows.map(\.title) == ["GIF", "Recording", "Screenshot", "Screenshot"], rows.map(\.title).joined(separator: ", "))
+        check("screenshots show age and size", rows.count == 4 && rows[2].subtitle == "1 hr ago \u{00B7} 2880 \u{00D7} 1800", rows.count == 4 ? rows[2].subtitle ?? "nil" : "")
+        check("recordings show their age", rows.first?.subtitle == "Just now", rows.first?.subtitle ?? "nil")
+        check("every row has a 72 by 48 tile", !rows.isEmpty && rows.allSatisfy { $0.image?.size == RecentPreviews.tile }, rows.map { "\($0.image?.size ?? .zero)" }.joined(separator: ", "))
+        check(
+            "option reveals in Finder with the same tile",
+            reveals.count == 4 && zip(rows, reveals).allSatisfy { $0.image === $1.image && $1.title == "Show in Finder" && $1.keyEquivalentModifierMask == .option },
+            "\(reveals.count) alternates"
+        )
+        check("Open History ends the list", items.last?.title == "Open History\u{2026}" && items.dropLast().last?.isSeparatorItem == true, items.last?.title ?? "")
+        check(
+            "opening never waits for a picture",
+            coldMilliseconds < 100 && records.allSatisfy { menu.debugPicture(for: $0) == nil },
+            String(format: "menu built in %.1f ms, %d pictures ready", coldMilliseconds, records.filter { menu.debugPicture(for: $0) != nil }.count)
+        )
+
+        let loaded = await waitFor(5) { records.allSatisfy { menu.debugPicture(for: $0) != nil } ? true : nil }
+        check("pictures load in the background", loaded != nil, "")
+        // A placeholder is one fill, an edge and maybe a length badge; a picture brings many times its colours.
+        let loadedColours = rows.map { colourCount($0.image) }
+        check(
+            "open rows swap their placeholder for the picture",
+            loadedColours.count == 4 && zip(coldColours, loadedColours).allSatisfy { $0 * 2 < $1 },
+            "colours " + zip(coldColours, loadedColours).map { "\($0)\u{2192}\($1)" }.joined(separator: ", ")
+        )
+        let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        let sizes = records.map { record -> String in
+            let picture = menu.debugPicture(for: record)
+            return "\(picture?.width ?? 0)x\(picture?.height ?? 0)"
+        }
+        let expected = records.map { record -> String in
+            let shown = PreviewTile.shownSize(pixelWidth: record.pixelWidth, pixelHeight: record.pixelHeight, tile: RecentPreviews.tile, aspects: RecentPreviews.aspects)
+            return "\(Int(shown.width * scale))x\(Int(shown.height * scale))"
+        }
+        check("pictures match the screen's pixels", sizes == expected, sizes.joined(separator: ",") + " expected " + expected.joined(separator: ","))
+
+        let reopened = Date()
+        let warmRows = menu.debugRecentItems().filter { $0.image != nil && !$0.isAlternate }
+        let warmMilliseconds = Date().timeIntervalSince(reopened) * 1000
+        let warmColours = warmRows.map { colourCount($0.image) }
+        check(
+            "reopening shows pictures at once",
+            warmColours.count == 4 && zip(coldColours, warmColours).allSatisfy { $0 * 2 < $1 },
+            String(format: "%.1f ms, colours ", warmMilliseconds) + warmColours.map(String.init).joined(separator: ",")
+        )
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Soft colour bands with fine stripes, so a placeholder and a picture are told apart by their colours.
+    private static func bands(width: Int, height: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        for row in stride(from: 0, to: height, by: 24) {
+            let t = CGFloat(row) / CGFloat(height)
+            context.setFillColor(CGColor(red: 0.2 + 0.6 * t, green: 0.5, blue: 0.9 - 0.6 * t, alpha: 1))
+            context.fill(CGRect(x: 0, y: row, width: width, height: 24))
+        }
+        context.setFillColor(CGColor(gray: 1, alpha: 0.6))
+        for column in stride(from: 0, to: width, by: 40) {
+            context.fill(CGRect(x: column, y: 0, width: 6, height: height))
+        }
+        return context.makeImage()
+    }
+
+    /// Distinct colours in the image drawn at 2x, counted on a grid.
+    private static func colourCount(_ image: NSImage?) -> Int {
+        guard let image, let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(image.size.width * 2), pixelsHigh: Int(image.size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return 0 }
+        rep.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(origin: .zero, size: image.size))
+        NSGraphicsContext.restoreGraphicsState()
+        var colours = Set<UInt32>()
+        for y in stride(from: 0, to: rep.pixelsHigh, by: 2) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: 2) {
+                guard let colour = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let channels = [colour.redComponent, colour.greenComponent, colour.blueComponent, colour.alphaComponent].map { UInt32(($0 * 255).rounded()) }
+                colours.insert(channels[0] << 24 | channels[1] << 16 | channels[2] << 8 | channels[3])
+            }
+        }
+        return colours.count
+    }
+
     private static func integrity() async {
         let steps: [(String, () async -> Void)] = [
             ("history scale", historyKeepsScale), ("history writes", historyWritesInOrder),

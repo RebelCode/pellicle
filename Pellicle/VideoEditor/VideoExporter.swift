@@ -11,6 +11,8 @@ nonisolated struct VideoExportSettings: Sendable {
     var bitRate: Int
     var includeAudio: Bool
     var volume: Float
+    /// Per-frame compositing, such as a backdrop; nil scales the recording to width by height and nothing more.
+    var pipeline: VideoFramePipeline?
 }
 
 enum VideoExporter {
@@ -54,18 +56,13 @@ enum VideoExporter {
             audio.append(copy)
         }
 
-        let oriented = CGRect(origin: .zero, size: naturalSize).applying(transform).standardized
-        let renderSize = CGSize(width: settings.width, height: settings.height)
-        let scale = CGAffineTransform(scaleX: renderSize.width / oriented.width, y: renderSize.height / oriented.height)
-        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: video)
-        layer.setTransform(transform.concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY)).concatenating(scale), at: .zero)
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: composition.duration)
-        instruction.layerInstructions = [layer]
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, settings.frameRate.rounded())))
-        videoComposition.instructions = [instruction]
+        let videoComposition: AVMutableVideoComposition
+        if let pipeline = settings.pipeline {
+            video.preferredTransform = transform
+            videoComposition = try await pipeline.composition(for: composition, frameRate: settings.frameRate, timeOffset: settings.range.lowerBound)
+        } else {
+            videoComposition = scaledComposition(composition, track: video, naturalSize: naturalSize, transform: transform, settings: settings)
+        }
 
         let reader = try AVAssetReader(asset: composition)
         let videoOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [video], videoSettings: [
@@ -183,5 +180,24 @@ enum VideoExporter {
         }
         progress(1)
         Logger.pellicle.info("Video exported \(destination.path, privacy: .private) \(settings.width)x\(settings.height)")
+    }
+
+    /// Upright and scaled to the export size, nothing else.
+    private nonisolated static func scaledComposition(
+        _ composition: AVComposition, track: AVCompositionTrack, naturalSize: CGSize, transform: CGAffineTransform, settings: VideoExportSettings
+    ) -> AVMutableVideoComposition {
+        let oriented = CGRect(origin: .zero, size: naturalSize).applying(transform).standardized
+        let renderSize = CGSize(width: settings.width, height: settings.height)
+        let scale = CGAffineTransform(scaleX: renderSize.width / oriented.width, y: renderSize.height / oriented.height)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        layer.setTransform(transform.concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY)).concatenating(scale), at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: composition.duration)
+        instruction.layerInstructions = [layer]
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = renderSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, settings.frameRate.rounded())))
+        videoComposition.instructions = [instruction]
+        return videoComposition
     }
 }

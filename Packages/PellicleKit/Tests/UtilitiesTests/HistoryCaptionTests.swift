@@ -43,6 +43,49 @@ struct HistoryCaptionTests {
         #expect(time(quarterToOne, "en_GB") != HistoryCaption.duration(45))
     }
 
+    @Test func menuNamesTheKind() {
+        #expect(HistoryCaption.kind(of: record(.image)) == "Screenshot")
+        #expect(HistoryCaption.kind(of: record(.image, edited: true)) == "Annotated Screenshot")
+        #expect(HistoryCaption.kind(of: record(.video, file: "a.mp4")) == "Recording")
+        #expect(HistoryCaption.kind(of: record(.video, file: "a.GIF")) == "GIF")
+    }
+
+    @Test func menuDetailIsAgeAndSize() throws {
+        let calendar = try utcCalendar()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var shot = record(.image)
+        shot.createdAt = now.addingTimeInterval(-130)
+        #expect(HistoryCaption.menuDetail(for: shot, now: now, calendar: calendar) == "2 min ago · 1600 × 1076")
+        var clip = record(.video, file: "a.mp4", duration: 14)
+        clip.createdAt = now.addingTimeInterval(-20)
+        #expect(HistoryCaption.menuDetail(for: clip, now: now, calendar: calendar) == "Just now")
+    }
+
+    @Test func agesReadLikeAClock() throws {
+        let calendar = try utcCalendar()
+        let now = Date(timeIntervalSince1970: 1_800_014_400) // 2027-01-15 12:00 UTC
+        func age(_ seconds: TimeInterval) -> String { HistoryCaption.age(of: now.addingTimeInterval(-seconds), now: now, calendar: calendar) }
+        #expect(age(5) == "Just now")
+        #expect(age(59) == "Just now")
+        #expect(age(60) == "1 min ago")
+        #expect(age(3599) == "59 min ago")
+        #expect(age(3 * 3600 + 5) == "3 hr ago")
+        #expect(age(13 * 3600) == "Yesterday")
+        #expect(age(3 * 86_400) == "3 days ago")
+        #expect(age(-30) == "Just now")
+        let older = HistoryCaption.age(of: now.addingTimeInterval(-10 * 86_400), now: now, calendar: calendar)
+        let lastYear = HistoryCaption.age(of: now.addingTimeInterval(-40 * 86_400), now: now, calendar: calendar)
+        #expect(!older.contains("ago") && !older.contains(","))
+        #expect(lastYear.contains(","))
+    }
+
+    private func utcCalendar() throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        calendar.locale = Locale(identifier: "en_US")
+        return calendar
+    }
+
     @Test func sizeIsInPixels() {
         #expect(HistoryCaption.size(of: record(.image)) == "1600 × 1076")
     }
