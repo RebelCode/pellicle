@@ -6,7 +6,8 @@ import ScreenCaptureKit
 /// Writes the frames and audio an SCStream delivers into one movie file. Every timestamp goes through a
 /// PauseTimeline, so a paused stretch is cut out: the file plays straight through, with no gap and no
 /// frame captured during the pause. Everything below runs on `queue`, which is also the stream's
-/// sample handler queue.
+/// sample handler queue. The movie is written in fragments a second long, so a file cut off by a crash still
+/// plays up to its last fragment and can be recovered at the next launch.
 nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sendable {
     struct Options: Sendable {
         var width: Int
@@ -15,7 +16,13 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         var codec: AVVideoCodecType
         var systemAudio: Bool
         var microphone: Bool
+        /// Mixes every audio source down to one channel.
+        var mono = false
+        /// The microphone's own channel count, kept when mono is off; at most two.
+        var microphoneChannels = 1
     }
+
+    static let fragmentInterval = CMTime(value: 1, timescale: 1)
 
     let queue = DispatchQueue(label: "com.rebelcode.pellicle.recorder", qos: .userInitiated)
     private let options: Options
@@ -34,9 +41,27 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
     private var lastFrame: CMSampleBuffer?
     private var audioEnds: [ObjectIdentifier: CMTime] = [:]
     private var lastLevelReport = CMTime.zero
+    private var monoFormats: [Float64: CMAudioFormatDescription] = [:]
     #if DEBUG
     private(set) var debugWrittenFrames = 0
     private(set) var debugDroppedInPause = 0
+    /// Writers left open by debugAbandon, kept alive so nothing closes their files.
+    nonisolated(unsafe) private static var abandoned: [AVAssetWriter] = []
+
+    func debugAbandon() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                Self.abandoned.append(self.writer)
+                self.holding = true
+                continuation.resume()
+            }
+        }
+    }
+
+    func debugChannelCounts() -> (system: Int?, microphone: Int?) {
+        func channels(_ input: AVAssetWriterInput?) -> Int? { (input?.outputSettings?[AVNumberOfChannelsKey] as? Int) }
+        return (channels(systemAudio), channels(microphone))
+    }
     #endif
 
     init(url: URL, options: Options, onLevel: (@MainActor @Sendable (Float) -> Void)?) throws {
@@ -49,7 +74,8 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
     private static func makeWriter(url: URL, options: Options) throws -> (AVAssetWriter, AVAssetWriterInput, AVAssetWriterInput?, AVAssetWriterInput?) {
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        writer.shouldOptimizeForNetworkUse = true
+        // A fragmented movie is already laid out for streaming, so there's no rewrite pass at the end either.
+        writer.movieFragmentInterval = fragmentInterval
         let pixels = Double(options.width * options.height * options.fps)
         let bitRate = max(2_000_000, pixels * (options.codec == .hevc ? 0.05 : 0.08))
         var compression: [String: Any] = [
@@ -83,8 +109,8 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
             writer.add(input)
             return input
         }
-        let systemAudio = options.systemAudio ? audioInput(channels: 2) : nil
-        let microphone = options.microphone ? audioInput(channels: 1) : nil
+        let systemAudio = options.systemAudio ? audioInput(channels: options.mono ? 1 : 2) : nil
+        let microphone = options.microphone ? audioInput(channels: options.mono ? 1 : min(max(options.microphoneChannels, 1), 2)) : nil
         guard writer.startWriting() else { throw writer.error ?? RecordingError.emptyFile }
         writer.startSession(atSourceTime: .zero)
         return (writer, video, systemAudio, microphone)
@@ -212,6 +238,7 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
     /// overlap the one before it (which happens right after a resume) is skipped.
     private func appendAudio(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) {
         guard !holding, lastVideoTime != nil, let mapped = timeline.map(sampleBuffer.presentationTimeStamp) else { return }
+        guard let sampleBuffer = options.mono ? monoBuffer(sampleBuffer) : sampleBuffer else { return }
         let key = ObjectIdentifier(input)
         if let end = audioEnds[key], mapped < end { return }
         guard input.isReadyForMoreMediaData, let retimed = Self.retimed(sampleBuffer, by: mapped - sampleBuffer.presentationTimeStamp) else { return }
@@ -240,6 +267,54 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         var copy: CMSampleBuffer?
         CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: sampleBuffer, sampleTimingEntryCount: timing.count, sampleTimingArray: &timing, sampleBufferOut: &copy)
         return copy
+    }
+
+    /// The buffer folded to one Float32 channel at the same time and rate; a buffer that's already mono is kept.
+    private func monoBuffer(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let format = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return nil }
+        guard format.mChannelsPerFrame > 1 else { return sampleBuffer }
+        let isFloat = format.mFormatFlags & kAudioFormatFlagIsFloat != 0 && format.mBitsPerChannel == 32
+        let isInt16 = format.mFormatFlags & kAudioFormatFlagIsFloat == 0 && format.mBitsPerChannel == 16
+        guard isFloat || isInt16 else { return sampleBuffer }
+        var channels: [[Float]] = []
+        var interleaved: [Float] = []
+        try? sampleBuffer.withAudioBufferList { list, _ in
+            for buffer in list {
+                guard let data = buffer.mData else { continue }
+                let samples: [Float] = isFloat
+                    ? Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(buffer.mDataByteSize) / 4))
+                    : UnsafeBufferPointer(start: data.assumingMemoryBound(to: Int16.self), count: Int(buffer.mDataByteSize) / 2).map { Float($0) / Float(Int16.max) }
+                if buffer.mNumberChannels > 1 { interleaved = samples } else { channels.append(samples) }
+            }
+        }
+        let mono = interleaved.isEmpty ? AudioDownmix.mono(planar: channels) : AudioDownmix.mono(interleaved: interleaved, channels: Int(format.mChannelsPerFrame))
+        guard !mono.isEmpty, let monoFormat = monoFormat(sampleRate: format.mSampleRate) else { return nil }
+        let length = mono.count * 4
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length, blockAllocator: nil, customBlockSource: nil,
+                                                 offsetToData: 0, dataLength: length, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+              let block else { return nil }
+        let copied = mono.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: length) }
+        guard copied == noErr else { return nil }
+        var result: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: nil, dataBuffer: block, formatDescription: monoFormat, sampleCount: mono.count,
+            presentationTimeStamp: sampleBuffer.presentationTimeStamp, packetDescriptions: nil, sampleBufferOut: &result
+        )
+        return result
+    }
+
+    private func monoFormat(sampleRate: Float64) -> CMAudioFormatDescription? {
+        if let format = monoFormats[sampleRate] { return format }
+        var description = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &description, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                       extensions: nil, formatDescriptionOut: &format)
+        monoFormats[sampleRate] = format
+        return format
     }
 
     private func reportLevel(_ sampleBuffer: CMSampleBuffer) {

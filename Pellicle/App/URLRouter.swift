@@ -108,6 +108,24 @@ enum URLRouter {
             if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
             if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+            if value("scroll") == "end" {
+                // Long panes run past the window; this shows their last rows for screenshots.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    for window in NSApp.windows where window.isVisible {
+                        var pending = window.contentView.map { [$0] } ?? []
+                        var scrolls: [NSScrollView] = []
+                        while let view = pending.popLast() {
+                            if let scroll = view as? NSScrollView { scrolls.append(scroll) } else { pending += view.subviews }
+                        }
+                        for scroll in scrolls {
+                            guard let document = scroll.documentView else { continue }
+                            let bottom = document.isFlipped ? max(0, document.bounds.height - scroll.contentView.bounds.height) : 0
+                            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+                            scroll.reflectScrolledClipView(scroll.contentView)
+                        }
+                    }
+                }
+            }
         case "debug/menu":
             let seed = fileURL("seed")
             seedHistory(directory: seed, show: false)
@@ -192,9 +210,15 @@ enum URLRouter {
                 seconds: value("seconds").flatMap(Int.init) ?? 75, rect: rect(value), paused: value("paused") == "1",
                 armed: value("armed"), microphone: value("mic"), systemAudio: value("audio") == "1"
             )
+            if value("micSilent") == "1" { RecordingController.shared.debugWatchSilence(startedSecondsAgo: 10) }
             if let rect = rect(value) {
-                if value("camera") == "test" { DebugRecording.showBubble(rect: rect, hover: false, frame: false) }
-                if let keys = value("keys") { DebugRecording.showKeystrokes(rect: rect, spec: keys, mode: .allKeys) }
+                if value("camera") == "test" { DebugRecording.showBubble(rect: rect, hover: false, frame: false, fullFrame: value("full") == "1") }
+                if let keys = value("keys") {
+                    DebugRecording.showKeystrokes(
+                        rect: rect, spec: keys, mode: .allKeys, position: value("position").flatMap(KeystrokePosition.init) ?? .bottom,
+                        size: value("size").flatMap(KeystrokeSize.init) ?? .medium, style: value("style").flatMap(KeystrokeStyle.init) ?? .dark
+                    )
+                }
             }
         case "debug/countdown":
             guard let rect = rect(value) else { return }
@@ -241,11 +265,15 @@ enum URLRouter {
             if let shape = value("shape").flatMap(CameraShape.init) { settings.recordingCameraShape = shape }
             if let size = value("size").flatMap(CameraSize.init) { settings.recordingCameraSize = size }
             if let mirror = value("mirror") { settings.recordingCameraMirror = mirror == "1" }
-            DebugRecording.showBubble(rect: rect, hover: value("hover") == "1")
+            DebugRecording.showBubble(rect: rect, hover: value("hover") == "1", fullFrame: value("full") == "1")
         case "debug/keystrokes":
             guard let rect = rect(value) else { return }
             applyAppearance(value("appearance"))
-            DebugRecording.showKeystrokes(rect: rect, spec: value("keys") ?? "cmd+shift+4", mode: value("mode").flatMap(KeystrokeFeed.Mode.init) ?? .allKeys)
+            DebugRecording.showKeystrokes(
+                rect: rect, spec: value("keys") ?? "cmd+shift+4", mode: value("mode").flatMap(KeystrokeFeed.Mode.init) ?? .allKeys,
+                position: value("position").flatMap(KeystrokePosition.init) ?? .bottom,
+                size: value("size").flatMap(KeystrokeSize.init) ?? .medium, style: value("style").flatMap(KeystrokeStyle.init) ?? .dark
+            )
         case "debug/record-frame":
             guard let rect = rect(value) else { return }
             let style: RecordingFrameWindow.Style = switch value("style") {
@@ -253,6 +281,7 @@ enum URLRouter {
             case "paused": .paused
             default: .setup
             }
+            if let dim = value("dim") { SettingsStore.shared.recordingDimWhilePaused = dim == "1" }
             DebugRecording.showFrame(rect: rect, style: style)
         case "debug/synthetic-video":
             let area = value("area")?.split(separator: ",").compactMap { Double($0) }
@@ -265,7 +294,7 @@ enum URLRouter {
             let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
             VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
         case "debug/selftest":
-            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames"].reduce(into: [String: String]()) { $0[$1] = value($1) }
+            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames", "dir"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))
         case "debug/stitch":
             ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))

@@ -3,6 +3,7 @@ import KeyboardShortcuts
 import Recording
 
 /// The bar under the area while recording: time, pause, restart, discard, what's being heard, and stop.
+/// A microphone that hears nothing turns its indicator orange and says so, until sound comes through.
 /// Restart and discard throw work away, so each asks for a second click within a few seconds.
 final class RecordingControlsPanel: RecordingBarPanel {
     var onPause: (() -> Void)?
@@ -18,6 +19,10 @@ final class RecordingControlsPanel: RecordingBarPanel {
     private let discard = BarButton(symbol: "trash", help: "Discard")
     private let microphone = NSImageView()
     private let meter = LevelMeter()
+    private let silentLabel = NSTextField(labelWithString: "No sound")
+    private var microphoneGroup: NSStackView?
+    private var microphoneName: String?
+    private(set) var isMicrophoneSilent = false
     private let systemAudio = NSImageView()
     private let stop = BarPrimaryButton(title: nil, symbol: "stop.fill", fill: .systemRed, help: "Stop and save")
     private var timeWidth: NSLayoutConstraint?
@@ -56,10 +61,17 @@ final class RecordingControlsPanel: RecordingBarPanel {
         stop.action = #selector(stopPressed)
 
         meter.isHidden = microphoneName == nil
-        let microphoneGroup = NSStackView(views: [microphone, meter])
+        self.microphoneName = microphoneName
+        silentLabel.font = Design.TextStyle(size: Design.Typography.caption.size, weight: .semibold).nsFont
+        silentLabel.textColor = .systemOrange
+        silentLabel.isHidden = true
+        silentLabel.setAccessibilityElement(false)
+        let microphoneGroup = NSStackView(views: [microphone, meter, silentLabel])
         microphoneGroup.spacing = 0
+        microphoneGroup.setCustomSpacing(Design.Space.xs, after: meter)
         microphoneGroup.setAccessibilityElement(true)
         microphoneGroup.setAccessibilityLabel(microphone.toolTip)
+        self.microphoneGroup = microphoneGroup
         for view in [status, Self.separator(), pause, restart, discard, Self.separator(), microphoneGroup, systemAudio, Self.separator()] as [NSView] {
             stack.addArrangedSubview(view)
         }
@@ -84,6 +96,24 @@ final class RecordingControlsPanel: RecordingBarPanel {
 
     func setLevel(_ level: Float) {
         meter.level = level
+    }
+
+    /// Shows or clears the warning that the microphone hears nothing.
+    func setMicrophoneSilent(_ silent: Bool) {
+        guard let microphoneName, silent != isMicrophoneSilent else { return }
+        isMicrophoneSilent = silent
+        let help = silent ? "No sound from \(microphoneName). Check that it isn't muted." : "Recording \(microphoneName)"
+        configureIndicator(microphone, on: true, onSymbol: silent ? "mic.badge.xmark" : "mic.fill", offSymbol: "mic.slash.fill", help: help)
+        microphone.contentTintColor = silent ? .systemOrange : .labelColor
+        silentLabel.isHidden = !silent
+        meter.isHidden = silent
+        microphoneGroup?.setAccessibilityLabel(help)
+        if silent {
+            NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
+                .announcement: help, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
+        }
+        if isVisible { relayout() }
     }
 
     func update(elapsed: TimeInterval, paused: Bool) {

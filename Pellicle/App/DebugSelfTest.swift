@@ -45,6 +45,11 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "canvas": await canvas()
+            case "record-options": await recordOptions()
+            case "record-mic-warning": await recordMicWarning()
+            case "record-camera-full": await recordCameraFullFrame()
+            case "record-recover": await recordRecover()
+            case "record-recover-dir": await recordRecoverFolder(options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "qao-pins": await quickAccessAndPins()
             case "extras": await extras()
             case "video-backdrop": await videoBackdrop()
@@ -105,7 +110,7 @@ enum DebugSelfTest {
         }
     }
 
-    private static func strayRecordingWindows() -> [String] {
+    static func strayRecordingWindows() -> [String] {
         NSApp.windows.filter { ($0 is CountdownWindow || $0 is RecordingFrameWindow || $0 is RecordingBarPanel) && $0.isVisible }.map { "\(type(of: $0))" }
     }
 
@@ -118,7 +123,7 @@ enum DebugSelfTest {
         }
     }
 
-    private static func videoSize(_ url: URL) async -> CGSize? {
+    static func videoSize(_ url: URL) async -> CGSize? {
         guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
         return size
@@ -250,11 +255,11 @@ enum DebugSelfTest {
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }
 
-    private static func waitUntilRecording() async -> Bool {
+    static func waitUntilRecording() async -> Bool {
         await waitFor(15) { RecordingController.shared.state == .recording ? true : nil } ?? false
     }
 
-    private static func recordedVideo(within seconds: Double) async -> URL? {
+    static func recordedVideo(within seconds: Double) async -> URL? {
         let panel = await waitFor(seconds) { quickAccessPanels.first { $0.capture.isVideo } }
         guard let panel, case .video(let video, _) = panel.capture.kind else { return nil }
         panel.dismiss(animated: false)
@@ -703,7 +708,7 @@ enum DebugSelfTest {
         return context.makeImage()!
     }
 
-    private struct Bitmap {
+    struct Bitmap {
         let width: Int
         let height: Int
         let bytes: [UInt8]

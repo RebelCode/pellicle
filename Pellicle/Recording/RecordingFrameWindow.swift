@@ -1,7 +1,7 @@
 import AppKit
 
-/// Marks the area being recorded. Before recording it dims the rest of the screen; while recording it
-/// draws a thin outline just outside the area. It belongs to Pellicle, so the recording never contains it.
+/// Marks the area being recorded. Before recording it dims the rest of the screen, and again while paused
+/// unless that's turned off; while recording it draws a thin outline just outside the area. It belongs to Pellicle, so the recording never contains it.
 final class RecordingFrameWindow: NSWindow {
     enum Style {
         case setup
@@ -59,7 +59,7 @@ final class RecordingFrameWindow: NSWindow {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || Motion.reduced)
         CATransaction.setAnimationDuration(0.25)
-        dim.opacity = style == .setup ? 1 : 0
+        dim.opacity = Self.dims(style) ? 1 : 0
         switch style {
         case .setup:
             outline.strokeColor = NSColor.white.withAlphaComponent(0.9).cgColor
@@ -88,6 +88,18 @@ final class RecordingFrameWindow: NSWindow {
         hole.addRect(areaRect)
         dim.path = hole
     }
+
+    static func dims(_ style: Style) -> Bool {
+        switch style {
+        case .setup: true
+        case .recording: false
+        case .paused: SettingsStore.shared.recordingDimWhilePaused
+        }
+    }
+
+    #if DEBUG
+    var debugDimOpacity: Float { dim.opacity }
+    #endif
 
     /// A fine white edge while choosing; a firmer coloured frame once recording, still thin enough to read as a frame.
     private static func lineWidth(_ style: Style) -> CGFloat {

@@ -16,6 +16,7 @@ enum AppAction {
     case recordGIF
     case stopRecording
     case togglePauseRecording
+    case toggleCameraFullFrame
     case openHistory
     case openSettings
     case openFile(URL?)
