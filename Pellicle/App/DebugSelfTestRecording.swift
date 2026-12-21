@@ -111,6 +111,8 @@ extension DebugSelfTest {
         }
         let rect = cornerRect(width: 480, height: 300)
         let area = Displays.appKitRect(fromGlobal: rect)
+        let removeBackdrop = recordingBackdrop(area)
+        defer { removeBackdrop() }
         controller.debugRecord(rect: rect, seconds: 600, gif: false, out: nil)
         guard await waitUntilRecording(), let bubble = controller.debugBubble else {
             check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")

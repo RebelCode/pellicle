@@ -31,6 +31,31 @@ public struct CameraTrack: Codable, Equatable, Sendable {
         }
 
         public var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+
+        /// The bubble in pixels from the top-left corner of a picture cut from a recording of source pixels, at the
+        /// recording's density. A crop to another shape keeps the bubble's shape and its gap to the nearest edges.
+        public func rect(in picture: CGSize, source: CGSize) -> CGRect {
+            guard picture.width > 0, picture.height > 0, source.width > 0, source.height > 0 else { return .zero }
+            let density = max(picture.width / source.width, picture.height / source.height)
+            let size = CGSize(width: min(width * source.width * density, picture.width), height: min(height * source.height * density, picture.height))
+            func place(_ start: Double, _ length: Double, extent: CGFloat, sourceExtent: CGFloat, size: CGFloat) -> CGFloat {
+                let middle = start + length / 2
+                let origin: CGFloat
+                if abs(middle - 0.5) < 0.1 {
+                    origin = CGFloat(middle) * extent - size / 2
+                } else if middle < 0.5 {
+                    origin = CGFloat(start) * sourceExtent * density
+                } else {
+                    origin = extent - CGFloat(1 - start - length) * sourceExtent * density - size
+                }
+                return min(max(origin, 0), extent - size)
+            }
+            return CGRect(
+                x: place(x, width, extent: picture.width, sourceExtent: source.width, size: size.width),
+                y: place(y, height, extent: picture.height, sourceExtent: source.height, size: size.height),
+                width: size.width, height: size.height
+            )
+        }
     }
 
     public var version: Int

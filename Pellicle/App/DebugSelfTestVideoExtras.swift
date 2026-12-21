@@ -215,9 +215,10 @@ extension DebugSelfTest {
                 guard let first = looks[a], let second = looks[b] else { continue }
                 let share = first.changed(from: second, in: around)
                 pairs.append(String(format: "%@/%@ %.4f", a.rawValue, b.rawValue, share))
-                // The scene's track logs no pointer shapes of its own, so the system style draws the arrow there.
+                // The scene's track logs no pointer shapes of its own, so the system style draws the arrow there. Two
+                // exports of the same picture still differ by encoder noise, a few thousandths; real differences start near 0.08.
                 let same = a == .recorded && b == .arrow
-                if same ? share > 0.001 : share < 0.002 { distinct = false }
+                if same ? share > 0.01 : share < 0.02 { distinct = false }
             }
         }
         check("each cursor style draws differently", distinct, pairs.joined(separator: ", ") + " (system and arrow match on a track with no shapes logged)")
@@ -353,6 +354,18 @@ extension DebugSelfTest {
             check("GIF takes the vertical crop", false, "no GIF")
         }
         model.format = .mp4
+
+        // A crop to another shape keeps the bubble its recorded shape, in its corner and inside the picture.
+        camera.isVisible = true
+        model.setCameraLayout(camera)
+        if let frame = await extrasExport(model, folder, "vertical-camera.mp4", at: 1) {
+            let box = extrasBox(frame, extrasIsCamera)
+            check("a vertical crop keeps the camera round", box.width > 40 && abs(box.width / max(box.height, 1) - 1) < 0.12
+                    && box.minX > 0 && box.maxX < tall.width && box.maxY < tall.height && box.midX > tall.width / 2 && box.midY > tall.height / 2,
+                  "camera box \(box.integral) in \(tall)")
+        }
+        camera.isVisible = false
+        model.setCameraLayout(camera)
 
         model.setExportLayout(.square, fill: false)
         check("square fit frames the whole recording on a background", !model.fillsLayout && model.backdrop.enabled && model.backdrop.aspect == .square
@@ -544,6 +557,22 @@ extension DebugSelfTest {
             }
         }
         return Double(count) / Double(area.width * area.height)
+    }
+
+    /// The pixel box, top-left origin, around every pixel that passes the test.
+    private static func extrasBox(_ bitmap: Bitmap, _ test: ((r: Double, g: Double, b: Double)) -> Bool) -> CGRect {
+        var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
+        for y in 0..<bitmap.height {
+            for x in 0..<bitmap.width {
+                let i = (y * bitmap.width + x) * 4
+                guard test((Double(bitmap.bytes[i]), Double(bitmap.bytes[i + 1]), Double(bitmap.bytes[i + 2]))) else { continue }
+                minX = min(minX, x)
+                minY = min(minY, y)
+                maxX = max(maxX, x)
+                maxY = max(maxY, y)
+            }
+        }
+        return maxX < 0 ? .zero : CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
     }
 
     private static func extrasMeanDifference(_ a: Bitmap, _ b: Bitmap) -> Double {

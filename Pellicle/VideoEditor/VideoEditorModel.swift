@@ -471,9 +471,8 @@ final class VideoEditorModel {
     /// The bubble at the playhead as a fraction of the picture from its top-left corner; nil while hidden or filling it.
     var cameraFrameAtPlayhead: CGRect? {
         guard let camera, cameraLayout.isVisible, let placement = camera.placement(at: currentTime), !placement.hidden, !placement.fullFrame else { return nil }
-        if cameraFollowsRecording && cameraLayout.shape == camera.shape { return placement.frame }
         let size = contentSize
-        let frame = cameraLayout.frame(in: size)
+        let frame = cameraFollowsRecording && cameraLayout.shape == camera.shape ? placement.rect(in: size, source: pixelSize) : cameraLayout.frame(in: size)
         return CGRect(x: frame.minX / size.width, y: frame.minY / size.height, width: frame.width / size.width, height: frame.height / size.height)
     }
 

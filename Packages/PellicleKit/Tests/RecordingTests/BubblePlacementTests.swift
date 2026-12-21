@@ -77,3 +77,25 @@ struct BubblePlacementTests {
         #expect(BubblePlacement.fittedHeight(preferred: 180, aspect: 1, area: CGSize(width: 80, height: 80)) == 48)
     }
 }
+
+struct BubbleAvoidingVerticallyTests {
+    /// A narrow vertical picture where the bubble takes most of the width near the bottom.
+    private let frame = CGRect(x: 0, y: 0, width: 450, height: 800)
+    private let bubble = CGRect(x: 170, y: 40, width: 250, height: 250)
+    private let pill = CGRect(x: 125, y: 60, width: 200, height: 60)
+
+    @Test func noRoomBesideStandsClearAbove() {
+        let band = frame.insetBy(dx: 16, dy: 0)
+        let moved = BubblePlacement.avoiding(pill, obstacle: bubble, within: band, frame: frame)
+        #expect(!moved.intersects(bubble))
+        #expect(moved.minY == bubble.maxY + 12 && moved.minX == pill.minX)
+        #expect(BubblePlacement.avoiding(pill, obstacle: bubble, within: band) == pill)
+    }
+
+    @Test func aPillAboveTheBubbleGoesUnderItWhenTheTopIsFull() {
+        let high = CGRect(x: 170, y: 520, width: 250, height: 250)
+        let top = CGRect(x: 125, y: 700, width: 200, height: 60)
+        let moved = BubblePlacement.avoiding(top, obstacle: high, within: frame.insetBy(dx: 16, dy: 0), frame: frame)
+        #expect(moved.maxY == high.minY - 12)
+    }
+}

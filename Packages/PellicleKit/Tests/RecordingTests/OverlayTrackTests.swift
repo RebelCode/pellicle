@@ -155,3 +155,37 @@ import Testing
         #expect(log.count == 0)
     }
 }
+
+@Suite struct CameraPlacementRectTests {
+    private let source = CGSize(width: 1280, height: 800)
+    /// A round bubble at the bottom right: 160 px across, 32 px from the right edge and 40 px from the bottom.
+    private let corner = CameraTrack.Placement(time: 0, frame: CGRect(x: 1088.0 / 1280, y: 600.0 / 800, width: 160.0 / 1280, height: 160.0 / 800))
+
+    @Test func theRecordingsOwnShapeKeepsTheRecordedSpot() {
+        let rect = corner.rect(in: source, source: source)
+        #expect(abs(rect.minX - 1088) < 0.01 && abs(rect.minY - 600) < 0.01 && abs(rect.width - 160) < 0.01 && abs(rect.height - 160) < 0.01)
+        let half = corner.rect(in: CGSize(width: 640, height: 400), source: source)
+        #expect(abs(half.width - 80) < 0.01 && abs(half.minX - 544) < 0.01)
+    }
+
+    @Test func aVerticalCropKeepsTheBubbleRoundAndInItsCorner() {
+        let rect = corner.rect(in: CGSize(width: 450, height: 800), source: source)
+        #expect(abs(rect.width - rect.height) < 0.01)
+        #expect(abs(rect.width - 160) < 0.01)
+        #expect(abs((450 - rect.maxX) - 32) < 0.01 && abs((800 - rect.maxY) - 40) < 0.01)
+    }
+
+    @Test func anUpscaledCropScalesWithIt() {
+        let rect = corner.rect(in: CGSize(width: 800, height: 1422), source: source)
+        #expect(abs(rect.width - rect.height) < 0.01)
+        #expect(abs(rect.height - 160 * 1422 / 800) < 0.01)
+    }
+
+    @Test func aCentredBubbleStaysCentredAndInside() {
+        let middle = CameraTrack.Placement(time: 0, frame: CGRect(x: 0.4, y: 0.3, width: 0.2, height: 0.4))
+        let rect = middle.rect(in: CGSize(width: 450, height: 800), source: source)
+        #expect(abs(rect.midX - 225) < 0.01)
+        #expect(rect.minX >= 0 && rect.maxX <= 450)
+        #expect(middle.rect(in: .zero, source: source) == .zero)
+    }
+}

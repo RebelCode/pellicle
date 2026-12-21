@@ -332,6 +332,8 @@ enum DebugSelfTest {
 
         let rect = cornerRect(width: 560, height: 360)
         let area = Displays.appKitRect(fromGlobal: rect)
+        let removeBackdrop = recordingBackdrop(area)
+        defer { removeBackdrop() }
         controller.debugRecord(rect: rect, seconds: 600, gif: false, out: nil)
         guard await waitUntilRecording() else {
             check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
@@ -412,6 +414,30 @@ enum DebugSelfTest {
         await overlaysKeptApart(video, area: area, bubbleFrame: bubbleFrame, pill: pill, afterTime: min(elapsed - 0.2, keysShownAt + 0.8), recorded: elapsed)
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
         check("bubble and overlay closed", controller.debugBubble == nil && controller.debugKeystrokeOverlay == nil, "")
+    }
+
+    /// A flickering grey window over the area that recordings keep. The bubble and keycaps stay out of the stream, so
+    /// in quiet mode, which records only kept windows, this gives a recording a picture of its own. Returns its remover.
+    static func recordingBackdrop(_ area: NSRect) -> () -> Void {
+        let backdrop = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        backdrop.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 2)
+        backdrop.isReleasedWhenClosed = false
+        backdrop.backgroundColor = NSColor(white: 0.5, alpha: 1)
+        backdrop.orderFrontRegardless()
+        var flicker = false
+        let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                flicker.toggle()
+                backdrop.backgroundColor = NSColor(white: flicker ? 0.5 : 0.52, alpha: 1)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RecordingController.shared.debugKeptWindows = [CGWindowID(backdrop.windowNumber)]
+        return {
+            timer.invalidate()
+            backdrop.orderOut(nil)
+            RecordingController.shared.debugKeptWindows = []
+        }
     }
 
     /// The live recording's motion folder: the original without the bubble or keycaps, and each kept on its own.

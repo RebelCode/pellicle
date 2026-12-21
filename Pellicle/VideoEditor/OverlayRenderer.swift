@@ -153,7 +153,8 @@ nonisolated final class OverlayRenderer: @unchecked Sendable {
     /// Pixels a recorded point takes up on a frame of this size: the recording's own density, scaled with the frame.
     private func pixelsPerPoint(in extent: CGRect, areaWidth: Double, areaHeight: Double) -> CGFloat {
         let source = sourceSize.width / CGFloat(max(areaWidth, 1))
-        let scale = min(extent.width, extent.height) / max(min(sourceSize.width, sourceSize.height), 1)
+        // A crop to fill spans the recording along one side, which sets the density.
+        let scale = max(extent.width / max(sourceSize.width, 1), extent.height / max(sourceSize.height, 1))
         return max(0.25, source * scale)
     }
 
@@ -169,9 +170,7 @@ nonisolated final class OverlayRenderer: @unchecked Sendable {
             topLeft = CGRect(origin: .zero, size: size)
             radius = 0
         } else if followsRecording && cameraLayout.shape == camera.shape {
-            // Fractions of the recorded area, which is the whole frame.
-            let frame = placement.frame
-            topLeft = CGRect(x: frame.minX * size.width, y: frame.minY * size.height, width: frame.width * size.width, height: frame.height * size.height)
+            topLeft = placement.rect(in: size, source: sourceSize)
             radius = cameraLayout.cornerRadius(height: topLeft.height)
         } else {
             topLeft = cameraLayout.frame(in: size)
@@ -230,7 +229,7 @@ nonisolated final class OverlayRenderer: @unchecked Sendable {
         var origin = KeystrokeLayout.origin(pill: size, in: band, position: look.position, edge: (26 * unit).rounded(), inset: inset)
         if let bubble {
             let local = bubble.offsetBy(dx: -extent.minX, dy: -extent.minY)
-            origin = BubblePlacement.avoiding(CGRect(origin: origin, size: size), obstacle: local, within: band.insetBy(dx: inset, dy: 0)).origin
+            origin = BubblePlacement.avoiding(CGRect(origin: origin, size: size), obstacle: local, within: band.insetBy(dx: inset, dy: 0), frame: area).origin
         }
         let rise = (look.position.isTop ? 6 : -6) * unit * CGFloat(1 - state.rise)
         let placed = CIImage(cgImage: pill).transformed(by: CGAffineTransform(translationX: extent.minX + origin.x, y: extent.minY + origin.y + rise))

@@ -4,6 +4,8 @@ import AppKit
 import MotionTrack
 import Naming
 import OSLog
+import Recording
+import Trimming
 
 /// Opens the video editor on a file or a generated clip, posed in a given state for screenshots, or runs an export headless.
 enum VideoEditorDebug {
@@ -12,6 +14,7 @@ enum VideoEditorDebug {
         "muted", "volume", "in", "out", "at", "size", "rate", "drag", "exporting", "options", "export", "cancelAfter",
         "backdrop", "bg", "padding", "radius", "shadow", "aspect", "panel",
         "motion", "bake", "clicks", "selectZoom", "motionOptions", "laneHover", "cursorSize", "ripple", "smooth", "autoZoom", "depth",
+        "overlays", "overlayOptions", "cursorShape", "hideIdle", "blur", "layout", "fill",
     ]
 
     /// export names the file to write; out is the window-free counterpart of the trim end, so it can't double as the path.
@@ -35,11 +38,15 @@ enum VideoEditorDebug {
                     if let smooth = value("smooth") { SettingsStore.shared.videoCursorSmoothing = smooth == "1" }
                     try? FileManager.default.removeItem(at: MotionSidecar.folder(for: url))
                     try await DebugRecording.makeSyntheticVideo(seconds: seconds, to: url, size: size, audio: value("audio") == "1", scene: true, pointer: !motion)
+                    if let shape = value("cursorShape").flatMap(CursorStyle.Shape.init) { SettingsStore.shared.videoCursorShape = shape }
+                    if let hide = value("hideIdle") { SettingsStore.shared.videoCursorHidesIdle = hide == "1" }
+                    if let blur = value("blur") { SettingsStore.shared.videoMotionBlur = blur == "1" }
                     if motion {
                         let clicks = value("clicks")?.split(separator: ",").compactMap { Double($0).map { CGFloat($0) } } ?? [DebugRecording.sceneClick]
-                        let track = DebugRecording.sceneTrack(seconds: seconds, size: size, clicks: clicks)
+                        var extras = MotionSidecar.Extras(track: DebugRecording.sceneTrack(seconds: seconds, size: size, clicks: clicks))
+                        if value("overlays") == "1" { extras = await overlays(extras, seconds: seconds, size: size, beside: url) }
                         await MotionSidecar.attach(
-                            track, to: url, drawing: value("bake") == "0" ? nil : SettingsStore.shared.cursorStyle, codec: .h264, frameRate: 30
+                            extras, to: url, drawing: value("bake") == "0" ? nil : SettingsStore.shared.cursorStyle, codec: .h264, frameRate: 30
                         )
                     }
                 } catch {
@@ -60,6 +67,23 @@ enum VideoEditorDebug {
         }
     }
 
+    /// Keystrokes pressed early on and the camera test pattern in a bubble at the bottom right, as a recording keeps them.
+    private static func overlays(_ extras: MotionSidecar.Extras, seconds: Double, size: CGSize, beside url: URL) async -> MotionSidecar.Extras {
+        var extras = extras
+        let area = CGSize(width: size.width / 2, height: size.height / 2)
+        extras.keystrokes = KeystrokeTrack(
+            position: .bottom, size: .medium, style: .dark, areaWidth: area.width, areaHeight: area.height,
+            events: [KeystrokeTrack.Event(time: 0.4, display: .keys(["⌘", "⇧", "4"], count: 1)), KeystrokeTrack.Event(time: seconds * 0.8, display: nil)]
+        )
+        let movie = url.deletingLastPathComponent().appendingPathComponent(".camera-(UUID().uuidString).mp4")
+        if await CameraRecorder.debugWriteTestPattern(seconds: seconds + 0.5, to: movie) {
+            let height = 0.26, width = height * size.height / size.width
+            let bubble = CGRect(x: 1 - width - 0.03, y: 1 - height - 0.05, width: width, height: height)
+            extras.camera = (CameraTrack(shape: .circle, mirrored: true, areaWidth: area.width, areaHeight: area.height, placements: [CameraTrack.Placement(time: 0, frame: bubble)]), movie)
+        }
+        return extras
+    }
+
     /// The fixture is named as a recording taken at this moment would be.
     private static var fixtureDate: Date {
         Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 10, minute: 24, second: 3)) ?? Date()
@@ -75,6 +99,7 @@ enum VideoEditorDebug {
         if value("muted") == "1" { model.isMuted = true }
         if let volume = value("volume").flatMap(Float.init) { model.volume = volume }
         configureBackdrop(model, value: value)
+        if let layout = value("layout").flatMap(ExportLayout.init(rawValue:)) { model.setExportLayout(layout, fill: value("fill") == "1") }
         if let start = value("in").flatMap(Double.init) { model.setTrimStart(start * model.duration) }
         if let end = value("out").flatMap(Double.init) { model.setTrimEnd(end * model.duration) }
         model.seek(to: model.trim.clamp((value("at").flatMap(Double.init) ?? 0) * model.duration))
@@ -119,6 +144,7 @@ enum VideoEditorDebug {
         if let progress = value("exporting").flatMap(Double.init) { model.debugShowExportProgress(progress) }
         if value("options") == "1" { model.showsExportOptions = true }
         if value("motionOptions") == "1" { model.showsMotionOptions = true }
+        if value("overlayOptions") == "1" { model.showsOverlayOptions = true }
         Logger.pellicle.info("video-editor window \(editor.window?.windowNumber ?? 0)")
     }
 

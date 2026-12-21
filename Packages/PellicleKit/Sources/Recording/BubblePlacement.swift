@@ -49,7 +49,9 @@ public enum BubblePlacement {
     }
 
     /// Moves `rect` sideways off `obstacle`, to whichever side of it has room, staying inside `bounds`.
-    public static func avoiding(_ rect: CGRect, obstacle: CGRect?, within bounds: CGRect, gap: CGFloat = 12) -> CGRect {
+    /// With a frame, a rect with no room beside the obstacle stands clear above or below it instead, on the side
+    /// nearer where it was, as long as that stays inside the frame. y runs up.
+    public static func avoiding(_ rect: CGRect, obstacle: CGRect?, within bounds: CGRect, frame: CGRect? = nil, gap: CGFloat = 12) -> CGRect {
         guard let obstacle, rect.intersects(obstacle.insetBy(dx: -gap / 2, dy: -gap / 2)) else { return rect }
         let roomLeft = obstacle.minX - gap - bounds.minX
         let roomRight = bounds.maxX - obstacle.maxX - gap
@@ -58,6 +60,13 @@ public enum BubblePlacement {
             moved.origin.x = min(rect.minX, obstacle.minX - gap - rect.width)
         } else if roomRight >= rect.width {
             moved.origin.x = max(rect.minX, obstacle.maxX + gap)
+        } else if let frame {
+            let above = obstacle.maxY + gap, below = obstacle.minY - gap - rect.height
+            let fitsAbove = above + rect.height <= frame.maxY, fitsBelow = below >= frame.minY
+            guard fitsAbove || fitsBelow else { return rect }
+            let goesAbove = fitsAbove && (rect.midY >= obstacle.midY || !fitsBelow)
+            moved.origin.y = (goesAbove ? above : below).rounded()
+            return moved
         } else {
             return rect
         }

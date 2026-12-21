@@ -433,6 +433,9 @@ final class RecordingController {
             }
         }
         if camera == nil, let bubble, bubble.windowNumber > 0 { keptWindows.insert(CGWindowID(bubble.windowNumber)) }
+        #if DEBUG
+        keptWindows.formUnion(debugKeptWindows)
+        #endif
         var keys: KeystrokeOverlayWindow?
         #if DEBUG
         let keystrokesAllowed = KeystrokeAccess.isGranted || debugKeystrokesWithoutAccess
@@ -819,6 +822,8 @@ final class RecordingController {
     @ObservationIgnored var debugKeystrokesWithoutAccess = false
     /// Records only the windows kept in recordings, so other apps' windows covering them can't hide them from a test.
     @ObservationIgnored var debugOnlyKeptWindows = false
+    /// More windows a test wants in the recording, such as a backdrop for one that keeps nothing else.
+    @ObservationIgnored var debugKeptWindows: [CGWindowID] = []
     @ObservationIgnored var debugIncludedWindows: [String] = []
     var debugBubble: CameraBubbleWindow? { bubble }
     @ObservationIgnored private(set) var debugLastConfiguration: SCStreamConfiguration?
