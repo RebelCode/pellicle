@@ -27,6 +27,8 @@ final class RecordingSession: NSObject, SCStreamDelegate {
     var onUnexpectedStop: (() -> Void)?
     /// Logs the pointer alongside the frames; it starts and stops with the stream.
     var cursor: CursorRecorder?
+    /// Called with true when macOS Presenter Overlay starts compositing the camera into the stream, false when it stops.
+    var onPresenterOverlay: ((Bool) -> Void)?
 
     private let workFolder: URL
     private let recorder: StreamRecorder
@@ -139,6 +141,14 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         await recorder.debugAbandon()
     }
     #endif
+
+    nonisolated func outputVideoEffectDidStart(for stream: SCStream) {
+        Task { @MainActor in self.onPresenterOverlay?(true) }
+    }
+
+    nonisolated func outputVideoEffectDidStop(for stream: SCStream) {
+        Task { @MainActor in self.onPresenterOverlay?(false) }
+    }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor in

@@ -22,6 +22,10 @@ extension KeyboardShortcuts.Name {
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
     static let restoreQuickAccess = Self("restoreQuickAccess")
+    /// Held only while a scrolling capture's bar is up: Return starts or finishes it, Escape cancels it.
+    static let scrollCaptureConfirm = Self("scrollCaptureConfirm", initial: .init(.return))
+    static let scrollCaptureEnter = Self("scrollCaptureEnter", initial: .init(.keypadEnter))
+    static let scrollCaptureCancel = Self("scrollCaptureCancel", initial: .init(.escape))
     static let toggleQuickAccess = Self("toggleQuickAccess")
     static let saveAllQuickAccess = Self("saveAllQuickAccess")
     static let closeAllQuickAccess = Self("closeAllQuickAccess")
@@ -87,6 +91,23 @@ enum Hotkeys {
         }
         setPauseHotkeyActive(false)
         setCameraHotkeyActive(false)
+        KeyboardShortcuts.onKeyDown(for: .scrollCaptureConfirm) { ScrollCaptureController.shared.handle(.confirm) }
+        KeyboardShortcuts.onKeyDown(for: .scrollCaptureEnter) { ScrollCaptureController.shared.handle(.confirm) }
+        KeyboardShortcuts.onKeyDown(for: .scrollCaptureCancel) { ScrollCaptureController.shared.handle(.cancel) }
+        setScrollCaptureKeysActive(false)
+    }
+
+    private static let scrollCaptureKeys: [KeyboardShortcuts.Name] = [.scrollCaptureConfirm, .scrollCaptureEnter, .scrollCaptureCancel]
+
+    /// Return and Escape belong to the scrolling capture only while its bar is up, so they type normally the rest
+    /// of the time. Quiet launches never take them, so a test copy can't swallow keys meant for another app.
+    static func setScrollCaptureKeysActive(_ active: Bool) {
+        guard !QuietMode.isOn else { return }
+        if active {
+            KeyboardShortcuts.enable(scrollCaptureKeys)
+        } else {
+            KeyboardShortcuts.disable(scrollCaptureKeys)
+        }
     }
 
     /// Like the pause shortcut, the camera shortcut only holds its keys while the camera is on screen.

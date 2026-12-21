@@ -143,12 +143,12 @@ final class AreaSelectionOverlay {
         return await run(AreaSelectionOverlay(purpose: purpose), activating: activating)
     }
 
-    /// The overlay with the mode picker, opening in the last mode used and on the last area.
-    static func selectAllInOne(activating: Bool) async -> AreaSelection? {
+    /// The overlay with the mode picker, opening in the last mode used and on `area` (global points), or the last area.
+    static func selectAllInOne(activating: Bool, area start: CGRect? = nil) async -> AreaSelection? {
         guard current == nil else { return nil }
         let settings = SettingsStore.shared
         let overlay = AreaSelectionOverlay(mode: settings.allInOneMode, timer: settings.allInOneTimer)
-        if let last = settings.lastArea.map(Displays.appKitRect(fromGlobal:)), let screen = Displays.screen(mostlyContaining: last) {
+        if let last = (start ?? settings.lastArea).map(Displays.appKitRect(fromGlobal:)), let screen = Displays.screen(mostlyContaining: last) {
             let area = SelectionGeometry.snapped(last.intersection(screen.frame))
             if area.width >= 2, area.height >= 2 {
                 if overlay.mode.usesArea { overlay.selection = area } else { overlay.stashedSelection = area }

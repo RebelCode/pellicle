@@ -45,6 +45,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard RecordingController.shared.isCapturing else { return .terminateNow }
+        let quit = Warnings.confirm(
+            .quitWhileRecording, message: "Quit while recording?",
+            detail: "The recording in progress is deleted. Stop it first to keep it.", action: "Quit"
+        )
+        return quit ? .terminateNow : .terminateCancel
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         AppCoordinator.shared.perform(.openSettings, userInitiated: true)
         return false

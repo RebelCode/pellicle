@@ -71,6 +71,13 @@ struct GeneralPane: View {
                     }
                 }
                 Toggle("Play sounds", isOn: $settings.playSound)
+                LabeledContent {
+                    Button("Reset Warnings") { Warnings.resetAll() }
+                        .disabled(settings.suppressedWarnings.isEmpty)
+                } label: {
+                    Text("Warnings")
+                    Text(warningsNote)
+                }
             }
             Section("Permissions") {
                 ScreenAccessRow()
@@ -79,6 +86,17 @@ struct GeneralPane: View {
                 Toggle(isOn: $settings.allowURLAutomation) {
                     Text("Allow URL automation")
                     Text("Lets apps and websites start captures with pellicle:// links.")
+                }
+            }
+            Section("Backup") {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Button("Import\u{2026}") { SettingsTransfer.importBackup() }
+                        Button("Export\u{2026}") { SettingsTransfer.export() }
+                    }
+                } label: {
+                    Text("Settings")
+                    Text("Keep your settings, shortcuts and beautify presets in a file, or bring them back from one.")
                 }
             }
             Section("Updates") {
@@ -102,6 +120,14 @@ struct GeneralPane: View {
     }
 
     private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+
+    private var warningsNote: String {
+        switch settings.suppressedWarnings.count {
+        case 0: "Pellicle asks before it discards a recording or moves a file to the Trash."
+        case 1: "1 warning is turned off. Reset to see it again."
+        case let count: "\(count) warnings are turned off. Reset to see them again."
+        }
+    }
 
     private var lastChecked: String {
         guard let date = updater.lastChecked else { return "Not checked yet." }
@@ -169,22 +195,21 @@ struct CapturePane: View {
     @Bindable private var settings = SettingsStore.shared
 
     private var preview: String {
-        let name = FilenameTemplate(settings.filenameTemplate).expand()
+        let name = settings.expandedFilename()
         return "\(name).\(settings.imageFormat.fileExtension)"
     }
 
     var body: some View {
         Form {
             Section {
-                Toggle("Show Quick Access thumbnail", isOn: $settings.afterCaptureShowQuickAccess)
-                Toggle(isOn: $settings.afterCaptureCopy) {
-                    Text("Copy to clipboard")
-                    Text("Hold Control as you confirm a capture to only copy that one.")
-                }
-                Toggle("Save to folder", isOn: $settings.afterCaptureSave)
-                Toggle("Open annotation editor", isOn: $settings.afterCaptureAnnotate)
+                AfterCaptureGrid()
             } header: {
                 Text("After capture")
+            } footer: {
+                Text(afterCaptureNote)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 Picker(selection: startingPreset) {
@@ -232,10 +257,27 @@ struct CapturePane: View {
                         .multilineTextAlignment(.leading)
                         .labelsHidden()
                         .frame(width: 280)
-                        .help("Text in braces is a date format, like {yyyy-MM-dd} or {HH.mm.ss}.")
+                        .help("Text in braces is a date format, like {yyyy-MM-dd} or {HH.mm.ss}. {#} is a number that goes up with every save, and {###} pads it to three digits.")
                 } label: {
                     Text("File name")
                 }
+                if FilenameTemplate(settings.filenameTemplate).usesCounter {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            TextField("Next number", value: $settings.filenameCounter, format: .number.grouping(.never))
+                                .textFieldStyle(.roundedBorder)
+                                .multilineTextAlignment(.trailing)
+                                .labelsHidden()
+                                .frame(width: 72)
+                            Stepper("Next number", value: $settings.filenameCounter, in: 0...999_999_999)
+                                .labelsHidden()
+                        }
+                    } label: {
+                        Text("Next number")
+                        Text("The number {#} gives the next file saved to the folder.")
+                    }
+                }
+                Toggle("Use UTC for the date and time", isOn: $settings.filenameUsesUTC)
                 Toggle("Ask for name after capture", isOn: $settings.askForName)
                 LabeledContent {
                     Text(preview)
@@ -245,7 +287,7 @@ struct CapturePane: View {
                         .textSelection(.enabled)
                 } label: {
                     Text("Preview")
-                    Text("Braces become the date and time.")
+                    Text(FilenameTemplate(settings.filenameTemplate).usesCounter ? "Braces become the date, the time and the number." : "Braces become the date and time.")
                 }
             } header: {
                 Text("Saving")
@@ -272,6 +314,10 @@ struct CapturePane: View {
                 } label: {
                     Text("Self-timer")
                     Text("Any length from 1 to 99 seconds.")
+                }
+                Toggle(isOn: $settings.convertToSRGB) {
+                    Text("Convert to sRGB")
+                    Text("Colours look the same in apps and browsers that ignore colour profiles.")
                 }
                 Toggle("Include window shadow", isOn: $settings.includeWindowShadow)
                 Toggle("Show the pointer in screenshots", isOn: $settings.captureCursor)
@@ -339,11 +385,72 @@ struct CapturePane: View {
             : "The editor opens with the preset applied, ready to change or remove."
     }
 
+    private var afterCaptureNote: String {
+        switch (settings.screenshotChoices.keepsNothing, settings.recordingChoices.keepsNothing) {
+        case (true, true): return "With nothing ticked, captures are only kept in History."
+        case (true, false): return "With nothing ticked, screenshots are only kept in History."
+        case (false, true): return "With nothing ticked, recordings are only kept in History."
+        case (false, false): return "Hold Control as you confirm a screenshot to only copy that one."
+        }
+    }
+
     private var qualityLabel: String {
         if settings.imageFormat == .webp && settings.imageQuality >= 1 { return "Lossless" }
         return "\(Int((settings.imageQuality * 100).rounded()))%"
     }
 
+}
+
+/// The after-capture settings as one table: a row per action, a column each for screenshots and recordings.
+/// Recordings don't open in the editor or as a pin, so those two cells are empty.
+private struct AfterCaptureGrid: View {
+    @Bindable private var settings = SettingsStore.shared
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 10) {
+            GridRow {
+                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                header("Screenshots")
+                header("Recordings")
+            }
+            row("Show Quick Access thumbnail", $settings.afterCaptureShowQuickAccess, $settings.afterRecordingShowQuickAccess)
+            row("Copy to clipboard", $settings.afterCaptureCopy, $settings.afterRecordingCopy)
+            row("Save to folder", $settings.afterCaptureSave, $settings.afterRecordingSave)
+            row("Open annotation editor", $settings.afterCaptureAnnotate, nil)
+            row("Pin to the screen", $settings.afterCapturePin, nil)
+        }
+    }
+
+    private static let column: CGFloat = 96
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(width: Self.column)
+            .gridColumnAlignment(.center)
+    }
+
+    private func row(_ title: String, _ screenshot: Binding<Bool>, _ recording: Binding<Bool>?) -> some View {
+        GridRow(alignment: .center) {
+            Text(title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            checkbox(title, for: "screenshots", screenshot)
+            if let recording {
+                checkbox(title, for: "recordings", recording)
+            } else {
+                Color.clear.frame(width: Self.column, height: 1)
+            }
+        }
+    }
+
+    private func checkbox(_ title: String, for kind: String, _ isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .accessibilityLabel("\(title) for \(kind)")
+            .frame(width: Self.column)
+    }
 }
 
 /// The save folder as a pop-up: the common folders, the current one if it's elsewhere, Other… and Show in Finder.
@@ -685,10 +792,15 @@ struct RecordingPane: View {
                         }
                     }
                 }
-                Picker("Camera", selection: camera) {
+                Picker(selection: camera) {
                     Text("None").tag("")
                     Divider()
                     ForEach(cameras, id: \.id) { Text($0.name).tag($0.id) }
+                } label: {
+                    Text("Camera")
+                    if settings.recordingCamera {
+                        Text("Works with Presenter Overlay too.")
+                    }
                 }
                 if cameraAccess == .denied {
                     AccessRow(title: "Camera access", detail: "Turned off for Pellicle in Privacy & Security.", action: "Open Settings\u{2026}") {
@@ -813,6 +925,12 @@ struct HistoryPane: View {
                     Text("Keep last")
                     Text("Older captures make room for new ones. [Open\u{00A0}History](pellicle-settings:history)")
                 }
+                Picker(selection: $settings.historyRetention) {
+                    ForEach(HistoryRetention.allCases, id: \.self) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Remove captures")
+                    Text("Older captures leave History by themselves.")
+                }
                 LabeledContent {
                     Button {
                         confirmingClear = true
@@ -833,6 +951,8 @@ struct HistoryPane: View {
             }
         }
         .paneStyle()
+        .onChange(of: settings.historyRetention) { HistoryStore.shared.prune() }
+        .onChange(of: settings.historyLimit) { HistoryStore.shared.prune() }
         .environment(\.openURL, OpenURLAction { _ in
             AppCoordinator.shared.perform(.openHistory, userInitiated: true)
             return .handled

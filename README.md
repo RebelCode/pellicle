@@ -82,22 +82,27 @@ Self-Timer, Record GIF and Capture Area and… (Copy, Save, Annotate, Pin) have 
 | Link | What it does |
 | --- | --- |
 | `pellicle://capture-area` | Capture an area |
-| `pellicle://capture-area?action=copy` | Capture an area, then only `copy`, `save`, `annotate` or `pin` it |
+| `pellicle://capture-area?x=0&y=0&width=800&height=600` | Capture that area straight away, with no selection |
 | `pellicle://capture-window` | Capture a window |
-| `pellicle://capture-fullscreen` | Capture the display under the pointer |
+| `pellicle://capture-fullscreen?display=2` | Capture a display; without `display`, the one under the pointer |
 | `pellicle://capture-previous` | Capture the previous area again |
-| `pellicle://capture-scrolling` | Start a scrolling capture |
-| `pellicle://capture-text` | Copy the text in an area |
-| `pellicle://all-in-one` | Open the All-in-One picker |
-| `pellicle://self-timer?seconds=5` | Pick an area or window, then capture it after 1 to 99 seconds; without `seconds` it uses the delay from Settings |
-| `pellicle://record-screen` | Start or stop a recording |
-| `pellicle://record-gif` | Start or stop a GIF recording |
+| `pellicle://capture-scrolling?start=true&autoscroll=true` | Start a scrolling capture; `start` skips the Start button, `autoscroll` scrolls for you |
+| `pellicle://capture-text?linebreaks=join` | Copy the text in an area with wrapped lines run together; `file=` reads an image instead |
+| `pellicle://all-in-one` | Open the All-in-One picker, on `x`, `y`, `width` and `height` when given |
+| `pellicle://self-timer?seconds=5` | Capture after 1 to 99 seconds, of an area when one is given, otherwise of an area or window you pick |
+| `pellicle://record-screen` | Start or stop a recording; with an area it starts recording that area |
+| `pellicle://record-gif` | Start or stop a GIF recording; with an area it starts recording that area |
 | `pellicle://stop-recording` | Stop the recording |
-| `pellicle://open-history` | Open History |
-| `pellicle://open-settings` | Open Settings |
+| `pellicle://pin?file=/path/to/image.png` | Pin an image to the screen; without `file`, pick one |
+| `pellicle://quick-access?file=/path/to/file.mp4` | Add an image or a video to the Quick Access Overlay |
+| `pellicle://restore-recently-closed` | Bring back the last closed Quick Access card |
 | `pellicle://annotate?file=/path/to/image.png` | Open an image in the editor |
+| `pellicle://open-history` | Open History |
+| `pellicle://open-settings?tab=recording` | Open Settings, on `general`, `shortcuts`, `capture`, `quick-access`, `recording` or `history` |
 
-Any app or website can open a `pellicle://` link, so all capture and recording links, `stop-recording` and `annotate` only run when Settings › General › Allow URL automation is turned on. `open-history` and `open-settings` always work.
+Capture links take `action` (`copy`, `save`, `annotate` or `pin`) to do only that afterwards, and `cursor=true` or `cursor=false` to include the pointer or leave it out whatever Settings says. An area is in points from the bottom-left corner of `display`, where display 1 is the main display; without `display` it's the display under the pointer.
+
+Any app or website can open a `pellicle://` link, so every link apart from `open-history` and `open-settings` only runs when Settings › General › Allow URL automation is turned on.
 
 ## Project layout
 

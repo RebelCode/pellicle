@@ -198,6 +198,26 @@ public enum ImageEncoder {
         return data
     }
 
+    /// The image redrawn in sRGB, so it looks the same in apps and browsers that ignore colour profiles. An image
+    /// that's already sRGB, or has no colour space to convert from, comes back as it is.
+    public static func convertedToSRGB(_ image: CGImage) -> CGImage {
+        guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB), let source = image.colorSpace,
+              source.model == .rgb, source.name != CGColorSpace.sRGB else { return image }
+        let opaque: Bool
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: opaque = true
+        default: opaque = false
+        }
+        let alpha = opaque ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast
+        guard let context = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: sRGB, bitmapInfo: alpha.rawValue
+        ) else { return image }
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage() ?? image
+    }
+
     static func flattened(_ image: CGImage) throws -> CGImage {
         switch image.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast:

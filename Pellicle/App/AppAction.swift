@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Utilities
 
 enum AppAction {
@@ -33,6 +33,31 @@ enum AppAction {
     case saveAllQuickAccess
     case closeAllQuickAccess
     case editVideo(URL, createdAt: Date)
+    /// A capture a pellicle:// link asked for, with the area, display, cursor or action it gave.
+    case automated(AutomatedCapture)
+}
+
+/// What a pellicle:// capture link asked for. Anything left nil works the way the menu command does.
+struct AutomatedCapture {
+    enum Kind {
+        case area
+        case window
+        case fullscreen
+        case previousArea
+        case selfTimer(seconds: Int?)
+        case allInOne
+        case text(lineBreaks: ReadingOrder.LineBreaks)
+        case scrolling(start: Bool, autoScroll: Bool)
+        case recording(gif: Bool)
+    }
+
+    var kind: Kind
+    /// Global points, top-left origin of the main display.
+    var area: CGRect?
+    var screen: NSScreen?
+    /// Whether the pointer is in the shot; nil leaves it out, as the menu commands do.
+    var cursor: Bool?
+    var then: AfterCaptureAction?
 }
 
 extension AfterCaptureAction {

@@ -44,6 +44,10 @@ final class SettingsStore {
     var afterCaptureCopy: Bool { didSet { defaults.set(afterCaptureCopy, forKey: "afterCaptureCopy") } }
     var afterCaptureSave: Bool { didSet { defaults.set(afterCaptureSave, forKey: "afterCaptureSave") } }
     var afterCaptureAnnotate: Bool { didSet { defaults.set(afterCaptureAnnotate, forKey: "afterCaptureAnnotate") } }
+    var afterCapturePin: Bool { didSet { defaults.set(afterCapturePin, forKey: "afterCapturePin") } }
+    var afterRecordingShowQuickAccess: Bool { didSet { defaults.set(afterRecordingShowQuickAccess, forKey: "afterRecordingShowQuickAccess") } }
+    var afterRecordingCopy: Bool { didSet { defaults.set(afterRecordingCopy, forKey: "afterRecordingCopy") } }
+    var afterRecordingSave: Bool { didSet { defaults.set(afterRecordingSave, forKey: "afterRecordingSave") } }
 
     var includeWindowShadow: Bool { didSet { defaults.set(includeWindowShadow, forKey: "includeWindowShadow") } }
     var hideDesktopIcons: Bool { didSet { defaults.set(hideDesktopIcons, forKey: "hideDesktopIcons") } }
@@ -65,6 +69,14 @@ final class SettingsStore {
     /// Delay All-In-One applies to stills; 0 is off.
     var allInOneTimer: Int { didSet { defaults.set(allInOneTimer, forKey: "allInOneTimer") } }
     var filenameTemplate: String { didSet { defaults.set(filenameTemplate, forKey: "filenameTemplate") } }
+    /// Fills the template's date and time in UTC instead of this Mac's time zone.
+    var filenameUsesUTC: Bool { didSet { defaults.set(filenameUsesUTC, forKey: "filenameUsesUTC") } }
+    /// The number the template's {#} gives the next file saved to the folder.
+    var filenameCounter: Int { didSet { defaults.set(filenameCounter, forKey: "filenameCounter") } }
+    /// Redraws screenshots in sRGB as they're taken, so they look the same everywhere.
+    var convertToSRGB: Bool { didSet { defaults.set(convertToSRGB, forKey: "convertToSRGB") } }
+    /// Warnings someone ticked Don’t ask again on, by Warning raw value.
+    var suppressedWarnings: [String] { didSet { defaults.set(suppressedWarnings, forKey: "suppressedWarnings") } }
     var saveFolder: URL { didSet { defaults.set(saveFolder.path, forKey: "saveFolder") } }
     var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
     var confirmSelectionOnRelease: Bool { didSet { defaults.set(confirmSelectionOnRelease, forKey: "confirmSelectionOnRelease") } }
@@ -189,6 +201,8 @@ final class SettingsStore {
     // History
     /// Number of captures kept; 0 turns history off.
     var historyLimit: Int { didSet { defaults.set(historyLimit, forKey: "historyLimit") } }
+    /// How long History keeps a capture.
+    var historyRetention: HistoryRetention { didSet { defaults.set(historyRetention.rawValue, forKey: "historyRetentionDays") } }
     /// Reads the text in screenshots so History search finds them by their words.
     var historyTextSearch: Bool { didSet { defaults.set(historyTextSearch, forKey: "historyTextSearch") } }
 
@@ -196,10 +210,22 @@ final class SettingsStore {
         self.defaults = defaults
         func bool(_ key: String, _ fallback: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? fallback }
 
-        afterCaptureShowQuickAccess = bool("afterCaptureShowQuickAccess", true)
-        afterCaptureCopy = bool("afterCaptureCopy", true)
-        afterCaptureSave = bool("afterCaptureSave", false)
+        let showQuickAccess = bool("afterCaptureShowQuickAccess", true)
+        let copy = bool("afterCaptureCopy", true)
+        let save = bool("afterCaptureSave", false)
+        afterCaptureShowQuickAccess = showQuickAccess
+        afterCaptureCopy = copy
+        afterCaptureSave = save
         afterCaptureAnnotate = bool("afterCaptureAnnotate", false)
+        afterCapturePin = bool("afterCapturePin", false)
+        // Recordings followed the screenshot toggles before they had their own; they start from those, kept apart from then on.
+        for (key, value) in [("afterRecordingShowQuickAccess", showQuickAccess), ("afterRecordingCopy", copy), ("afterRecordingSave", save)]
+        where defaults.object(forKey: key) == nil {
+            defaults.set(value, forKey: key)
+        }
+        afterRecordingShowQuickAccess = bool("afterRecordingShowQuickAccess", showQuickAccess)
+        afterRecordingCopy = bool("afterRecordingCopy", copy)
+        afterRecordingSave = bool("afterRecordingSave", save)
         includeWindowShadow = bool("includeWindowShadow", true)
         hideDesktopIcons = bool("hideDesktopIcons", false)
         captureCursor = bool("captureCursor", false)
@@ -213,6 +239,10 @@ final class SettingsStore {
         allInOneMode = defaults.string(forKey: "allInOneMode").flatMap(CaptureMode.init) ?? .area
         allInOneTimer = defaults.object(forKey: "allInOneTimer") as? Int ?? 0
         filenameTemplate = defaults.string(forKey: "filenameTemplate") ?? FilenameTemplate.defaultPattern
+        filenameUsesUTC = bool("filenameUsesUTC", false)
+        filenameCounter = defaults.object(forKey: "filenameCounter") as? Int ?? 1
+        convertToSRGB = bool("convertToSRGB", false)
+        suppressedWarnings = defaults.stringArray(forKey: "suppressedWarnings") ?? []
         saveFolder = defaults.string(forKey: "saveFolder").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL.desktopDirectory
         playSound = bool("playSound", true)
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
@@ -269,6 +299,7 @@ final class SettingsStore {
         videoBackdrop = defaults.data(forKey: "videoBackdrop").flatMap { try? JSONDecoder().decode(BeautifyStyle.self, from: $0) }
             ?? BeautifyStyle(padding: 72, background: .wallpaper("dawn"), cornerRadius: 12, shadow: true)
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
+        historyRetention = HistoryRetention(days: defaults.object(forKey: "historyRetentionDays") as? Int ?? 0)
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
         savedAnnotationColors = defaults.data(forKey: "savedAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
@@ -288,6 +319,35 @@ extension SettingsStore {
     var cursorStyle: CursorStyle {
         CursorStyle(isVisible: recordingShowCursor, smoothing: videoCursorSmoothing, size: videoCursorSize, clickRipple: videoClickRipple)
     }
+
+    var screenshotChoices: AfterCaptureChoices {
+        AfterCaptureChoices(
+            showQuickAccess: afterCaptureShowQuickAccess, copy: afterCaptureCopy, save: afterCaptureSave,
+            annotate: afterCaptureAnnotate, pin: afterCapturePin
+        )
+    }
+
+    var recordingChoices: AfterCaptureChoices {
+        AfterCaptureChoices(showQuickAccess: afterRecordingShowQuickAccess, copy: afterRecordingCopy, save: afterRecordingSave)
+    }
+
+    var filenameTimeZone: TimeZone {
+        filenameUsesUTC ? TimeZone(identifier: "UTC") ?? .gmt : .current
+    }
+
+    /// The name the template gives a file saved now, with the counter as it stands.
+    func expandedFilename(date: Date = Date()) -> String {
+        FilenameTemplate(filenameTemplate).expand(date: date, timeZone: filenameTimeZone, counter: filenameCounter)
+    }
+
+    /// Moves the counter on after a save to the folder, when the template uses it.
+    func advanceFilenameCounter() {
+        guard FilenameTemplate(filenameTemplate).usesCounter else { return }
+        filenameCounter = filenameCounter == Int.max ? 0 : filenameCounter + 1
+    }
+
+    /// The UserDefaults this store reads and writes, for backups.
+    var storage: UserDefaults { defaults }
 
     /// The default preset's style when the auto-apply setting covers this capture.
     func autoBeautifyStyle(for capture: Capture) -> BeautifyStyle? {

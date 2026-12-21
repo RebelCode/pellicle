@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import OSLog
 import Stitching
+import Utilities
 
 /// Scrolling capture: pick an area, then frames of it are grabbed while the person scrolls down or
 /// sideways (or while Pellicle scrolls for them) and stitched into one long image.
@@ -41,6 +42,8 @@ final class ScrollCaptureController {
     private var notice: ScrollCaptureHUD.Message?
     private var limit = ScrollCaptureController.maxLength
     private var isDebugPresentation = false
+    /// True while Return and Escape belong to the capture.
+    private(set) var keysActive = false
     /// Bumped on every present and teardown so work that outlives its session can tell it's stale.
     private var session = 0
 
@@ -51,10 +54,12 @@ final class ScrollCaptureController {
     private var limitText: String { "\(limit.formatted(.number)) px" }
 
     /// Opens the area picker, or goes straight to the capture bar for an area already picked (global points).
-    func start(userInitiated: Bool = false, area: CGRect? = nil, screen: NSScreen? = nil) {
+    /// autoStart begins capturing as soon as the bar is up, and autoScroll scrolls for the person too.
+    func start(userInitiated: Bool = false, area: CGRect? = nil, screen: NSScreen? = nil, autoStart: Bool = false, autoScroll: Bool = false) {
         guard phase == .idle else { return }
         if let area {
-            return present(area: area, screen: screen ?? Displays.screenUnderMouse())
+            present(area: area, screen: screen ?? Displays.screenUnderMouse())
+            return startRequested(autoStart: autoStart, autoScroll: autoScroll)
         }
         phase = .selecting
         Task {
@@ -63,6 +68,33 @@ final class ScrollCaptureController {
                 return
             }
             present(area: selection.rect, screen: selection.screen)
+            startRequested(autoStart: autoStart, autoScroll: autoScroll)
+        }
+    }
+
+    private func startRequested(autoStart: Bool, autoScroll: Bool) {
+        if autoScroll {
+            toggleAutoScroll()
+        } else if autoStart {
+            beginCapturing()
+        }
+    }
+
+    /// Return and Escape from the bar's hotkeys.
+    func handle(_ key: ScrollCaptureKey) {
+        let stage: ScrollCaptureStage
+        switch phase {
+        case .idle, .selecting: return
+        case .ready: stage = .ready
+        case .capturing: stage = .capturing
+        case .autoScrolling: stage = .autoScrolling
+        case .finishing: stage = .finishing
+        }
+        switch ScrollCaptureCommand(key: key, stage: stage) {
+        case .start: beginCapturing()
+        case .done: finish()
+        case .cancel: cancel()
+        case nil: break
         }
     }
 
@@ -105,6 +137,13 @@ final class ScrollCaptureController {
             outline.orderFrontRegardless()
         }
         hud.present(behind: isDebugPresentation)
+        setKeysActive(true)
+    }
+
+    private func setKeysActive(_ active: Bool) {
+        guard keysActive != active else { return }
+        keysActive = active
+        Hotkeys.setScrollCaptureKeysActive(active)
     }
 
     // MARK: Capturing
@@ -371,6 +410,7 @@ final class ScrollCaptureController {
 
     private func teardown() {
         session &+= 1
+        setKeysActive(false)
         removeScrollMonitor()
         for task in [throttleTask, settleTask, autoTask] { task?.cancel() }
         throttleTask = nil
@@ -404,23 +444,23 @@ final class ScrollCaptureController {
         switch phase {
         case .idle, .selecting, .ready:
             state.phase = .ready
-            state.message = .init(text: "Click Start, then scroll slowly.")
+            state.message = .init(text: "Click Start or press Return, then scroll slowly.")
         case .capturing:
             state.phase = .capturing
             if limitReached {
-                state.message = .init(text: "Reached the \(limitText) limit, so capturing stopped. Click Done to save.", tone: .warning)
+                state.message = .init(text: "Reached the \(limitText) limit, so capturing stopped. Press Return to save.", tone: .warning)
             } else if let notice {
                 state.message = notice
             } else if nearlyFull {
-                state.message = .init(text: "Nearly at the \(limitText) limit. Click Done soon.", tone: .warning)
+                state.message = .init(text: "Nearly at the \(limitText) limit. Press Return to save soon.", tone: .warning)
             } else if latest != nil {
-                state.message = .init(text: "Scroll slowly. Click Done at the end.")
+                state.message = .init(text: "Scroll slowly. Press Return at the end.")
             }
         case .autoScrolling:
             state.phase = .autoScrolling
             state.message = nearlyFull
                 ? .init(text: "Nearly at the \(limitText) limit.", tone: .warning)
-                : .init(text: "Scrolling for you. Click Done to stop and save.")
+                : .init(text: "Scrolling for you. Press Return to stop and save.")
         case .finishing:
             state.phase = .finishing
         }
@@ -441,6 +481,8 @@ final class ScrollCaptureController {
 
     /// Shows the outline and controls for a given rect without the selection overlay, feeding
     /// frames from files instead of the screen. Windows sit at normal level, behind other apps.
+    var debugPhase: String { "\(phase)" }
+
     func debugPresent(area: CGRect, state: String, frames: [CGImage], appearance: NSAppearance?, limit: Int? = nil) {
         if phase != .idle { teardown() }
         isDebugPresentation = true

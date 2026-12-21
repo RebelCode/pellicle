@@ -10,9 +10,15 @@ public struct FilenameTemplate: Sendable, Hashable {
         self.pattern = pattern
     }
 
-    /// Replaces every {token} with the date formatted using the token as a DateFormatter pattern.
+    /// True when the pattern has a counter token, so a save should move the counter on.
+    public var usesCounter: Bool {
+        tokens.contains(where: Self.isCounter)
+    }
+
+    /// Replaces every {token} with the date formatted using the token as a DateFormatter pattern, and every
+    /// counter token, {#}, {##}, {###} and so on, with `counter` padded with zeros to that many digits.
     /// Unclosed braces are kept as literal text. The result is safe to use as a file name.
-    public func expand(date: Date = Date(), timeZone: TimeZone = .current) -> String {
+    public func expand(date: Date = Date(), timeZone: TimeZone = .current, counter: Int = 1) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -23,7 +29,9 @@ public struct FilenameTemplate: Sendable, Hashable {
         while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
             result += rest[..<open]
             let token = rest[rest.index(after: open)..<close]
-            if !token.isEmpty {
+            if Self.isCounter(token) {
+                result += Self.padded(counter, digits: token.count)
+            } else if !token.isEmpty {
                 formatter.dateFormat = String(token)
                 result += formatter.string(from: date)
             }
@@ -31,6 +39,27 @@ public struct FilenameTemplate: Sendable, Hashable {
         }
         result += rest
         return Self.sanitize(result)
+    }
+
+    private var tokens: [Substring] {
+        var found: [Substring] = []
+        var rest = pattern[...]
+        while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
+            found.append(rest[rest.index(after: open)..<close])
+            rest = rest[rest.index(after: close)...]
+        }
+        return found
+    }
+
+    private static func isCounter(_ token: Substring) -> Bool {
+        !token.isEmpty && token.count <= 9 && token.allSatisfy { $0 == "#" }
+    }
+
+    /// The number with zeros in front up to `digits`; a negative number keeps its sign in front of the zeros.
+    private static func padded(_ number: Int, digits: Int) -> String {
+        let text = String(number.magnitude)
+        let zeros = String(repeating: "0", count: max(0, digits - text.count))
+        return (number < 0 ? "-" : "") + zeros + text
     }
 
     public static func sanitize(_ name: String) -> String {

@@ -1,5 +1,6 @@
 import Annotation
 import AppKit
+import Imaging
 import Naming
 import OSLog
 import Utilities
@@ -97,6 +98,57 @@ final class AppCoordinator {
         case .editVideo(let url, let createdAt):
             activate(if: userInitiated)
             Task { await VideoEditorWindowController.open(url: url, createdAt: createdAt, focus: userInitiated) }
+        case .automated(let request):
+            automated(request, userInitiated: userInitiated)
+        }
+    }
+
+    private func automated(_ request: AutomatedCapture, userInitiated: Bool) {
+        let then = request.then
+        let service = CaptureService.shared
+        let pointer = request.cursor ?? settings.captureCursor
+        switch request.kind {
+        case .area:
+            if let area = request.area {
+                capture(userInitiated: userInitiated, then: then) { Shot(capture: try await service.captureRect(area).drawingPointer(self.pointer(pointer))) }
+            } else {
+                capture(userInitiated: userInitiated, then: then) { await self.captureArea(pointer: pointer) }
+            }
+        case .window:
+            capture(userInitiated: userInitiated, then: then) { await self.captureWindow() }
+        case .fullscreen:
+            let screen = request.screen ?? Displays.screenUnderMouse()
+            capture(userInitiated: userInitiated, then: then) {
+                let capture = try await service.captureDisplay(screen).drawingPointer(self.pointer(pointer))
+                return Shot(capture: service.croppingNotch(capture, on: screen))
+            }
+        case .previousArea:
+            guard let rect = settings.lastArea else {
+                HUD.show("No previous area yet", symbol: "rectangle.dashed")
+                return
+            }
+            capture(userInitiated: userInitiated, then: then) { Shot(capture: try await service.captureRect(rect).drawingPointer(self.pointer(pointer))) }
+        case .selfTimer(let seconds):
+            let seconds = seconds ?? settings.selfTimerSeconds
+            guard let area = request.area else { return selfTimer(seconds: seconds, userInitiated: userInitiated, pointer: pointer, then: then) }
+            capture(userInitiated: userInitiated, then: then) {
+                guard await SelfTimerCountdown.run(around: area, seconds: seconds) else { return nil }
+                return Shot(capture: try await service.captureRect(area).drawingPointer(self.pointer(pointer)))
+            }
+        case .allInOne:
+            allInOne(userInitiated: userInitiated, pointer: pointer, area: request.area)
+        case .text(let lineBreaks):
+            captureText(userInitiated: userInitiated, lineBreaks: lineBreaks, area: request.area)
+        case .scrolling(let start, let autoScroll):
+            guard ensurePermission(userInitiated: userInitiated) else { return }
+            ScrollCaptureController.shared.start(
+                userInitiated: userInitiated, area: request.area, screen: request.screen, autoStart: start, autoScroll: autoScroll
+            )
+        case .recording(let gif):
+            guard let area = request.area else { return perform(gif ? .recordGIF : .recordScreen, userInitiated: userInitiated) }
+            let controller = RecordingController.shared
+            guard controller.state == .idle, ensurePermission(userInitiated: userInitiated) else { return }
+            controller.start(gif: gif, userInitiated: userInitiated, area: area)
         }
     }
 
@@ -129,11 +181,7 @@ final class AppCoordinator {
     }
 
     private func plan(for capture: Capture, override: AfterCaptureAction?) -> AfterCapturePlan {
-        AfterCapturePlan(
-            showQuickAccess: settings.afterCaptureShowQuickAccess, copy: settings.afterCaptureCopy,
-            save: settings.afterCaptureSave, annotate: settings.afterCaptureAnnotate,
-            override: override, isVideo: capture.isVideo
-        )
+        AfterCapturePlan(screenshot: settings.screenshotChoices, recording: settings.recordingChoices, override: override, isVideo: capture.isVideo)
     }
 
     @discardableResult
@@ -168,10 +216,14 @@ final class AppCoordinator {
         return capture
     }
 
-    /// Marks a capture as just taken and, when the setting asks for it, renders the default preset into it.
+    /// Marks a capture as just taken, redraws it in sRGB when that's on, and, when the setting asks for it,
+    /// renders the default preset into it.
     func fresh(_ capture: Capture) -> Capture {
         var capture = capture
         capture.isFresh = true
+        if settings.convertToSRGB, case .image(let image, let scale) = capture.kind, capture.unstyled == nil {
+            capture.kind = .image(ImageEncoder.convertedToSRGB(image), scale: scale)
+        }
         if settings.beautifyAutoApplyOutside, let style = settings.autoBeautifyStyle(for: capture) {
             capture.applyStyle(style)
         }
@@ -272,19 +324,19 @@ final class AppCoordinator {
         return await still(live, pointer: self.pointer(pointer))
     }
 
-    private func selfTimer(seconds: Int, userInitiated: Bool, pointer: Bool) {
-        capture(userInitiated: userInitiated) {
+    private func selfTimer(seconds: Int, userInitiated: Bool, pointer: Bool, then override: AfterCaptureAction? = nil) {
+        capture(userInitiated: userInitiated, then: override) {
             guard let selection = await self.selectWithFocus(.selfTimer) else { return nil }
             return await self.timed(selection, seconds: seconds, pointer: pointer)
         }
     }
 
-    private func allInOne(userInitiated: Bool, pointer: Bool) {
+    private func allInOne(userInitiated: Bool, pointer: Bool, area: CGRect? = nil) {
         guard !isCapturing, ensurePermission(userInitiated: userInitiated) else { return }
         isCapturing = true
         Task {
             let shown = self.pointer(pointer)
-            let selection = await AreaSelectionOverlay.selectAllInOne(activating: lastActionUserInitiated)
+            let selection = await AreaSelectionOverlay.selectAllInOne(activating: lastActionUserInitiated, area: area)
             guard let selection, let mode = selection.mode else {
                 isCapturing = false
                 return
@@ -313,19 +365,27 @@ final class AppCoordinator {
         }
     }
 
-    private func captureText(userInitiated: Bool, lineBreaks: ReadingOrder.LineBreaks) {
+    /// With an area, reads it straight away; without one, opens the overlay to pick it.
+    private func captureText(userInitiated: Bool, lineBreaks: ReadingOrder.LineBreaks, area: CGRect? = nil) {
         guard !isCapturing, ensurePermission(userInitiated: userInitiated) else { return }
         isCapturing = true
         Task {
             defer { isCapturing = false }
+            if let area {
+                return await recognizeText(in: area, frozen: nil, lineBreaks: lineBreaks)
+            }
             guard let selection = await selectWithFocus(.text) else { return }
             await recognizeText(in: selection, lineBreaks: lineBreaks)
         }
     }
 
     private func recognizeText(in selection: AreaSelection, lineBreaks: ReadingOrder.LineBreaks = .keep) async {
+        await recognizeText(in: selection.rect, frozen: selection.frozenCapture, lineBreaks: lineBreaks)
+    }
+
+    private func recognizeText(in rect: CGRect, frozen: Capture?, lineBreaks: ReadingOrder.LineBreaks) async {
         do {
-            let capture = if let frozen = selection.frozenCapture { frozen } else { try await CaptureService.shared.captureRect(selection.rect) }
+            let capture = if let frozen { frozen } else { try await CaptureService.shared.captureRect(rect) }
             if let image = capture.image {
                 await TextCaptureController.shared.recognize(image: image, lineBreaks: lineBreaks, announce: true)
             }
@@ -365,13 +425,18 @@ final class AppCoordinator {
             return
         }
         if type?.conforms(to: .movie) == true {
+            Task { await HistoryStore.shared.addOpened(Capture(kind: .video(url, gifURL: nil), fileURL: url), from: url) }
             perform(.editVideo(url, createdAt: Date()), userInitiated: userInitiated)
             return
         }
-        guard type?.conforms(to: .image) == true, let capture = Capture(contentsOf: url) else {
+        guard type?.conforms(to: .image) == true, let opened = Capture(contentsOf: url) else {
             HUD.show("Couldn't open that image", symbol: "exclamationmark.triangle")
             return
         }
-        perform(.annotate(capture), userInitiated: userInitiated)
+        Task {
+            // The editor opens on History's entry for the file, so its annotations are kept there too.
+            let capture = await HistoryStore.shared.addOpened(opened, from: url)
+            perform(.annotate(capture), userInitiated: userInitiated)
+        }
     }
 }

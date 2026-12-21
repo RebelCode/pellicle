@@ -55,9 +55,9 @@ final class ScrollCaptureHUD: NSPanel {
     private let spinner = NSProgressIndicator()
     private let readout = NSTextField(labelWithString: "")
     private let autoButton = BarButton(symbol: "arrow.down.circle", help: "Scroll the content for you until it ends", style: .toggle)
-    private let cancelButton = BarButton(symbol: "xmark", help: "Cancel")
-    private let startButton = BarPrimaryButton(title: "Start", symbol: nil, fill: .controlAccentColor, help: "Start capturing")
-    private let doneButton = BarPrimaryButton(title: "Done", symbol: "checkmark", fill: .controlAccentColor, help: "Stop and save")
+    private let cancelButton = BarButton(symbol: "xmark", help: "Cancel (Esc)")
+    private let startButton = BarPrimaryButton(title: "Start", symbol: nil, fill: .controlAccentColor, help: "Start capturing (Return)")
+    private let doneButton = BarPrimaryButton(title: "Done", symbol: "checkmark", fill: .controlAccentColor, help: "Stop and save (Return)")
     private var anchorTop: NSPoint?
     private var placementScreen: NSScreen?
     private var state = State()

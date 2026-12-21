@@ -3,6 +3,28 @@ public enum AfterCaptureAction: String, CaseIterable, Sendable {
     case copy, save, annotate, pin
 }
 
+/// The after-capture settings for one kind of capture. Recordings ignore annotate and pin.
+public struct AfterCaptureChoices: Equatable, Sendable {
+    public var showQuickAccess: Bool
+    public var copy: Bool
+    public var save: Bool
+    public var annotate: Bool
+    public var pin: Bool
+
+    public init(showQuickAccess: Bool = false, copy: Bool = false, save: Bool = false, annotate: Bool = false, pin: Bool = false) {
+        self.showQuickAccess = showQuickAccess
+        self.copy = copy
+        self.save = save
+        self.annotate = annotate
+        self.pin = pin
+    }
+
+    /// True when the capture would go nowhere: no thumbnail, no copy, no file, no editor and no pin.
+    public var keepsNothing: Bool {
+        !showQuickAccess && !copy && !save && !annotate && !pin
+    }
+}
+
 /// What happens to a finished capture.
 public struct AfterCapturePlan: Equatable, Sendable {
     public var showQuickAccess = false
@@ -27,6 +49,21 @@ public struct AfterCapturePlan: Equatable, Sendable {
             self.save = save
             self.annotate = annotate && !isVideo
         }
+    }
+
+    /// The screenshot or the recording settings, whichever fits the capture, or only `override` when the
+    /// capture asked for one action. Recordings never open the editor or a pin.
+    public init(screenshot: AfterCaptureChoices, recording: AfterCaptureChoices, override: AfterCaptureAction? = nil, isVideo: Bool) {
+        if let override {
+            self = AfterCapturePlan(showQuickAccess: false, copy: false, save: false, annotate: false, override: override, isVideo: isVideo)
+            return
+        }
+        let choices = isVideo ? recording : screenshot
+        self.showQuickAccess = choices.showQuickAccess
+        self.copy = choices.copy
+        self.save = choices.save
+        self.annotate = choices.annotate && !isVideo
+        self.pin = choices.pin && !isVideo
     }
 
     public init(showQuickAccess: Bool = false, copy: Bool = false, save: Bool = false, annotate: Bool = false, pin: Bool = false) {
