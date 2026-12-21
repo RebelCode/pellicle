@@ -60,7 +60,7 @@ private struct HistoryView: View {
     @State private var filter: HistoryFilter = .all
     @State private var pendingUndo: PendingUndo?
     @State private var showsSpinner = false
-    @State private var selection: UUID?
+    @State private var selection = MultiSelection<UUID>()
 
     #if DEBUG
     init(store: HistoryStore) {
@@ -209,6 +209,7 @@ private struct HistoryView: View {
     private func subtitle(_ visible: [HistoryRecord]) -> String {
         guard store.isLoaded, !store.records.isEmpty else { return "" }
         let total = store.records.count
+        if selection.count > 1 { return "\(selection.count) of \(visible.count) selected" }
         if visible.count == total { return total == 1 ? "1 capture" : "\(total) captures" }
         return "\(visible.count) of \(total)"
     }
@@ -231,12 +232,13 @@ private struct HistoryView: View {
     }
 }
 
-/// Arrow keys move the selection, Return or Space opens it, Delete removes it, Command-C copies it and Escape
-/// clears it. Clicking a tile selects it and gives the grid the keyboard.
+/// Arrow keys move the selection and Shift-arrows extend it, Return or Space opens it, Delete removes it,
+/// Command-C copies it, Command-A selects everything and Escape clears it. Clicking a tile selects it,
+/// Command-click adds or removes one and Shift-click selects the run; a click gives the grid the keyboard.
 private struct HistoryGrid: View {
     let store: HistoryStore
     let days: [HistoryDay]
-    @Binding var selection: UUID?
+    @Binding var selection: MultiSelection<UUID>
     let delete: ([HistoryRecord]) -> Void
     @FocusState private var focused: Bool
     @State private var columns = 1
@@ -259,11 +261,16 @@ private struct HistoryGrid: View {
                         Section {
                             ForEach(day.records) { record in
                                 HistoryCell(
-                                    store: store, record: record, selection: selectionStyle(for: record)
+                                    store: store, record: record, selection: selectionStyle(for: record),
+                                    groupSize: selection.contains(record.id) ? selection.count : 1,
+                                    group: { menuTargets(for: record) },
+                                    deleteGroup: { delete(menuTargets(for: record)) }
                                 ) { delete([record]) }
                                     .id(record.id)
                                     .simultaneousGesture(TapGesture().onEnded {
-                                        selection = record.id
+                                        let flags = NSEvent.modifierFlags
+                                        let click: MultiSelection<UUID>.Click = flags.contains(.command) ? .toggle : flags.contains(.shift) ? .extend : .plain
+                                        selection.click(record.id, click, order: records.map(\.id))
                                         focused = true
                                     })
                             }
@@ -278,7 +285,7 @@ private struct HistoryGrid: View {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            selection = nil
+                            selection.clear()
                             focused = true
                         }
                 }
@@ -292,25 +299,32 @@ private struct HistoryGrid: View {
             .focusEffectDisabled()
             .focused($focused)
             .onKeyPress(phases: .down, action: handle)
-            .onChange(of: selection) { _, id in
+            .onChange(of: selection.cursor) { _, id in
                 guard let id else { return }
                 withAnimation(.easeOut(duration: Motion.layout)) { proxy.scrollTo(id) }
             }
             .onChange(of: records.map(\.id)) { _, ids in
-                if let current = selection, !ids.contains(current) { selection = nil }
+                selection.keep(only: ids)
             }
             .onAppear(perform: applyDebugSelection)
         }
     }
 
+    private func menuTargets(for record: HistoryRecord) -> [HistoryRecord] {
+        let ids = selection.targets(forMenuOn: record.id, order: records.map(\.id))
+        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
     private func selectionStyle(for record: HistoryRecord) -> HistoryCell.Selection {
-        guard selection == record.id else { return .none }
+        guard selection.contains(record.id) else { return .none }
         return focused && activeState != .inactive || Self.debugEmphasis ? .emphasized : .unemphasized
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         let all = records
-        let index = selection.flatMap { id in all.firstIndex { $0.id == id } }
+        let order = all.map(\.id)
+        let index = selection.cursor.flatMap { id in all.firstIndex { $0.id == id } }
         let navigation = GridNavigation(sectionCounts: days.map(\.records.count), columns: columns)
         let direction: GridNavigation.Direction? = switch press.key {
         case .leftArrow: .left
@@ -321,25 +335,33 @@ private struct HistoryGrid: View {
         }
         if let direction {
             guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
-            if let next = navigation.move(from: index, direction) { selection = all[next].id }
+            if let next = navigation.move(from: index, direction) {
+                selection.move(to: all[next].id, extending: press.modifiers.contains(.shift), order: order)
+            }
             return .handled
         }
         if press.key == .escape {
-            guard selection != nil else { return .ignored }
-            selection = nil
+            guard !selection.isEmpty else { return .ignored }
+            selection.clear()
+            return .handled
+        }
+        if press.key == KeyEquivalent("a"), press.modifiers == .command {
+            selection.selectAll(order)
             return .handled
         }
         guard let index else { return .ignored }
         let record = all[index]
+        let chosen = all.filter { selection.contains($0.id) }
         switch press.key {
         case .return, .space:
             HistoryActions.open(record, store: store)
         case .delete, .deleteForward:
-            let neighbour = all.indices.contains(index + 1) ? all[index + 1] : index > 0 ? all[index - 1] : nil
-            delete([record])
-            selection = neighbour?.id
+            let removed = Set(chosen.map(\.id))
+            let after = all[index...].first { !removed.contains($0.id) } ?? all[..<index].last { !removed.contains($0.id) }
+            delete(chosen.isEmpty ? [record] : chosen)
+            if let after { selection.move(to: after.id, extending: false, order: order) } else { selection.clear() }
         case KeyEquivalent("c") where press.modifiers == .command:
-            HistoryActions.copy(record, store: store)
+            HistoryActions.copy(chosen.count > 1 ? chosen : [record], store: store)
         default:
             return .ignored
         }
@@ -357,8 +379,10 @@ private struct HistoryGrid: View {
     private func applyDebugSelection() {
         #if DEBUG
         let all = records
-        if let index = ProcessInfo.processInfo.environment["PELLICLE_HISTORY_SELECT"].flatMap(Int.init), all.indices.contains(index) {
-            selection = all[index].id
+        // One index, or several separated by commas for a multiple selection.
+        let indices = (ProcessInfo.processInfo.environment["PELLICLE_HISTORY_SELECT"] ?? "").split(separator: ",").compactMap { Int($0) }
+        for (position, index) in indices.enumerated() where all.indices.contains(index) {
+            selection.click(all[index].id, position == 0 ? .plain : .toggle, order: all.map(\.id))
         }
         #endif
     }
@@ -431,6 +455,11 @@ private struct HistoryCell: View {
     let store: HistoryStore
     let record: HistoryRecord
     let selection: Selection
+    /// How many tiles the context menu acts on: the whole selection when this tile is part of it.
+    let groupSize: Int
+    /// The records that menu acts on, read when an item is chosen.
+    let group: () -> [HistoryRecord]
+    let deleteGroup: () -> Void
     let delete: () -> Void
     @State private var thumbnail: CGImage?
     @State private var hovering = HistoryCell.startsHovering
@@ -490,15 +519,26 @@ private struct HistoryCell: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selection == .none ? [] : .isSelected)
         .contextMenu {
-            Button(openTitle, systemImage: openSymbol, action: open)
-            Button("Copy", systemImage: Design.Symbol.copy, action: copy)
-            if record.kind == .image {
-                Button("Copy Text", systemImage: Design.Symbol.ocr, action: copyText)
-                Button("Pin to Screen", systemImage: Design.Symbol.pin, action: pin)
+            if groupSize > 1 {
+                Button("Show \(groupSize) in Quick Access", systemImage: "square.stack", action: showInQuickAccess)
+                Button("Copy \(groupSize) Files", systemImage: Design.Symbol.copy) { HistoryActions.copy(group(), store: store) }
+                Button("Show in Finder", systemImage: Design.Symbol.reveal) {
+                    NSWorkspace.shared.activateFileViewerSelecting(group().map { store.fileURL(for: $0) })
+                }
+                Divider()
+                Button("Delete \(groupSize) Captures", systemImage: Design.Symbol.delete, role: .destructive, action: deleteGroup)
+            } else {
+                Button(openTitle, systemImage: openSymbol, action: open)
+                Button("Copy", systemImage: Design.Symbol.copy, action: copy)
+                if record.kind == .image {
+                    Button("Copy Text", systemImage: Design.Symbol.ocr, action: copyText)
+                    Button("Pin to Screen", systemImage: Design.Symbol.pin, action: pin)
+                }
+                Button("Show in Quick Access", systemImage: "square.stack", action: showInQuickAccess)
+                Button("Show in Finder", systemImage: Design.Symbol.reveal, action: reveal)
+                Divider()
+                Button("Delete", systemImage: Design.Symbol.delete, role: .destructive, action: delete)
             }
-            Button("Show in Finder", systemImage: Design.Symbol.reveal, action: reveal)
-            Divider()
-            Button("Delete", systemImage: Design.Symbol.delete, role: .destructive, action: delete)
         }
         .task(id: ThumbnailKey(id: record.id, editedAt: record.editedAt)) {
             let url = store.thumbnailURL(for: record)
@@ -620,6 +660,10 @@ private struct HistoryCell: View {
     private func reveal() {
         NSWorkspace.shared.activateFileViewerSelecting([store.fileURL(for: record)])
     }
+
+    private func showInQuickAccess() {
+        HistoryActions.showInQuickAccess(groupSize > 1 ? group() : [record], store: store)
+    }
 }
 
 /// The toolbar search field, left out until there's something to search.
@@ -657,5 +701,29 @@ private enum HistoryActions {
         guard let capture = store.flattenedCapture(for: record) else { return }
         OutputService.shared.copy(capture)
         HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
+    }
+
+    /// One capture copies as an image; several copy as files, the way Finder copies a selection.
+    static func copy(_ records: [HistoryRecord], store: HistoryStore) {
+        guard records.count > 1 else {
+            if let record = records.first { copy(record, store: store) }
+            return
+        }
+        let urls = records.map { store.fileForDragging($0) as NSURL }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects(urls)
+        HUD.show("Copied \(urls.count) files", symbol: "doc.on.clipboard")
+    }
+
+    /// Puts captures back on screen as Quick Access thumbnails, as last annotated; records come newest first.
+    static func showInQuickAccess(_ records: [HistoryRecord], store: HistoryStore) {
+        let captures = records.compactMap { record in
+            record.kind == .image ? store.flattenedCapture(for: record) : store.capture(for: record)
+        }
+        guard !captures.isEmpty else { return HUD.show("The capture's file is missing", symbol: "exclamationmark.triangle") }
+        let shown = QuickAccessController.shared.show(newestFirst: captures)
+        if shown < captures.count {
+            HUD.show("Showing the newest \(shown) of \(captures.count)", symbol: "square.stack")
+        }
     }
 }

@@ -28,6 +28,12 @@ final class PinController {
     }
 
     #if DEBUG
+    var debugWindows: [NSPanel] { windows }
+
+    func debugCapture(of window: NSPanel) -> Capture? {
+        (window as? PinWindow)?.capture
+    }
+
     func applyDebug(scale: Double?, opacity: Double?, locked: Bool, hover: Bool, label: Bool, holdLabel: Bool = false) {
         guard let window = windows.last else { return }
         window.debugHoldsLabel = holdLabel
@@ -37,6 +43,31 @@ final class PinController {
         if hover { window.debugShowControls() }
     }
     #endif
+
+    /// Pins this capture or, when one already shows it, brings that pin forward with the new image.
+    func pinOrUpdate(capture: Capture) {
+        guard let image = capture.image else { return pin(capture: capture) }
+        guard let existing = windows.last(where: { $0.capture.id == capture.id }) else { return pin(capture: capture) }
+        if areHidden { showAll() }
+        existing.replaceImage(image, scale: capture.scale)
+        existing.orderFrontRegardless()
+        existing.flash()
+    }
+
+    func hasPin(for id: UUID) -> Bool {
+        windows.contains { $0.capture.id == id }
+    }
+
+    /// A pin follows its capture: when the capture is edited, cropped or annotated, its pins show the result.
+    func updatePins(for id: UUID, image: CGImage, scale: CGFloat) {
+        for window in windows where window.capture.id == id {
+            window.replaceImage(image, scale: scale)
+        }
+    }
+
+    func refreshBorders() {
+        windows.forEach { $0.refreshBorder() }
+    }
 
     func unlockAll() {
         for window in windows where window.isLocked {
@@ -77,13 +108,13 @@ final class PinController {
 }
 
 private final class PinWindow: NSPanel {
-    let capture: Capture
+    private(set) var capture: Capture
     var onClose: ((PinWindow) -> Void)?
     var onLockChange: (() -> Void)?
     private(set) var isLocked = false
     private(set) var scale = 1.0
     private(set) var opacity = 1.0
-    private let baseSize: NSSize
+    private var baseSize: NSSize
     private let content: PinContentView
     private var controls: PinControlsPanel?
     /// How many of the bar's optional controls the current controls panel holds.
@@ -238,6 +269,55 @@ private final class PinWindow: NSPanel {
         }
     }
 
+    /// Swaps in an edited image, keeping the pin's top-left corner, zoom and opacity where they were.
+    func replaceImage(_ image: CGImage, scale imageScale: CGFloat) {
+        var updated = Capture(id: capture.id, kind: .image(image, scale: imageScale), sourceRect: capture.sourceRect, createdAt: capture.createdAt)
+        updated.isWindow = capture.isWindow
+        capture = updated
+        baseSize = NSSize(width: CGFloat(image.width) / imageScale, height: CGFloat(image.height) / imageScale)
+        content.setImage(image, scale: imageScale)
+        let size = NSSize(width: (baseSize.width * scale).rounded(), height: (baseSize.height * scale).rounded())
+        let topLeft = NSPoint(x: frame.minX, y: frame.maxY)
+        setFrame(NSRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height), display: true)
+        invalidateShadow()
+        rebuildControlsIfNeeded()
+        positionControls()
+    }
+
+    /// A brief brightening, so a pin brought forward from the editor is easy to spot.
+    func flash() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        content.flash()
+    }
+
+    func refreshBorder() {
+        content.refreshEdge()
+        invalidateShadow()
+    }
+
+    /// Drags the image out as a file, into Finder, Mail or any app that takes images. The pin stays.
+    func beginFileDrag(with event: NSEvent, from view: NSView) {
+        guard let url = try? OutputService.shared.fileForDragging(capture) else {
+            HUD.show("Couldn't prepare the file", symbol: "exclamationmark.triangle")
+            return
+        }
+        // From the pin itself the bar steps aside; from the bar's own button it has to stay, as the drag's source.
+        if view === content { hideControls(immediately: true) }
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let preview = NSImage(cgImage: content.image, size: frame.size)
+        let fitted = PinWindow.fit(frame.size, in: NSSize(width: 220, height: 160))
+        let location = view.convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: location.x - fitted.width / 2, y: location.y - fitted.height / 2, width: fitted.width, height: fitted.height), contents: preview)
+        let session = view.beginDraggingSession(with: [item], event: event, source: content)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    private static func fit(_ size: NSSize, in box: NSSize) -> NSSize {
+        guard size.width > 0, size.height > 0 else { return box }
+        let factor = min(box.width / size.width, box.height / size.height, 1)
+        return NSSize(width: (size.width * factor).rounded(), height: (size.height * factor).rounded())
+    }
+
     func copyImage() {
         OutputService.shared.copy(capture)
         HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
@@ -359,7 +439,7 @@ private final class PinWindow: NSPanel {
     /// Controls the bar sheds, from the end of this list, when the pin is too narrow to carry them all.
     /// They stay in the right-click menu.
     private enum BarExtra: CaseIterable {
-        case save, annotate, lock, copyText
+        case save, drag, annotate, lock, copyText
     }
 
     private func fittingBarExtras() -> Int {
@@ -370,6 +450,8 @@ private final class PinWindow: NSPanel {
         return PinBar.fittingCount(fixedWidth: fixed, optionalWidths: widths, pinWidth: frame.width)
     }
 
+    static let dragSymbol = "arrow.up.forward.app"
+
     private func makeControls() -> PinControlsPanel {
         barExtras = fittingBarExtras()
         let kept = Set(BarExtra.allCases.prefix(barExtras))
@@ -378,6 +460,11 @@ private final class PinWindow: NSPanel {
         items.append(.button(Design.Symbol.copy, "Copy (\u{2318}C)") { [weak self] in self?.copyImage() })
         if kept.contains(.save) {
             items.append(.button(Design.Symbol.save, "Save (\u{2318}S)") { [weak self] in self?.saveImage() })
+        }
+        if kept.contains(.drag) {
+            items.append(.dragSource(PinWindow.dragSymbol, "Drag to Another App (or \u{2318}-drag the pin)") { [weak self] event, view in
+                self?.beginFileDrag(with: event, from: view)
+            })
         }
         if kept.contains(.annotate) {
             items.append(.button(Design.Symbol.annotate, "Annotate") { [weak self] in self?.annotate() })
@@ -424,8 +511,11 @@ private final class PinWindow: NSPanel {
     }
 }
 
-private final class PinContentView: NSView {
+private final class PinContentView: NSView, NSDraggingSource {
     weak var owner: PinWindow?
+    private(set) var image: CGImage
+    /// Set by a Command-click, which drags the image out as a file instead of moving the pin.
+    private var fileDragStart: NSPoint?
     private let label = NSTextField(labelWithString: "")
     /// The scale and opacity readout: the floating material over a solid backing, so it reads the same over
     /// any image instead of taking on its colour.
@@ -442,6 +532,7 @@ private final class PinContentView: NSView {
     #endif
 
     init(image: CGImage, scale: CGFloat) {
+        self.image = image
         super.init(frame: .zero)
         wantsLayer = true
         layer?.contents = image
@@ -550,8 +641,31 @@ private final class PinContentView: NSView {
         updateEdge()
     }
 
+    func setImage(_ image: CGImage, scale: CGFloat) {
+        self.image = image
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = image
+        layer?.contentsScale = scale
+        CATransaction.commit()
+    }
+
+    func flash() {
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0.55
+        pulse.toValue = 1
+        pulse.duration = 0.35
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer?.add(pulse, forKey: "flash")
+    }
+
+    func refreshEdge() {
+        updateEdge()
+    }
+
     private func updateEdge() {
-        layer?.borderWidth = Design.CaptureEdge.width(backingScale: window?.backingScaleFactor ?? 2)
+        let showsBorder = SettingsStore.shared.pinShowsBorder
+        layer?.borderWidth = showsBorder ? Design.CaptureEdge.width(backingScale: window?.backingScaleFactor ?? 2) : 0
         layer?.borderColor = Design.CaptureEdge.color(for: effectiveAppearance).cgColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
             lockOutline.strokeColor = NSColor.controlAccentColor.cgColor
@@ -594,11 +708,31 @@ private final class PinContentView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let owner else { return }
+        fileDragStart = nil
         if event.clickCount == 2 {
             owner.dismiss()
+        } else if event.modifierFlags.contains(.command) {
+            fileDragStart = convert(event.locationInWindow, from: nil)
         } else {
             owner.beginDrag(with: event)
         }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = fileDragStart, let owner else { return super.mouseDragged(with: event) }
+        let point = convert(event.locationInWindow, from: nil)
+        guard hypot(point.x - start.x, point.y - start.y) > 3 else { return }
+        fileDragStart = nil
+        owner.beginFileDrag(with: event, from: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        fileDragStart = nil
+        super.mouseUp(with: event)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
     }
 
     override func otherMouseDown(with event: NSEvent) {
@@ -646,6 +780,9 @@ private final class PinContentView: NSView {
         menu.addItem(opacity)
         menu.addItem(item("Actual Size", #selector(actualSize), key: "0"))
         menu.addItem(item("Lock in Place", #selector(lock)))
+        let border = item("Show Border", #selector(toggleBorder))
+        border.state = SettingsStore.shared.pinShowsBorder ? .on : .off
+        menu.addItem(border)
         menu.addItem(.separator())
         menu.addItem(item("Close", #selector(close), key: "w"))
         if PinController.shared.count > 1 {
@@ -668,6 +805,10 @@ private final class PinContentView: NSView {
     @objc private func annotate() { owner?.annotate() }
     @objc private func copyText() { owner?.copyText() }
     @objc private func lock() { owner?.lock() }
+    @objc private func toggleBorder() {
+        SettingsStore.shared.pinShowsBorder.toggle()
+        PinController.shared.refreshBorders()
+    }
     @objc private func close() { owner?.dismiss() }
     @objc private func closeAll() { PinController.shared.closeAll() }
     @objc private func hideAll() { PinController.shared.toggleHidden() }

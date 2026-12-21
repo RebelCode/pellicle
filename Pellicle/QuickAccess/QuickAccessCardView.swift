@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import OSLog
 import Utilities
 
 enum ThumbnailEffects {
@@ -24,6 +25,8 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private(set) var capture: Capture
     private(set) var isConverting = false
     private(set) var thumbnail: NSImage?
+    /// Newest card in a stack of two or more, marked with an accent dot while the card is at rest.
+    private(set) var isNewest = false
     private let forceHover: Bool
 
     private let radius = Design.Radius.md
@@ -49,6 +52,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private let durationBadge = InfoBadge()
     private lazy var progressCover = ProgressCover { [weak self] in self?.panel?.onCancelConversion?() }
     private let swipeHint = SwipeHint()
+    private let newestDot = NewestDot()
     private var contentPixelSize = CGSize.zero
     private var videoLength: String?
     private var mouseDownPoint: NSPoint?
@@ -90,6 +94,8 @@ final class QuickAccessView: NSView, NSDraggingSource {
         }
         buildControls()
         addSubview(durationBadge)
+        addSubview(newestDot)
+        newestDot.alphaValue = 0
         addSubview(swipeHint)
         addSubview(progressCover)
         progressCover.isHidden = true
@@ -98,10 +104,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
             durationBadge.set(text: "GIF", symbol: nil)
             setCaption("GIF")
         }
-        if let image = capture.image {
-            let pointWidth = CGFloat(image.width) / capture.scale
-            setCaption(Dimensions.pixels(image.width, image.height), detail: Dimensions.scaleSuffix(pixelWidth: image.width, pointWidth: pointWidth))
-        }
+        if capture.image != nil { setImageCaption() }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(capture.isVideo ? "Recording thumbnail" : "Screenshot thumbnail")
@@ -222,6 +225,22 @@ final class QuickAccessView: NSView, NSDraggingSource {
             x: card.maxX - QuickAccessButton.cornerInset - durationBadge.frame.width,
             y: card.minY + QuickAccessButton.cornerInset + ((QuickAccessButton.cornerSize - InfoBadge.height) / 2).rounded()
         ))
+        // Centred where the Pin or GIF button appears, so the dot hands over to it on hover.
+        let corner = QuickAccessButton.cornerInset + QuickAccessButton.cornerSize / 2
+        newestDot.setFrameOrigin(NSPoint(
+            x: (card.maxX - corner - NewestDot.size / 2).rounded(), y: (card.maxY - corner - NewestDot.size / 2).rounded()
+        ))
+    }
+
+    func setNewest(_ newest: Bool, animated: Bool) {
+        guard newest != isNewest else { return }
+        isNewest = newest
+        refreshControls(animated: animated)
+    }
+
+    func endHover() {
+        guard isHovering, !forceHover else { return }
+        setHover(false, animated: false)
     }
 
     override func updateTrackingAreas() {
@@ -267,6 +286,12 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private var pills: [QuickAccessButton] = []
 
     private enum Corner { case topLeft, topRight, bottomRight }
+
+    private func setImageCaption() {
+        guard let image = capture.image else { return }
+        let pointWidth = CGFloat(image.width) / capture.scale
+        setCaption(Dimensions.pixels(image.width, image.height), detail: Dimensions.scaleSuffix(pixelWidth: image.width, pointWidth: pointWidth))
+    }
 
     private func setCaption(_ text: String, detail: String? = nil) {
         let font = Design.Typography.caption.nsFont
@@ -365,16 +390,19 @@ final class QuickAccessView: NSView, NSDraggingSource {
         CATransaction.commit()
         let alpha: CGFloat = visible ? 1 : 0
         // The rest-state badge hands over to the caption, which says the same thing in the controls' layer.
+        let dotAlpha: CGFloat = isNewest && !visible && !isConverting ? 1 : 0
         if animated {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 controls.animator().alphaValue = alpha
                 durationBadge.animator().alphaValue = 1 - alpha
+                newestDot.animator().alphaValue = dotAlpha
             }
         } else {
             controls.alphaValue = alpha
             durationBadge.alphaValue = 1 - alpha
+            newestDot.alphaValue = dotAlpha
         }
     }
 
@@ -433,6 +461,10 @@ final class QuickAccessView: NSView, NSDraggingSource {
             OutputService.shared.copy(capture)
             HUD.show("Copied to clipboard", symbol: "doc.on.clipboard")
             if !keepOpen { panel?.dismiss(animated: true) }
+        case .copyText:
+            // The card stays: reading the text can come back empty, and the image is still wanted then.
+            guard let image = capture.image else { return NSSound.beep() }
+            Task { await TextCaptureController.shared.recognize(image: image) }
         case .save:
             guard let url = saveIfNeeded() else { return }
             HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
@@ -458,15 +490,48 @@ final class QuickAccessView: NSView, NSDraggingSource {
     }
 
     private func saveIfNeeded() -> URL? {
+        if let url = saveForSaveAll() { return url }
+        HUD.show("Couldn't save the capture", symbol: "exclamationmark.triangle")
+        return nil
+    }
+
+    /// Saves to the capture folder unless the card already has its file; reports nothing itself.
+    func saveForSaveAll() -> URL? {
         if let existing = capture.fileURL, FileManager.default.fileExists(atPath: existing.path) { return existing }
         do {
             let url = try OutputService.shared.save(capture)
             capture.fileURL = url
             return url
         } catch {
-            HUD.show("Couldn't save the capture", symbol: "exclamationmark.triangle")
+            Logger.pellicle.error("Quick Access save failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    /// Replaces a Retina capture with one pixel per point. The result is a capture of its own: a file saved
+    /// before, and History's copy, keep the full resolution.
+    private func scaleToOneX() {
+        guard let image = capture.image,
+              let size = RetinaScaling.oneXPixelSize(width: image.width, height: image.height, scale: capture.scale),
+              let scaled = Self.resample(image, width: size.width, height: size.height) else { return NSSound.beep() }
+        var replacement = Capture(kind: .image(scaled, scale: 1), sourceRect: capture.sourceRect, createdAt: capture.createdAt)
+        replacement.isWindow = capture.isWindow
+        capture = replacement
+        contentPixelSize = CGSize(width: scaled.width, height: scaled.height)
+        setThumbnail(scaled.thumbnail(maxPixelSize: Int(max(QuickAccessSize.large.maximum.width, QuickAccessSize.large.maximum.height) * 2)))
+        setImageCaption()
+        HUD.show("Scaled to 1x, \(Dimensions.pixels(scaled.width, scaled.height))", symbol: "arrow.down.right.and.arrow.up.left")
+    }
+
+    private static func resample(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        let space = image.colorSpace.flatMap { $0.supportsOutput ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     private func saveAs(keepOpen: Bool) {
@@ -558,12 +623,21 @@ final class QuickAccessView: NSView, NSDraggingSource {
         } else {
             add("Annotate", key: "e") { [weak self] in self?.perform(.annotate, keepOpen: false) }
             add("Pin to Screen", key: "p") { [weak self] in self?.perform(.pin, keepOpen: false) }
+            add("Copy Text", key: "t") { [weak self] in self?.perform(.copyText, keepOpen: true) }
+            if let image = capture.image, RetinaScaling.oneXPixelSize(width: image.width, height: image.height, scale: capture.scale) != nil {
+                add("Scale Down to 1x") { [weak self] in self?.scaleToOneX() }
+            }
         }
         add("Quick Look", key: " ", modifiers: []) { [weak self] in self?.perform(.quickLook, keepOpen: false) }
         add("Show in Finder") { [weak self] in self?.showInFinder() }
         menu.addItem(.separator())
         add("Move to Trash", enabled: trashableURL != nil) { [weak self] in self?.moveToTrash() }
         menu.addItem(.separator())
+        let stacked = QuickAccessController.shared.count > 1
+        if stacked {
+            add("Save All") { [weak self] in self?.panel?.onSaveAll?() }
+        }
+        add(stacked ? "Hide All" : "Hide") { QuickAccessController.shared.toggleHidden() }
         add("Close", key: "\u{1b}", modifiers: []) { [weak self] in self?.perform(.close, keepOpen: false) }
         add("Close All") { [weak self] in self?.panel?.onCloseAll?() }
         return menu
@@ -574,6 +648,12 @@ final class QuickAccessView: NSView, NSDraggingSource {
         guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
               let menu = menu(for: event) else { return [] }
         return menu.items.map { $0.isSeparatorItem ? "—" : "\($0.title)\($0.isEnabled ? "" : " (disabled)")\($0.isAlternate ? " (alt)" : "")" }
+    }
+
+    /// Runs a context menu item by title, the way choosing it would; nil when the menu has no such item.
+    func debugMenuItem(_ title: String) -> NSMenuItem? {
+        guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+        return menu(for: event)?.items.first { $0.title == title }
     }
     #endif
 
@@ -587,6 +667,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
         } else {
             actions.append(NSAccessibilityCustomAction(name: "Annotate") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
             actions.append(NSAccessibilityCustomAction(name: "Pin to Screen") { [weak self] in self?.perform(.pin, keepOpen: false); return true })
+            actions.append(NSAccessibilityCustomAction(name: "Copy Text") { [weak self] in self?.perform(.copyText, keepOpen: true); return true })
         }
         actions.append(NSAccessibilityCustomAction(name: "Close") { [weak self] in self?.perform(.close, keepOpen: false); return true })
         setAccessibilityCustomActions(actions)

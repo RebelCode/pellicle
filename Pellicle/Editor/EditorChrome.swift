@@ -9,6 +9,7 @@ struct EditorActions {
     var saveAs: () -> Void
     var saveDocument: () -> Void
     var done: () -> Void
+    var pin: () -> Void
     var fileForDragging: () -> URL?
     var zoom: (ZoomCommand) -> Void
     var crop: (CropCommand) -> Void
@@ -200,9 +201,15 @@ struct EditorToolsBar: View {
 
 struct EditorTrailingBar: View {
     @Bindable var model: EditorModel
+    let pin: () -> Void
 
     var body: some View {
         HStack(spacing: Design.Bar.itemSpacing) {
+            Button(action: pin) { Image(systemName: Design.Symbol.pin) }
+                .buttonStyle(BarButtonStyle())
+                .help("Pin to Screen (\u{2325}\u{2318}P). The pin follows your edits.")
+                .accessibilityLabel("Pin to Screen")
+            GroupDivider()
             Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .buttonStyle(BarButtonStyle())
                 .help("Undo (⌘Z)")
