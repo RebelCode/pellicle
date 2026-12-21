@@ -47,6 +47,7 @@ enum DebugSelfTest {
             case "video-backdrop": await videoBackdrop()
             case "recent": await recentMenu()
             case "settings": updateSettings()
+            case "output-settings": await outputSettings()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1339,6 +1340,269 @@ enum DebugSelfTest {
 
     /// Updates: the feed and key ship in Info.plist, this launch never starts Sparkle, the toggle defaults on,
     /// and the menu offers the check right under About.
+// MARK: Output settings, history, warnings, backup and automation
+
+    /// Group G: after-capture choices, the filename counter, sRGB, history retention and opened files, warnings,
+    /// settings backup, the scroll-capture keys, URL automation and Presenter Overlay. Runs only in quiet mode,
+    /// since it rewrites settings and History.
+    private static func outputSettings() async {
+        guard QuietMode.isOn else {
+            check("quiet mode", false, "this suite changes settings and History, so it only runs with -pellicleQuiet YES")
+            return
+        }
+        let settings = SettingsStore.shared
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-output-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // After-capture choices per type.
+        settings.afterCaptureShowQuickAccess = false
+        settings.afterCaptureCopy = false
+        settings.afterCaptureSave = true
+        settings.afterCaptureAnnotate = false
+        settings.afterCapturePin = true
+        settings.afterRecordingShowQuickAccess = true
+        settings.afterRecordingCopy = false
+        settings.afterRecordingSave = false
+        let shot = AfterCapturePlan(screenshot: settings.screenshotChoices, recording: settings.recordingChoices, override: nil, isVideo: false)
+        let video = AfterCapturePlan(screenshot: settings.screenshotChoices, recording: settings.recordingChoices, override: nil, isVideo: true)
+        check("screenshots follow their own column", shot.pin && shot.save && !shot.showQuickAccess, "\(shot)")
+        check("recordings follow theirs", video.showQuickAccess && !video.save && !video.pin, "\(video)")
+        let pinned = AfterCapturePlan(screenshot: settings.screenshotChoices, recording: settings.recordingChoices, override: .copy, isVideo: false)
+        check("a shortcut's own action wins", pinned.copy && !pinned.pin && !pinned.save, "\(pinned)")
+
+        // Filename counter and UTC.
+        settings.saveFolder = scratch
+        settings.imageFormat = .png
+        settings.askForName = false
+        settings.filenameTemplate = "Shot {###}"
+        settings.filenameCounter = 7
+        check("counter in the name", settings.expandedFilename() == "Shot 007", settings.expandedFilename())
+        let image = pattern(width: 64, height: 48)
+        let first = try? OutputService.shared.save(Capture(kind: .image(image, scale: 1)))
+        let second = try? OutputService.shared.save(Capture(kind: .image(image, scale: 1)))
+        check("saves count up", first?.lastPathComponent == "Shot 007.png" && second?.lastPathComponent == "Shot 008.png" && settings.filenameCounter == 9,
+              "\(first?.lastPathComponent ?? "nil"), \(second?.lastPathComponent ?? "nil"), next \(settings.filenameCounter)")
+        let copy = scratch.appendingPathComponent("elsewhere.png")
+        _ = try? OutputService.shared.save(Capture(kind: .image(image, scale: 1)), to: copy)
+        check("Save As leaves the counter", settings.filenameCounter == 9, "next \(settings.filenameCounter)")
+        settings.filenameTemplate = "Shot {yyyy}"
+        settings.advanceFilenameCounter()
+        check("no {#}, no count", settings.filenameCounter == 9, "next \(settings.filenameCounter)")
+        settings.filenameTemplate = "{HH}"
+        settings.filenameUsesUTC = true
+        let utcHour = String(format: "%02d", Calendar(identifier: .gregorian).dateComponents(in: TimeZone(identifier: "UTC")!, from: Date()).hour ?? -1)
+        check("UTC hours", settings.expandedFilename() == utcHour, "\(settings.expandedFilename()) vs \(utcHour)")
+        settings.filenameUsesUTC = false
+        settings.filenameTemplate = "Pellicle {yyyy-MM-dd} at {HH.mm.ss}"
+
+        // sRGB.
+        let p3 = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                           space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        p3.setFillColor(CGColor(colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!, components: [1, 0, 0, 1])!)
+        p3.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        settings.convertToSRGB = true
+        let converted = AppCoordinator.shared.fresh(Capture(kind: .image(p3.makeImage()!, scale: 1))).image
+        check("sRGB on converts", converted?.colorSpace?.name == CGColorSpace.sRGB, "\(converted?.colorSpace?.name as String? ?? "nil")")
+        settings.convertToSRGB = false
+        let kept = AppCoordinator.shared.fresh(Capture(kind: .image(p3.makeImage()!, scale: 1))).image
+        check("control: sRGB off keeps Display P3", kept?.colorSpace?.name == CGColorSpace.displayP3, "\(kept?.colorSpace?.name as String? ?? "nil")")
+
+        // History retention and opened files.
+        let store = HistoryStore.shared
+        settings.historyLimit = 50
+        settings.historyRetention = .forever
+        let old = Capture(kind: .image(image, scale: 1), createdAt: Date().addingTimeInterval(-10 * 86_400))
+        let recent = Capture(kind: .image(image, scale: 1))
+        store.add(old)
+        store.add(recent)
+        let added = await waitFor(5) { store.record(for: old.id) != nil && store.record(for: recent.id) != nil ? true : nil } ?? false
+        check("seeded", added, "records \(store.records.count)")
+        store.prune()
+        check("control: Never keeps old captures", store.record(for: old.id) != nil, "")
+        settings.historyRetention = .oneWeek
+        store.prune()
+        check("a week drops the 10-day-old one", store.record(for: old.id) == nil && store.record(for: recent.id) != nil, "records \(store.records.count)")
+        settings.historyRetention = .forever
+
+        let opened = scratch.appendingPathComponent("Opened.png")
+        try? ImageEncoder.encode(image, as: .png).write(to: opened)
+        let before = store.records.count
+        if let loaded = Capture(contentsOf: opened) {
+            let one = await store.addOpened(loaded, from: opened)
+            _ = await waitFor(5) { store.record(for: one.id) }
+            let two = await store.addOpened(Capture(contentsOf: opened) ?? loaded, from: opened)
+            let matching = store.records.filter { $0.sourcePath == opened.standardizedFileURL.path }
+            check("opened file joins History once", matching.count == 1 && one.id == two.id && store.records.count == before + 1,
+                  "matching \(matching.count), same id \(one.id == two.id), records \(before) -> \(store.records.count)")
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: opened.path)
+            let three = await store.addOpened(Capture(contentsOf: opened) ?? loaded, from: opened)
+            _ = await waitFor(5) { store.record(for: three.id) }
+            check("an edited file is a new entry", three.id != one.id && store.records.filter { $0.sourcePath == opened.standardizedFileURL.path }.count == 2, "")
+        } else {
+            check("opened file joins History once", false, "couldn't load \(opened.path)")
+        }
+
+        // Warnings.
+        Warnings.resetAll()
+        Warnings.debugAsked = []
+        Warnings.debugAnswer = false
+        Warnings.debugTickSuppression = true
+        let declined = Warnings.confirm(.moveToTrash, message: "", detail: "", action: "")
+        check("Cancel with the box ticked doesn't stick", !declined && !Warnings.isSuppressed(.moveToTrash), "")
+        Warnings.debugAnswer = true
+        let accepted = Warnings.confirm(.moveToTrash, message: "", detail: "", action: "")
+        Warnings.debugAnswer = false
+        let skipped = Warnings.confirm(.moveToTrash, message: "", detail: "", action: "")
+        check("Don't ask again sticks on confirm", accepted && skipped && Warnings.debugAsked == [.moveToTrash, .moveToTrash], "\(Warnings.debugAsked)")
+        Warnings.resetAll()
+        check("Reset Warnings brings it back", !Warnings.isSuppressed(.moveToTrash) && settings.suppressedWarnings.isEmpty, "\(settings.suppressedWarnings)")
+        Warnings.debugTickSuppression = false
+
+        let controller = RecordingController.shared
+        settings.recordingCountdown = 0
+        settings.recordingCamera = true
+        controller.debugCameraTestPattern = true
+        controller.debugRecord(rect: cornerRect(width: 240, height: 160), seconds: 600, gif: false, out: nil)
+        if await waitUntilRecording() {
+            await pause(1)
+            Warnings.debugAsked = []
+            Warnings.debugAnswer = false
+            controller.confirmDiscard()
+            check("Cancel keeps recording", controller.state == .recording && Warnings.debugAsked == [.discardRecording], "state \(controller.state) asked \(Warnings.debugAsked)")
+
+            // Presenter Overlay: the bubble steps aside while macOS draws the person into the stream.
+            let bubble = controller.debugBubble
+            _ = await waitFor(3) { (bubble?.alphaValue ?? 0) > 0.9 ? true : nil }
+            controller.presenterOverlayChanged(true)
+            let aside = await waitFor(2) { (bubble?.alphaValue ?? 1) < 0.01 ? true : nil } ?? false
+            check("Presenter Overlay hides the bubble", aside && bubble?.ignoresMouseEvents == true && bubble?.isVisible == true,
+                  "alpha \(bubble?.alphaValue ?? -1) visible \(bubble?.isVisible ?? false)")
+            controller.presenterOverlayChanged(false)
+            let back = await waitFor(2) { (bubble?.alphaValue ?? 0) > 0.99 ? true : nil } ?? false
+            check("and brings it back", back && bubble?.ignoresMouseEvents == false, "alpha \(bubble?.alphaValue ?? -1)")
+
+            Warnings.debugAnswer = true
+            controller.confirmDiscard()
+            let idle = await waitFor(10) { controller.state == .idle ? true : nil } ?? false
+            check("Discard goes ahead", idle, "\(controller.state)")
+        } else {
+            check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+        }
+        controller.debugCameraTestPattern = false
+        settings.recordingCamera = false
+        Warnings.debugAnswer = nil
+
+        // Settings backup: everything listed comes back, nothing else gets in.
+        settings.imageFormat = .webp
+        settings.selfTimerSeconds = 7
+        settings.allowURLAutomation = false
+        if let data = try? SettingsTransfer.backupData(), let contents = try? SettingsBackup.decode(data) {
+            check("backup carries choices", contents.preferences["imageFormat"] as? String == "webp" && contents.preferences["selfTimerSeconds"] as? Int == 7,
+                  "\(contents.preferences.count) settings")
+            check("backup leaves out URL automation", contents.preferences["allowURLAutomation"] == nil, "")
+            var crafted = contents
+            crafted.preferences["allowURLAutomation"] = true
+            crafted.preferences["planted"] = "x"
+            crafted.preferences["selfTimerSeconds"] = 3
+            crafted.saveFolder = "/System/Library"
+            let reread = (try? SettingsBackup.encode(crafted)).flatMap { try? SettingsBackup.decode($0) }
+            let attack = try? PropertyListSerialization.data(fromPropertyList: [
+                "format": SettingsBackup.format, "version": 1,
+                "preferences": ["allowURLAutomation": true, "planted": "x", "selfTimerSeconds": "3", "historyTextSearch": true],
+            ], format: .binary, options: 0)
+            let attacked = attack.flatMap { try? SettingsBackup.decode($0) }
+            check("a crafted file can't switch on automation or plant keys", attacked?.preferences.isEmpty == true, "\(attacked?.preferences.keys.sorted() ?? [])")
+            if let reread {
+                let defaults = settings.storage
+                _ = SettingsTransfer.apply(reread)
+                check("import restores settings", defaults.integer(forKey: "selfTimerSeconds") == 3, "\(defaults.integer(forKey: "selfTimerSeconds"))")
+                check("import never turns on URL automation", defaults.object(forKey: "allowURLAutomation") as? Bool != true, "")
+                check("import drops unknown keys", defaults.object(forKey: "planted") == nil, "")
+                check("an unwritable save folder is ignored", defaults.string(forKey: "saveFolder") == scratch.path, defaults.string(forKey: "saveFolder") ?? "nil")
+                var good = reread
+                good.saveFolder = scratch.appendingPathComponent("Shots").path
+                try? FileManager.default.createDirectory(atPath: good.saveFolder!, withIntermediateDirectories: true)
+                _ = SettingsTransfer.apply(good)
+                check("a writable save folder comes in", defaults.string(forKey: "saveFolder") == good.saveFolder, defaults.string(forKey: "saveFolder") ?? "nil")
+            }
+        } else {
+            check("backup encodes", false, "")
+        }
+        let schema = SettingsBackup.Schema.pellicle
+        func choices(_ key: String) -> Set<String> {
+            if case .choice(let values) = schema.rules[key] { return values }
+            if case .choices(let values) = schema.rules[key] { return values }
+            return []
+        }
+        let enums: [(String, [String])] = [
+            ("captureScale", CaptureScale.allCases.map(\.rawValue)), ("imageFormat", ImageFormat.allCases.map(\.rawValue)),
+            ("allInOneMode", CaptureMode.allCases.map(\.rawValue)), ("quickAccessCorner", QuickAccessCorner.allCases.map(\.rawValue)),
+            ("quickAccessSize", QuickAccessSize.allCases.map(\.rawValue)), ("recordingCodec", RecordingCodec.allCases.map(\.rawValue)),
+            ("recordingCameraShape", CameraShape.allCases.map(\.rawValue)), ("recordingCameraSize", CameraSize.allCases.map(\.rawValue)),
+            ("recordingKeystrokeMode", KeystrokeFeed.Mode.allCases.map(\.rawValue)), ("videoExportFormat", VideoExportFormat.allCases.map(\.rawValue)),
+            ("videoExportCodec", RecordingCodec.allCases.map(\.rawValue)), ("videoExportQuality", VideoQuality.allCases.map(\.rawValue)),
+            ("beautifyAutoApply", BeautifyAutoApply.allCases.map(\.rawValue)), ("suppressedWarnings", Warning.allCases.map(\.rawValue)),
+        ]
+        let drift = enums.filter { choices($0.0) != Set($0.1) }.map(\.0)
+        check("backup schema matches the app's choices", drift.isEmpty, drift.isEmpty ? "\(enums.count) lists" : "out of step: \(drift)")
+        let retention = Set(HistoryRetention.allCases.map(\.rawValue))
+        if case .intChoice(let days) = schema.rules["historyRetentionDays"] {
+            check("retention choices match", days == retention, "\(days.sorted())")
+        }
+        let shortcuts = Set(Hotkeys.bindings.map(\.name.rawValue))
+        check("backup carries every capture shortcut", shortcuts == schema.shortcuts, "missing \(shortcuts.subtracting(schema.shortcuts).sorted()) extra \(schema.shortcuts.subtracting(shortcuts).sorted())")
+
+        // Scroll-capture keys.
+        let scroll = ScrollCaptureController.shared
+        scroll.debugPresent(area: cornerRect(width: 200, height: 150), state: "ready", frames: [], appearance: nil)
+        await pause(0.3)
+        check("keys on while the bar is up", scroll.keysActive, "phase \(scroll.debugPhase)")
+        scroll.handle(.confirm)
+        let started = await waitFor(3) { scroll.debugPhase == "capturing" ? true : nil } ?? false
+        check("Return starts", started, "phase \(scroll.debugPhase)")
+        scroll.handle(.cancel)
+        let cancelled = await waitFor(3) { !scroll.isActive ? true : nil } ?? false
+        check("Escape cancels and the keys go off", cancelled && !scroll.keysActive, "phase \(scroll.debugPhase) keys \(scroll.keysActive)")
+        scroll.handle(.confirm)
+        check("control: Return with no bar does nothing", !scroll.isActive, "phase \(scroll.debugPhase)")
+
+        // URL automation.
+        func values(_ pairs: [String: String]) -> (String) -> String? { { pairs[$0] } }
+        let main = NSScreen.screens[0]
+        if case .action(.automated(let request)) = URLRouter.automation(
+            for: "capture-area", value: values(["x": "10", "y": "20", "width": "300", "height": "200", "display": "1", "action": "pin"]), file: nil, activate: false
+        ) {
+            let expected = Displays.globalRect(fromAppKit: CGRect(x: main.frame.minX + 10, y: main.frame.minY + 20, width: 300, height: 200))
+            check("capture-area reads the area", request.area == expected && request.then == .pin, "\(String(describing: request.area)) vs \(expected)")
+        } else {
+            check("capture-area reads the area", false, "no request")
+        }
+        let bad: [(String, [String: String])] = [
+            ("capture-area", ["x": "1", "y": "2", "width": "3"]), ("capture-area", ["x": "a", "y": "2", "width": "3", "height": "4"]),
+            ("capture-fullscreen", ["display": "9"]), ("capture-area", ["action": "explode"]),
+        ]
+        let rejected = bad.filter { if case .invalid = URLRouter.automation(for: $0.0, value: values($0.1), file: nil, activate: false) { return true } else { return false } }
+        check("bad links are refused", rejected.count == bad.count, "\(rejected.count) of \(bad.count)")
+        check("tab names", URLRouter.settingsTab(named: "screenshots") == .capture && URLRouter.settingsTab(named: "history") == .history, "")
+
+        let pins = PinController.shared.count
+        let pinFile = scratch.appendingPathComponent("Pin.png")
+        try? ImageEncoder.encode(image, as: .png).write(to: pinFile)
+        var link = URLComponents(string: "pellicle://pin")!
+        link.queryItems = [URLQueryItem(name: "file", value: pinFile.path)]
+        settings.allowURLAutomation = false
+        URLRouter.handle(link.url!, trusted: false)
+        await pause(0.5)
+        check("links from other apps wait for the setting", PinController.shared.count == pins, "pins \(pins) -> \(PinController.shared.count)")
+        settings.allowURLAutomation = true
+        URLRouter.handle(link.url!, trusted: false)
+        let pinnedByLink = await waitFor(3) { PinController.shared.count == pins + 1 ? true : nil } ?? false
+        check("control: with it on, pin?file= pins", pinnedByLink, "pins \(pins) -> \(PinController.shared.count)")
+        settings.allowURLAutomation = false
+        PinController.shared.closeAll()
+    }
+
     private static func updateSettings() {
         let info = Bundle.main.infoDictionary ?? [:]
         let feed = info["SUFeedURL"] as? String

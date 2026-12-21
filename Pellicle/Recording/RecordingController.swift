@@ -42,6 +42,8 @@ final class RecordingController {
     @ObservationIgnored private var controls: RecordingControlsPanel?
     @ObservationIgnored private var clickHighlight: ClickHighlightWindow?
     @ObservationIgnored private var bubble: CameraBubbleWindow?
+    /// True while macOS Presenter Overlay is on for this recording.
+    @ObservationIgnored private(set) var presenterOverlayOn = false
     @ObservationIgnored private var keystrokeOverlay: KeystrokeOverlayWindow?
     @ObservationIgnored private var keystrokeMonitor: KeystrokeMonitor?
     @ObservationIgnored private var activity: NSObjectProtocol?
@@ -193,6 +195,13 @@ final class RecordingController {
         } else if pausedHere, state == .paused {
             resume()
         }
+    }
+
+    /// macOS Presenter Overlay draws the person into the recording, so the bubble hides while it's on.
+    func presenterOverlayChanged(_ on: Bool) {
+        presenterOverlayOn = on
+        bubble?.standAsideForPresenterOverlay(on)
+        Logger.pellicle.info("Presenter Overlay \(on ? "on" : "off", privacy: .public)")
     }
 
     /// Stops and deletes the recording without delivering anything.
@@ -463,6 +472,10 @@ final class RecordingController {
                 guard let self, attempt == id else { return }
                 stop()
             }
+            session.onPresenterOverlay = { [weak self] on in
+                guard let self, attempt == id else { return }
+                presenterOverlayChanged(on)
+            }
             return session
         }
         var session = try makeSession()
@@ -610,6 +623,7 @@ final class RecordingController {
     }
 
     private func teardown() {
+        presenterOverlayOn = false
         timer?.invalidate()
         timer = nil
         frame?.orderOut(nil)

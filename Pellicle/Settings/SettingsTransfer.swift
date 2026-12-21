@@ -37,6 +37,8 @@ enum SettingsTransfer {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let contents: SettingsBackup.Contents
         do {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            guard size <= SettingsBackup.maxFileBytes else { throw SettingsBackup.Failure.tooLarge }
             contents = try SettingsBackup.decode(Data(contentsOf: url))
         } catch {
             let alert = NSAlert()
@@ -49,7 +51,8 @@ enum SettingsTransfer {
         alert.messageText = "Replace your settings with this backup?"
         alert.informativeText = "Settings, shortcuts and beautify presets change to the ones in \u{201C}\(url.lastPathComponent)\u{201D}"
             + (contents.exportedAt.map { ", saved \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
-            + ". History and saved files aren\u{2019}t touched. Pellicle restarts to finish."
+            + "." + folderNote(contents.saveFolder)
+            + " History and saved files aren\u{2019}t touched, and URL automation stays as it is. Pellicle restarts to finish."
         alert.addButton(withTitle: "Import and Restart")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -65,15 +68,37 @@ enum SettingsTransfer {
             data[url.lastPathComponent] = try? Data(contentsOf: url, options: .mappedIfSafe)
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return try SettingsBackup.encode(.init(preferences: currentPreferences(), pictures: data, appVersion: version, exportedAt: Date()))
+        return try SettingsBackup.encode(.init(
+            preferences: currentPreferences(), pictures: data, saveFolder: SettingsStore.shared.saveFolder.path, appVersion: version, exportedAt: Date()
+        ))
     }
 
-    /// Pellicle's own preferences as stored, without the system-wide and launch-argument values UserDefaults mixes in.
+    private static func folderNote(_ path: String?) -> String {
+        guard let path else { return "" }
+        let shown = (path as NSString).abbreviatingWithTildeInPath
+        return usableFolder(path) != nil
+            ? " New captures save to \(shown)."
+            : " The save folder in the backup, \(shown), isn\u{2019}t a folder you can write to here, so it stays as it is."
+    }
+
+    /// The folder when it exists, is a directory and can be written to; nil otherwise.
+    static func usableFolder(_ path: String) -> URL? {
+        var isDirectory: ObjCBool = false
+        let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              FileManager.default.isWritableFile(atPath: url.path) else { return nil }
+        return url
+    }
+
+    /// The settings a backup carries, as stored now: only the keys the schema lists, read one by one.
     static func currentPreferences() -> [String: Any] {
         let defaults = SettingsStore.shared.storage
-        let global = Set((UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain) ?? [:]).keys)
-        let arguments = Set(UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain).keys)
-        return SettingsBackup.portable(defaults.dictionaryRepresentation().filter { !global.contains($0.key) && !arguments.contains($0.key) })
+        let schema = SettingsBackup.Schema.pellicle
+        let keys = Array(schema.rules.keys) + schema.shortcuts.map { SettingsBackup.shortcutPrefix + $0 }
+        let stored = keys.reduce(into: [String: Any]()) { values, key in
+            if let value = defaults.object(forKey: key) { values[key] = value }
+        }
+        return schema.filter(stored)
     }
 
     /// Writes the backup over the current settings: portable settings missing from it go back to their defaults,
@@ -81,11 +106,16 @@ enum SettingsTransfer {
     @discardableResult
     static func apply(_ contents: SettingsBackup.Contents) -> (settings: Int, pictures: Int) {
         let defaults = SettingsStore.shared.storage
+        let schema = SettingsBackup.Schema.pellicle
         for key in currentPreferences().keys where contents.preferences[key] == nil {
             defaults.removeObject(forKey: key)
         }
-        for (key, value) in contents.preferences {
+        // decode already dropped anything the schema doesn't allow; checking again here keeps apply safe on its own.
+        for (key, value) in contents.preferences where schema.accepts(key: key, value: value) {
             defaults.set(value, forKey: key)
+        }
+        if let path = contents.saveFolder, let folder = usableFolder(path) {
+            defaults.set(folder.path, forKey: "saveFolder")
         }
         let folder = BeautifyImages.directory
         var written = 0

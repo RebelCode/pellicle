@@ -22,6 +22,8 @@ enum RecordingError: LocalizedError {
 final class RecordingSession: NSObject, SCStreamDelegate {
     let url: URL
     var onUnexpectedStop: (() -> Void)?
+    /// Called with true when macOS Presenter Overlay starts compositing the camera into the stream, false when it stops.
+    var onPresenterOverlay: ((Bool) -> Void)?
 
     private let workFolder: URL
     private let recorder: StreamRecorder
@@ -97,6 +99,14 @@ final class RecordingSession: NSObject, SCStreamDelegate {
     #if DEBUG
     var debugRecorder: StreamRecorder { recorder }
     #endif
+
+    nonisolated func outputVideoEffectDidStart(for stream: SCStream) {
+        Task { @MainActor in self.onPresenterOverlay?(true) }
+    }
+
+    nonisolated func outputVideoEffectDidStop(for stream: SCStream) {
+        Task { @MainActor in self.onPresenterOverlay?(false) }
+    }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor in

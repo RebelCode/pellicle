@@ -24,14 +24,26 @@ enum URLRouter {
 
         switch route {
         case "open-history": coordinator.perform(.openHistory, userInitiated: activate)
-        case "open-settings": coordinator.perform(.openSettings, userInitiated: activate)
+        case "open-settings":
+            if let tab = value("tab").flatMap(settingsTab(named:)) {
+                coordinator.activate(if: activate)
+                SettingsWindowController.show(tab: tab)
+            } else {
+                coordinator.perform(.openSettings, userInitiated: activate)
+            }
         default:
-            if let action = automationAction(for: route, value: value, file: fileURL("file")) {
+            if let automation = automation(for: route, value: value, file: fileURL("file"), activate: activate) {
                 guard automationAllowed else {
                     Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
                     return
                 }
-                coordinator.perform(action, userInitiated: activate)
+                switch automation {
+                case .action(let action): coordinator.perform(action, userInitiated: activate)
+                case .run(let work): work()
+                case .invalid(let reason):
+                    Logger.pellicle.error("Ignored \(route, privacy: .public): \(reason, privacy: .public)")
+                    HUD.show("Couldn\u{2019}t follow that link: \(reason)", symbol: "exclamationmark.triangle")
+                }
                 return
             }
             #if DEBUG
@@ -46,26 +58,120 @@ enum URLRouter {
         }
     }
 
-    /// Routes that capture, record or open a file. Links from other apps only reach these with URL automation on.
-    private static func automationAction(for route: String, value: (String) -> String?, file: URL?) -> AppAction? {
-        switch route {
-        case "capture-area": value("action").flatMap(AfterCaptureAction.init(rawValue:)).map { .captureAreaThen($0) } ?? .captureArea
-        case "all-in-one": .allInOne
-        case "self-timer": .selfTimer(seconds: value("seconds").flatMap(Int.init).map { min(max($0, 1), 99) })
-        case "capture-window": .captureWindow
-        case "capture-fullscreen": .captureFullscreen
-        case "capture-previous": .capturePreviousArea
-        case "capture-scrolling": .captureScrolling
-        case "capture-text": .captureText
-        case "record-screen": .recordScreen
-        case "record-gif": .recordGIF
-        case "stop-recording": .stopRecording
-        case "annotate": .openFile(file)
-        default: nil
+    enum Automation {
+        case action(AppAction)
+        case run(() -> Void)
+        case invalid(String)
+    }
+
+    /// Settings tab names a link may use, including the names other apps' links use for the same panes.
+    static func settingsTab(named name: String) -> SettingsTab? {
+        switch name.lowercased() {
+        case "screenshots", "annotate", "wallpaper": .capture
+        case "advanced": .general
+        default: SettingsTab(name: name)
         }
     }
 
+    /// Routes that capture, record or open a file. Links from other apps only reach these with URL automation on.
+    /// Capture routes take x, y, width and height in points from the bottom-left corner of a display, display
+    /// (1 is the main display) and action (copy, save, annotate or pin), as far as each capture uses them.
+    static func automation(for route: String, value: (String) -> String?, file: URL?, activate: Bool) -> Automation? {
+        let kind: AutomatedCapture.Kind
+        switch route {
+        case "capture-area": kind = .area
+        case "all-in-one": kind = .allInOne
+        case "self-timer": kind = .selfTimer(seconds: value("seconds").flatMap(Int.init).map { min(max($0, 1), 99) })
+        case "capture-window": kind = .window
+        case "capture-fullscreen": kind = .fullscreen
+        case "capture-previous", "capture-previous-area": kind = .previousArea
+        case "capture-scrolling", "scrolling-capture":
+            kind = .scrolling(start: AutomationFlag.parse(value("start")) ?? false, autoScroll: AutomationFlag.parse(value("autoscroll")) ?? false)
+        case "capture-text":
+            let keep = AutomationFlag.parse(value("linebreaks"))
+            if let file { return textFromFile(file, keepLineBreaks: keep) }
+            kind = .text(keepLineBreaks: keep)
+        case "record-screen": kind = .recording(gif: false)
+        case "record-gif": kind = .recording(gif: true)
+        case "stop-recording": return .action(.stopRecording)
+        case "annotate", "open-annotate": return .action(.openFile(file))
+        case "pin": return pin(file, activate: activate)
+        case "quick-access", "add-quick-access-overlay": return quickAccess(file)
+        case "restore-recently-closed": return .action(.restoreQuickAccess)
+        default: return nil
+        }
+        do {
+            var request = AutomatedCapture(kind: kind)
+            request.cursor = AutomationFlag.parse(value("cursor"))
+            if let raw = value("action") {
+                guard let action = AfterCaptureAction(rawValue: raw.lowercased()) else { return .invalid("unknown action \u{201C}\(raw)\u{201D}") }
+                request.then = action
+            }
+            let screens = NSScreen.screens
+            let displayNumber = try value("display").map { text -> Int in
+                guard let number = Int(text) else { throw AutomationArea.Failure.notANumber("display") }
+                return number
+            }
+            request.screen = try AutomationArea.displayIndex(displayNumber, count: screens.count).map { screens[$0] }
+            if let area = try AutomationArea.parse(value) {
+                let screen = request.screen ?? Displays.screenUnderMouse()
+                guard let placed = area.appKitRect(onDisplayAt: screen.frame) else { return .invalid("the area is off the display") }
+                request.area = Displays.globalRect(fromAppKit: placed)
+                request.screen = screen
+            }
+            return .action(.automated(request))
+        } catch let failure as AutomationArea.Failure {
+            return .invalid(describe(failure))
+        } catch {
+            return .invalid(error.localizedDescription)
+        }
+    }
+
+    private static func describe(_ failure: AutomationArea.Failure) -> String {
+        switch failure {
+        case .incomplete: "an area needs x, y, width and height"
+        case .notANumber(let name): "\(name) isn\u{2019}t a number"
+        case .empty: "the area is empty"
+        case .noSuchDisplay(let number): "there\u{2019}s no display \(number)"
+        }
+    }
+
+    private static func textFromFile(_ file: URL, keepLineBreaks: Bool?) -> Automation {
+        guard let image = Capture(contentsOf: file)?.image else { return .invalid("\(file.lastPathComponent) isn\u{2019}t an image") }
+        return .run { Task { await TextCaptureController.shared.recognize(image: image, keepLineBreaks: keepLineBreaks) } }
+    }
+
+    /// Pins the file, or asks for one when the link names none and a person opened it.
+    private static func pin(_ file: URL?, activate: Bool) -> Automation {
+        guard let file else {
+            return .run {
+                NSApp.activate()
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.image]
+                panel.prompt = "Pin"
+                guard panel.runModal() == .OK, let url = panel.url, let capture = Capture(contentsOf: url) else { return }
+                AppCoordinator.shared.perform(.pin(capture), userInitiated: true)
+            }
+        }
+        guard let capture = Capture(contentsOf: file) else { return .invalid("\(file.lastPathComponent) isn\u{2019}t an image") }
+        return .action(.pin(capture))
+    }
+
+    /// Puts an image or a video into the Quick Access Overlay as if it had just been taken.
+    private static func quickAccess(_ file: URL?) -> Automation {
+        guard let file else { return .invalid("it needs a file") }
+        let type = (try? file.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+        if type?.conforms(to: .movie) == true {
+            return .run { QuickAccessController.shared.show(Capture(kind: .video(file, gifURL: nil), fileURL: file)) }
+        }
+        guard let capture = Capture(contentsOf: file) else { return .invalid("\(file.lastPathComponent) isn\u{2019}t an image or a video") }
+        return .run { QuickAccessController.shared.show(capture) }
+    }
+
     #if DEBUG
+    /// Keeps a debug alert alive while it's on screen for a screenshot.
+    private static var debugAlert: NSAlert?
+
     private static func handleDebug(_ route: String, value: (String) -> String?, fileURL: (String) -> URL?, activate: Bool) {
         let coordinator = AppCoordinator.shared
         switch route {
@@ -97,7 +203,22 @@ enum URLRouter {
         case "debug/settings":
             if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
             if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
+            if let template = value("template") { SettingsStore.shared.filenameTemplate = template }
+            if let count = value("warnings").flatMap(Int.init) {
+                SettingsStore.shared.suppressedWarnings = Warning.allCases.prefix(count).map(\.rawValue)
+            }
+            if value("pin") == "1" { SettingsStore.shared.afterCapturePin = true }
+            if let days = value("retention").flatMap(Int.init) { SettingsStore.shared.historyRetention = HistoryRetention(days: days) }
+            SettingsWindowController.debugScroll = value("scroll").flatMap(Double.init)
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+        case "debug/warning":
+            applyAppearance(value("appearance"))
+            let alert = Warnings.makeAlert(
+                message: "Discard this recording?", detail: "What you\u{2019}ve recorded so far is deleted.", action: "Discard"
+            )
+            alert.layout()
+            alert.window.orderBack(nil)
+            debugAlert = alert
         case "debug/menu":
             let seed = fileURL("seed")
             seedHistory(directory: seed, show: false)

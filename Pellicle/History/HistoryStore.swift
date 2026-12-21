@@ -65,7 +65,8 @@ final class HistoryStore {
         guard SettingsStore.shared.historyLimit > 0 else { return capture }
         await loading().value
         let path = url.standardizedFileURL.path
-        let modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        // Read from the file system each time: a URL caches its resource values, which would hide a later edit.
+        let modifiedAt = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
         if let existing = HistoryPolicy.record(openedFrom: path, modifiedAt: modifiedAt, in: records) {
             return Capture(id: existing.id, kind: capture.kind, fileURL: capture.fileURL, sourceRect: capture.sourceRect, createdAt: existing.createdAt)
         }
@@ -73,7 +74,11 @@ final class HistoryStore {
         return capture
     }
 
-    func add(_ capture: Capture, openedFrom source: (path: String, modifiedAt: Date?)? = nil) {
+    func add(_ capture: Capture) {
+        add(capture, openedFrom: nil)
+    }
+
+    func add(_ capture: Capture, openedFrom opened: (path: String, modifiedAt: Date?)?) {
         guard SettingsStore.shared.historyLimit > 0 else { return }
         load()
         let source: Source
@@ -92,7 +97,6 @@ final class HistoryStore {
         let directory = directory
         let id = capture.id
         let createdAt = capture.createdAt
-        let opened = source
         Task {
             do {
                 var record = try await Task.detached { try await Self.write(source, id: id, createdAt: createdAt, to: directory) }.value

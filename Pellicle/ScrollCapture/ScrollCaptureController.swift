@@ -481,6 +481,8 @@ final class ScrollCaptureController {
 
     /// Shows the outline and controls for a given rect without the selection overlay, feeding
     /// frames from files instead of the screen. Windows sit at normal level, behind other apps.
+    var debugPhase: String { "\(phase)" }
+
     func debugPresent(area: CGRect, state: String, frames: [CGImage], appearance: NSAppearance?, limit: Int? = nil) {
         if phase != .idle { teardown() }
         isDebugPresentation = true

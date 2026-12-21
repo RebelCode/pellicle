@@ -84,6 +84,21 @@ final class CameraBubbleWindow: NSPanel {
         }
     }
 
+    /// True while macOS Presenter Overlay puts the person into the recording itself, so the bubble steps aside
+    /// instead of showing them twice. The camera keeps running, since the overlay needs it.
+    private(set) var isStandingAsideForPresenterOverlay = false
+
+    func standAsideForPresenterOverlay(_ aside: Bool) {
+        guard aside != isStandingAsideForPresenterOverlay else { return }
+        isStandingAsideForPresenterOverlay = aside
+        if aside { hideBar(animated: false) }
+        ignoresMouseEvents = aside
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduced ? 0 : 0.2
+            animator().alphaValue = aside ? 0 : 1
+        }
+    }
+
     func setArea(_ globalArea: CGRect) {
         area = Displays.appKitRect(fromGlobal: globalArea)
         applySettings(animated: false)
