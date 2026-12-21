@@ -42,6 +42,7 @@ final class ScrollCaptureController {
     private var notice: ScrollCaptureHUD.Message?
     private var limit = ScrollCaptureController.maxLength
     private var isDebugPresentation = false
+    private var userInitiated = false
     /// True while Return and Escape belong to the capture.
     private(set) var keysActive = false
     /// Bumped on every present and teardown so work that outlives its session can tell it's stale.
@@ -57,6 +58,7 @@ final class ScrollCaptureController {
     /// autoStart begins capturing as soon as the bar is up, and autoScroll scrolls for the person too.
     func start(userInitiated: Bool = false, area: CGRect? = nil, screen: NSScreen? = nil, autoStart: Bool = false, autoScroll: Bool = false) {
         guard phase == .idle else { return }
+        self.userInitiated = userInitiated
         if let area {
             present(area: area, screen: screen ?? Displays.screenUnderMouse())
             return startRequested(autoStart: autoStart, autoScroll: autoScroll)
@@ -400,7 +402,7 @@ final class ScrollCaptureController {
                 HUD.show("Couldn't stitch the capture", symbol: "exclamationmark.triangle")
                 return
             }
-            await AppCoordinator.shared.deliver(Capture(kind: .image(image, scale: scale), sourceRect: rect))
+            await AppCoordinator.shared.deliver(Capture(kind: .image(image, scale: scale), sourceRect: rect), userInitiated: userInitiated)
         }
     }
 

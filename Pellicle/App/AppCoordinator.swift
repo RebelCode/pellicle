@@ -153,20 +153,23 @@ final class AppCoordinator {
     }
 
     /// The after-capture settings, without the name prompt; returns the capture with fileURL set when it was saved.
+    /// `userInitiated` is where this capture started, carried with it rather than read from the latest action, so
+    /// a link firing while it was under way can't change it; unknown counts as started by a link.
     @discardableResult
-    func didCapture(_ capture: Capture, showQuickAccess: Bool = true) -> Capture {
+    func didCapture(_ capture: Capture, showQuickAccess: Bool = true, userInitiated: Bool = false) -> Capture {
         let capture = fresh(capture)
         if settings.playSound { OutputService.shared.playShutter() }
-        return finish(capture, plan: plan(for: capture, override: nil), name: nil, showQuickAccess: showQuickAccess)
+        return finish(capture, plan: plan(for: capture, override: nil), name: nil, showQuickAccess: showQuickAccess, userInitiated: userInitiated)
     }
 
     /// Runs the after-capture actions, or only `override`, asking for a file name first when that's turned on.
-    func deliver(_ capture: Capture, then override: AfterCaptureAction? = nil) async {
+    /// `userInitiated` travels with the capture as in `didCapture`.
+    func deliver(_ capture: Capture, then override: AfterCaptureAction? = nil, userInitiated: Bool = false) async {
         let capture = fresh(capture)
         if settings.playSound { OutputService.shared.playShutter() }
         var plan = plan(for: capture, override: override)
         var name: String?
-        if plan.save, settings.askForName, lastActionUserInitiated {
+        if plan.save, settings.askForName, userInitiated {
             let output = OutputService.shared
             let base = output.baseName(for: capture)
             let fileExtension = output.fileExtension(for: capture)
@@ -177,7 +180,7 @@ final class AppCoordinator {
                 plan.save = false
             }
         }
-        finish(capture, plan: plan, name: name, showQuickAccess: true)
+        finish(capture, plan: plan, name: name, showQuickAccess: true, userInitiated: userInitiated)
     }
 
     private func plan(for capture: Capture, override: AfterCaptureAction?) -> AfterCapturePlan {
@@ -185,7 +188,7 @@ final class AppCoordinator {
     }
 
     @discardableResult
-    private func finish(_ capture: Capture, plan: AfterCapturePlan, name: String?, showQuickAccess: Bool) -> Capture {
+    private func finish(_ capture: Capture, plan: AfterCapturePlan, name: String?, showQuickAccess: Bool, userInitiated: Bool) -> Capture {
         var capture = capture
         let output = OutputService.shared
         if plan.save {
@@ -214,7 +217,7 @@ final class AppCoordinator {
             perform(.pin(capture), userInitiated: false)
         }
         if plan.upload {
-            if lastActionUserInitiated {
+            if userInitiated {
                 UploadController.shared.upload(capture)
             } else {
                 UploadController.shared.confirm(name: capture.fileURL?.lastPathComponent ?? "the capture") { UploadController.shared.upload(capture) }
@@ -269,7 +272,7 @@ final class AppCoordinator {
                 shot = nil
             }
             isCapturing = false
-            if let shot { await deliver(shot.capture, then: shot.copy ? .copy : override) }
+            if let shot { await deliver(shot.capture, then: shot.copy ? .copy : override, userInitiated: userInitiated) }
         }
     }
 
@@ -354,7 +357,7 @@ final class AppCoordinator {
                 var shot = selection.timer > 0 ? await timed(selection, seconds: selection.timer, pointer: pointer) : await still(selection, pointer: shown)
                 if mode == .fullscreen, let full = shot?.capture { shot?.capture = CaptureService.shared.croppingNotch(full, on: selection.screen) }
                 isCapturing = false
-                if let shot { await deliver(shot.capture, then: shot.copy ? .copy : nil) }
+                if let shot { await deliver(shot.capture, then: shot.copy ? .copy : nil, userInitiated: userInitiated) }
             case .text:
                 var source = selection
                 if selection.timer > 0 { source.frozenCapture = nil }

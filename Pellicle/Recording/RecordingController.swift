@@ -32,6 +32,7 @@ final class RecordingController {
         var rect: CGRect
         var gif: Bool
         var deliver: ((Capture) -> Void)?
+        var userInitiated = false
     }
 
     @ObservationIgnored private let settings = SettingsStore.shared
@@ -107,7 +108,7 @@ final class RecordingController {
             guard let gif = await runSetup(rect: rect, gif: gif, focus: userInitiated), attempt == id else {
                 return restoreFocus(previous)
             }
-            await record(Job(rect: rect, gif: gif), attempt: id, countdownSeconds: settings.recordingCountdown, focusAfterCountdown: previous)
+            await record(Job(rect: rect, gif: gif, userInitiated: userInitiated), attempt: id, countdownSeconds: settings.recordingCountdown, focusAfterCountdown: previous)
         }
     }
 
@@ -768,9 +769,9 @@ final class RecordingController {
         if let deliver = job.deliver {
             deliver(capture)
         } else if job.gif {
-            QuickAccessController.shared.deliverRecordedGIF(capture)
+            QuickAccessController.shared.deliverRecordedGIF(capture, userInitiated: job.userInitiated)
         } else {
-            await AppCoordinator.shared.deliver(capture)
+            await AppCoordinator.shared.deliver(capture, userInitiated: job.userInitiated)
         }
     }
 

@@ -166,16 +166,16 @@ final class QuickAccessController {
 
     /// Record GIF: converts the recording, then applies the after-capture settings to the GIF. With the overlay
     /// on, the card shows progress and stays until the conversion ends; the result never depends on the card.
-    func deliverRecordedGIF(_ capture: Capture) {
+    func deliverRecordedGIF(_ capture: Capture, userInitiated: Bool) {
         if settings.afterCaptureShowQuickAccess {
             show(capture)
         } else {
             HUD.show("Converting to GIF…", symbol: "hourglass")
         }
-        convertToGIF(capture, afterCaptureActions: true)
+        convertToGIF(capture, afterCaptureActions: true, userInitiated: userInitiated)
     }
 
-    private func convertToGIF(_ capture: Capture, afterCaptureActions: Bool) {
+    private func convertToGIF(_ capture: Capture, afterCaptureActions: Bool, userInitiated: Bool = false) {
         guard case .video(let video, nil) = capture.kind, converting[capture.id] == nil else { return }
         let id = capture.id
         if !afterCaptureActions { cardConversions.insert(id) }
@@ -196,7 +196,7 @@ final class QuickAccessController {
                 result.kind = .video(video, gifURL: target)
                 result.fileURL = nil
                 if afterCaptureActions {
-                    result = AppCoordinator.shared.didCapture(result, showQuickAccess: false)
+                    result = AppCoordinator.shared.didCapture(result, showQuickAccess: false, userInitiated: userInitiated)
                 } else {
                     HUD.show("GIF ready", symbol: "checkmark.circle")
                 }
@@ -212,7 +212,7 @@ final class QuickAccessController {
                 cardConversions.remove(id)
                 panel(for: id)?.conversionFailed()
                 if afterCaptureActions {
-                    AppCoordinator.shared.didCapture(panel(for: id)?.capture ?? capture, showQuickAccess: false)
+                    AppCoordinator.shared.didCapture(panel(for: id)?.capture ?? capture, showQuickAccess: false, userInitiated: userInitiated)
                 }
             }
         }
