@@ -47,6 +47,8 @@ enum DebugSelfTest {
             case "video-backdrop": await videoBackdrop()
             case "recent": await recentMenu()
             case "settings": updateSettings()
+            case "annotate-tools": await annotateTools()
+            case "capture-text": await captureText()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -2222,5 +2224,212 @@ enum DebugSelfTest {
         saved["version"] = EditableDocument.currentVersion + 1
         try JSONSerialization.data(withJSONObject: saved).write(to: url, options: .atomic)
     }
+
+    // MARK: Annotate tools
+
+    /// An image with lines of dark text on white and an optional grey panel, at two pixels per point; returns the
+    /// line boxes in points.
+    private static func textImage(lines: [String], size: CGSize = CGSize(width: 800, height: 500), fontSize: CGFloat = 22, panel: CGRect? = nil) -> (image: CGImage, lines: [CGRect]) {
+        let scale: CGFloat = 2
+        let width = Int(size.width * scale), height = Int(size.height * scale)
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let panel {
+            context.setFillColor(CGColor(gray: 0.86, alpha: 1))
+            context.fill(CGRect(x: panel.minX * scale, y: CGFloat(height) - panel.maxY * scale, width: panel.width * scale, height: panel.height * scale))
+        }
+        let font = AnnotationRenderer.textFont(size: fontSize * scale, weight: .regular)
+        var boxes: [CGRect] = []
+        for (index, text) in lines.enumerated() {
+            let top = 60 + CGFloat(index) * fontSize * 1.6
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black.cgColor]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+            let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+            let baseline = top + fontSize * 0.8
+            context.textPosition = CGPoint(x: 40 * scale, y: CGFloat(height) - baseline * scale)
+            CTLineDraw(line, context)
+            boxes.append(CGRect(x: 40, y: top, width: lineWidth / scale, height: fontSize))
+        }
+        return (context.makeImage()!, boxes)
+    }
+
+    private static func openEditor(with image: CGImage) async -> EditorWindowController? {
+        let capture = Capture(kind: .image(image, scale: 2))
+        guard let editor = EditorWindowController.open(capture: capture, focus: false), let window = editor.window else { return nil }
+        let visible = NSScreen.screens[0].visibleFrame
+        window.setFrame(NSRect(x: visible.maxX - 300, y: visible.minY + 300 - 760, width: 1100, height: 760), display: true)
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        await pause(0.4)
+        return editor
+    }
+
+    private static func annotateTools() async {
+        let panel = CGRect(x: 520, y: 60, width: 240, height: 380)
+        let source = textImage(lines: ["Highlight this sentence please", "A second line of words", "And a third"], panel: panel)
+        guard let editor = await openEditor(with: source.image) else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        await model.debugFinishAnalysis()
+        let found = model.textLines ?? []
+        check("text lines found", found.count >= 3, "\(found.count): " + found.map { NSStringFromRect($0) }.joined(separator: " "))
+        let edges = model.imageEdges ?? ImageEdges()
+        check("panel edges found", edges.vertical.contains { abs($0 - 520) <= 1 } && edges.vertical.contains { abs($0 - 760) <= 1 }
+              && edges.horizontal.contains { abs($0 - 60) <= 1 } && edges.horizontal.contains { abs($0 - 440) <= 1 },
+              "x \(edges.vertical.prefix(12)) y \(edges.horizontal.prefix(12))")
+
+        // Smart highlighter: a rough level stroke over the first line takes its height and centre.
+        let target = source.lines[0]
+        let detected = found.min { abs($0.midY - target.midY) < abs($1.midY - target.midY) } ?? target
+        reset(editor)
+        model.tool = .highlighter
+        model.fitsHighlighterToText = true
+        drag(editor, from: CGPoint(x: target.minX + 6, y: target.midY + 5), to: CGPoint(x: target.maxX - 4, y: target.midY + 4))
+        if let item = model.document.items.first, let band = item.bandHeight, let y = item.points.first?.y {
+            check("highlighter fits the line", abs(y - detected.midY) < 1 && band > target.height * 0.8 && band < target.height * 2,
+                  "band \(String(format: "%.1f", band)) y \(String(format: "%.1f", y)) line \(NSStringFromRect(detected))")
+        } else {
+            check("highlighter fits the line", false, "no band: \(model.document.items.map(\.bandHeight))")
+        }
+        reset(editor)
+        model.tool = .highlighter
+        model.fitsHighlighterToText = false
+        drag(editor, from: CGPoint(x: target.minX + 6, y: target.midY + 5), to: CGPoint(x: target.maxX - 4, y: target.midY + 4))
+        check("fit to text off leaves the band alone", model.document.items.first.map { $0.bandHeight == nil } ?? false, "")
+        model.fitsHighlighterToText = true
+
+        // Secure pixelate and blur: a seed of their own, stable, and unlike the smooth filter.
+        for tool in [EditorTool.pixelate, .blur] {
+            reset(editor)
+            model.tool = tool
+            model.setFilterMode(.secure)
+            drag(editor, from: CGPoint(x: 30, y: 50), to: CGPoint(x: 360, y: 140))
+            guard let item = model.document.items.first, let first = model.exportImage(), let second = model.exportImage() else {
+                check("\(tool.rawValue) secure", false, "no item")
+                continue
+            }
+            let secureMode = item.filterMode == .secure && item.noiseSeed != nil
+            model.selectedID = item.id
+            model.setFilterMode(.smooth)
+            let smooth = model.exportImage().map(Bitmap.init)
+            let box = CGRect(x: 60, y: 100, width: 660, height: 180)
+            let differs = smooth.map { Bitmap(first).changed(from: $0, in: box) } ?? 0
+            check("\(tool.rawValue) secure", secureMode && Bitmap(first).bytes == Bitmap(second).bytes && differs > 0.3 && model.document.items.first?.filterMode == .smooth,
+                  "secure \(secureMode) differs from smooth \(String(format: "%.2f", differs))")
+        }
+        model.setFilterMode(.secure)
+
+        // Seven text styles, each drawn differently, on the grey panel so a white outline shows.
+        var renders: [AnnotationItem.TextStyle: [UInt8]] = [:]
+        for style in AnnotationItem.TextStyle.allCases {
+            reset(editor)
+            var document = model.document
+            document.items = [AnnotationItem(kind: .text, start: CGPoint(x: 560, y: 300), color: PaletteColor.presets[4].color, text: "Style", fontSize: 34, textStyle: style)]
+            model.document = document
+            renders[style] = model.exportImage().map { Bitmap($0).bytes }
+        }
+        let styles = AnnotationItem.TextStyle.allCases
+        var same: [String] = []
+        for (index, a) in styles.enumerated() {
+            for b in styles.dropFirst(index + 1) where renders[a] == renders[b] { same.append("\(a.rawValue)=\(b.rawValue)") }
+        }
+        check("seven text styles render apart", renders.count == 7 && same.isEmpty, "\(renders.count) styles, same: \(same)")
+
+        // Crop edges snap to the panel, and Command drags freely.
+        reset(editor)
+        model.tool = .crop
+        await pause(0.2)
+        editor.canvas.debugDragCrop(from: CGPoint(x: 800, y: 250), to: CGPoint(x: 763, y: 250))
+        let snapped = editor.canvas.debugCrop
+        editor.canvas.debugEndCropDrag(at: CGPoint(x: 763, y: 250))
+        check("crop edge snaps to the panel", snapped.draft.map { abs($0.maxX - 760) < 0.6 } == true && snapped.snapX.map { abs($0 - 760) < 0.6 } == true,
+              "draft \(snapped.draft.map(NSStringFromRect) ?? "nil") guide \(snapped.snapX.map { "\($0)" } ?? "nil")")
+        check("guide clears on release", editor.canvas.debugCrop.snapX == nil, "")
+        let edge = editor.canvas.debugCrop.draft?.maxX ?? 760
+        editor.canvas.debugDragCrop(from: CGPoint(x: edge, y: 250), to: CGPoint(x: 703, y: 250), free: true)
+        let free = editor.canvas.debugCrop
+        editor.canvas.debugEndCropDrag(at: CGPoint(x: 703, y: 250))
+        check("command drags the crop freely", free.draft.map { abs($0.maxX - 703) < 0.6 } == true && free.snapX == nil,
+              free.draft.map(NSStringFromRect) ?? "nil")
+        editor.canvas.cancelCrop()
+
+        // Resize: the export comes out at the picked size, and undo brings it back.
+        reset(editor)
+        let base = model.framedPixelSize
+        model.setOutputScale(ImageResize.scale(percent: 50))
+        let half = model.exportImage()
+        let capture = model.exportCapture()
+        let expected = CGSize(width: (base.width / 2).rounded(), height: (base.height / 2).rounded())
+        check("resize halves the export", half.map { CGSize(width: $0.width, height: $0.height) == expected } == true && model.pixelSize == expected,
+              "\(half.map { "\($0.width)x\($0.height)" } ?? "nil") from \(base)")
+        check("half-size Retina exports at 1x", capture?.scale == 1, "\(capture?.scale ?? 0)")
+        model.setOutputScale(ImageResize.scale(width: 1000, base: base, current: model.document.outputScale, keepsAspect: true))
+        check("typed width keeps the aspect", model.pixelSize.width == 1000 && abs(model.pixelSize.height - (base.height * 1000 / base.width).rounded()) < 1, "\(model.pixelSize)")
+        model.undo()
+        model.undo()
+        check("undo restores the size", model.document.isNativeSize && model.pixelSize == base, "\(model.pixelSize)")
+        check("symbols exist", NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil) != nil
+              && NSImage(systemSymbolName: "arrow.up.and.down.text.horizontal", accessibilityDescription: nil) != nil, "")
+        editor.window?.close()
+    }
+
+    // MARK: Capture text
+
+    private static func captureText() async {
+        let paragraph = textImage(lines: ["The quick brown fox jumps", "over the lazy dog and keeps", "running"], size: CGSize(width: 600, height: 260), fontSize: 26)
+        let keep = try? TextRecognizer.run(on: paragraph.image, lineBreaks: .keep)
+        let join = try? TextRecognizer.run(on: paragraph.image, lineBreaks: .join)
+        if case .text(let kept) = keep, case .text(let joined) = join {
+            check("keep shows three lines", kept.split(separator: "\n").count == 3, kept.replacingOccurrences(of: "\n", with: "⏎"))
+            check("join runs them into one", !joined.contains("\n") && joined.lowercased().contains("jumps over") && joined.lowercased().contains("keeps running"), joined)
+        } else {
+            check("recognised the paragraph", false, "\(String(describing: keep)) \(String(describing: join))")
+        }
+
+        let controller = TextCaptureController.shared
+        let original = (controller.pasteboard, controller.openURL)
+        let board = NSPasteboard(name: NSPasteboard.Name("pellicle.selftest.\(UUID().uuidString)"))
+        var opened: [URL] = []
+        controller.pasteboard = board
+        controller.openURL = { opened.append($0) }
+        defer {
+            controller.pasteboard = original.0
+            controller.openURL = original.1
+            board.releaseGlobally()
+        }
+        let settings = SettingsStore.shared
+        settings.textCaptureDetectsLinks = true
+        settings.playSound = true
+        let plays = OutputService.shared.textCaptureSoundPlays
+
+        controller.deliver(.text("See https://example.com/docs for more"), announce: true)
+        let types = board.types ?? []
+        check("links paste as rich text", types.contains(.rtf) && board.string(forType: .string) == "See https://example.com/docs for more" && !types.contains(.URL),
+              types.map(\.rawValue).joined(separator: ","))
+        check("text with a link says so", HUD.debugMessages.last == "Copied text with a link", HUD.debugMessages.last ?? "")
+        check("text capture sound plays", OutputService.shared.textCaptureSoundPlays == plays + 1, "")
+
+        controller.deliver(.text("https://example.com/pricing"), announce: false)
+        check("a lone link copies as a URL", board.string(forType: .URL) == "https://example.com/pricing", board.types?.map(\.rawValue).joined(separator: ",") ?? "")
+        check("a lone link offers Open", HUD.debugMessages.last == "Copied link", HUD.debugMessages.last ?? "")
+        HUD.debugPerformAction()
+        check("Open opens the link", opened == [URL(string: "https://example.com/pricing")!], opened.map(\.absoluteString).joined(separator: " "))
+        check("only announced captures play", OutputService.shared.textCaptureSoundPlays == plays + 1, "")
+
+        settings.textCaptureDetectsLinks = false
+        controller.deliver(.text("See https://example.com/docs"), announce: false)
+        check("detect links off copies plain text", !(board.types ?? []).contains(.rtf) && HUD.debugMessages.last == "Copied text", HUD.debugMessages.last ?? "")
+        settings.textCaptureDetectsLinks = true
+
+        let wav = TextCaptureSound.wav()
+        check("text capture sound", wav.prefix(4) == Data("RIFF".utf8) && abs(OutputService.shared.debugTextCaptureSoundDuration - TextCaptureSound.duration) < 0.02,
+              String(format: "%.2fs, %d bytes", OutputService.shared.debugTextCaptureSoundDuration, wav.count))
+        check("second shortcut", Hotkeys.bindings.contains { $0.name == .captureTextWithoutLineBreaks && $0.title == "Capture Text Without Line Breaks" }, "")
+    }
+
 }
 #endif

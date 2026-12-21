@@ -183,7 +183,7 @@ final class EditorModel {
     var fitsHighlighterToText = true {
         didSet { if fitsHighlighterToText && tool == .highlighter { prepareTextLines() } }
     }
-    /// New pixelate and blur boxes destroy what's under them so they can't be undone.
+    /// New pixelate and blur boxes start secure: the export keeps nothing of what's under them.
     var filterMode: AnnotationItem.FilterMode = .secure
     /// Lines of text in the base image, in document points, once they've been found.
     @ObservationIgnored private(set) var textLines: [CGRect]?
@@ -568,7 +568,11 @@ final class EditorModel {
 
     func setFilterMode(_ value: AnnotationItem.FilterMode) {
         filterMode = value
-        applyToSelection { if $0.kind == .pixelate || $0.kind == .blur { $0.filterMode = value } }
+        applyToSelection {
+            guard $0.kind == .pixelate || $0.kind == .blur else { return }
+            $0.filterMode = value
+            if value == .secure && $0.noiseSeed == nil { $0.noiseSeed = AnnotationItem.makeNoiseSeed() }
+        }
     }
 
     func setCounterStyle(_ value: AnnotationItem.CounterStyle) {
@@ -632,7 +636,8 @@ final class EditorModel {
             arrowStyle: arrowStyle, dash: kind.hasDash ? dash : .solid,
             textStyle: textStyle, fontWeight: fontWeight, textAlignment: textAlignment,
             counterStyle: counterStyle, counterFormat: counterFormat,
-            filterMode: kind == .pixelate || kind == .blur ? filterMode : .smooth
+            filterMode: kind == .pixelate || kind == .blur ? filterMode : .smooth,
+            noiseSeed: kind == .pixelate || kind == .blur ? AnnotationItem.makeNoiseSeed() : nil
         )
     }
 

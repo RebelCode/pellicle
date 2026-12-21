@@ -80,38 +80,52 @@ struct SecureFilterTests {
         #expect(decoded.filterMode == .secure && decoded.bandHeight == 17)
     }
 
-    @Test func securePixelateIsStableButNotTheBlockAverage() throws {
-        // Mid tones, so the jitter has room both ways.
-        let base = try Canvas.make(width: 200, height: 120) { x, y in UInt8(60 + (x + y) / 3) }
-        let id = UUID()
-        let smooth = try render(.pixelate, .smooth, id: id, on: base)
-        let first = try render(.pixelate, .secure, id: id, on: base)
-        let second = try render(.pixelate, .secure, id: id, on: base)
-        #expect(try Canvas.bytes(first) == Canvas.bytes(second))
-        let changed = try changedFraction(first, smooth, in: CGRect(x: 20, y: 20, width: 160, height: 80))
-        #expect(changed > 0.5, "secure differs from smooth in \(changed)")
-        let other = try render(.pixelate, .secure, id: UUID(), on: base)
-        #expect(try Canvas.bytes(other) != Canvas.bytes(first))
-        // Outside the box nothing moves.
-        #expect(try Canvas.pixel(first, 5, 5) == Canvas.pixel(base, 5, 5))
+    @Test func secureOutputIgnoresTheSourceBeyondItsMeanColour() throws {
+        // Very different images with the same mean over the box: black and white halves, and fine stripes.
+        let halves = try Canvas.halves(width: 200, height: 120)
+        let stripes = try Canvas.stripes(width: 200, height: 120)
+        for kind in [AnnotationItem.Kind.pixelate, .blur] {
+            let a = try render(kind, .secure, seed: 42, on: halves)
+            let b = try render(kind, .secure, seed: 42, on: stripes)
+            #expect(try crop(a) == crop(b), "\(kind)")
+            // The smooth filter does give the sources away.
+            #expect(try crop(render(kind, .smooth, seed: 42, on: halves)) != crop(render(kind, .smooth, seed: 42, on: stripes)), "\(kind)")
+        }
     }
 
-    @Test func secureBlurStaysInsideItsBoxAndDiffersFromSmooth() throws {
+    @Test func secureIsStablePerSeedAndChangesWithIt() throws {
+        let base = try Canvas.make(width: 200, height: 120) { x, y in UInt8(60 + (x + y) / 3) }
+        let first = try render(.pixelate, .secure, seed: 7, on: base)
+        #expect(try Canvas.bytes(first) == Canvas.bytes(render(.pixelate, .secure, seed: 7, on: base)))
+        #expect(try crop(first) != crop(render(.pixelate, .secure, seed: 8, on: base)))
+        #expect(try changedFraction(first, render(.pixelate, .smooth, seed: 7, on: base), in: CGRect(x: 20, y: 20, width: 160, height: 80)) > 0.5)
+        // Outside the box nothing moves.
+        #expect(try Canvas.pixel(first, 5, 5) == Canvas.pixel(base, 5, 5))
+        #expect(try Canvas.pixel(first, 195, 115) == Canvas.pixel(base, 195, 115))
+    }
+
+    @Test func seedsAreRandomAndSaved() throws {
+        let seeds = Set((0..<16).map { _ in AnnotationItem.makeNoiseSeed() })
+        #expect(seeds.count > 12)
+        let item = AnnotationItem(kind: .pixelate, filterMode: .secure, noiseSeed: 0xFFFF_FFFE)
+        #expect(try JSONDecoder().decode(AnnotationItem.self, from: JSONEncoder().encode(item)).noiseSeed == 0xFFFF_FFFE)
+    }
+
+    @Test func secureBlurStaysInsideItsBox() throws {
         let base = try Canvas.stripes(width: 200, height: 120)
-        let id = UUID()
-        let smooth = try render(.blur, .smooth, id: id, on: base)
-        let secure = try render(.blur, .secure, id: id, on: base)
-        #expect(try Canvas.bytes(secure) == Canvas.bytes(render(.blur, .secure, id: id, on: base)))
-        #expect(try changedFraction(secure, smooth, in: CGRect(x: 20, y: 20, width: 160, height: 80)) > 0.3)
+        let secure = try render(.blur, .secure, seed: 3, on: base)
         #expect(try Canvas.pixel(secure, 190, 110) == Canvas.pixel(base, 190, 110))
-        // Still a blur: stripes inside come out as mid grey, not black and white.
         let middle = try Canvas.pixel(secure, 100, 60)
         #expect(middle[0] > 60 && middle[0] < 200)
     }
 
-    private func render(_ kind: AnnotationItem.Kind, _ mode: AnnotationItem.FilterMode, id: UUID, on base: CGImage) throws -> CGImage {
+    private func crop(_ image: CGImage) throws -> [UInt8] {
+        try Canvas.bytes(try #require(image.cropping(to: CGRect(x: area.start.x, y: area.start.y, width: area.end.x - area.start.x, height: area.end.y - area.start.y))))
+    }
+
+    private func render(_ kind: AnnotationItem.Kind, _ mode: AnnotationItem.FilterMode, seed: UInt32, on base: CGImage) throws -> CGImage {
         var document = AnnotationDocument(image: base, scale: 1)
-        document.items = [AnnotationItem(id: id, kind: kind, start: area.start, end: area.end, filterMode: mode)]
+        document.items = [AnnotationItem(kind: kind, start: area.start, end: area.end, filterMode: mode, noiseSeed: seed)]
         return try #require(AnnotationRenderer.render(document, baseImage: base))
     }
 

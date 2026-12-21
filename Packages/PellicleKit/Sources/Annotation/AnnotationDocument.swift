@@ -102,7 +102,8 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public enum FilterMode: String, Codable, Sendable, CaseIterable {
         /// The plain filter, the look older documents were drawn with.
         case smooth
-        /// Detail is thrown away and the blocks jittered first, so the filter can't be reversed to read what was there.
+        /// The area becomes a pattern drawn from the item's random seed and the area's one mean colour, so nothing of
+        /// what was there is left in the exported image.
         case secure
     }
 
@@ -174,6 +175,8 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public var filterMode: FilterMode
     /// A highlighter band fitted to a line of text; nil sizes the band from the line width.
     public var bandHeight: CGFloat?
+    /// The random seed a secure pixelate or blur draws its pattern from, made when the item is.
+    public var noiseSeed: UInt32?
 
     public init(
         id: UUID = UUID(), kind: Kind, start: CGPoint = .zero, end: CGPoint = .zero, points: [CGPoint] = [],
@@ -182,7 +185,7 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         arrowStyle: ArrowStyle = .standard, control: CGPoint? = nil, dash: LineDash = .solid,
         textStyle: TextStyle = .shadowed, fontWeight: TextWeight = .bold, textAlignment: TextAlignment = .left,
         counterStyle: CounterStyle = .filled, counterFormat: CounterFormat = .numbers,
-        filterMode: FilterMode = .smooth, bandHeight: CGFloat? = nil
+        filterMode: FilterMode = .smooth, bandHeight: CGFloat? = nil, noiseSeed: UInt32? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -205,12 +208,19 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         self.counterFormat = counterFormat
         self.filterMode = filterMode
         self.bandHeight = bandHeight
+        self.noiseSeed = noiseSeed
+    }
+
+    /// A fresh seed for a secure filter, from the system's random source.
+    public static func makeNoiseSeed() -> UInt32 {
+        var generator = SystemRandomNumberGenerator()
+        return UInt32.random(in: .min ... .max, using: &generator)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, start, end, points, color, lineWidth, filled, cornerRadius, text, fontSize
         case arrowStyle, control, dash, textStyle, fontWeight, textAlignment, counterStyle, counterFormat
-        case filterMode, bandHeight
+        case filterMode, bandHeight, noiseSeed
     }
 
     private enum LegacyKeys: String, CodingKey {
@@ -249,6 +259,7 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         // A style or mode this build doesn't know falls back instead of dropping the item.
         filterMode = (try? container.decodeIfPresent(FilterMode.self, forKey: .filterMode)) ?? .smooth
         bandHeight = try container.decodeIfPresent(CGFloat.self, forKey: .bandHeight)
+        noiseSeed = try? container.decodeIfPresent(UInt32.self, forKey: .noiseSeed)
     }
 
     public var rect: CGRect {

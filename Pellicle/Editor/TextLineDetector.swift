@@ -6,9 +6,9 @@ nonisolated enum TextLineDetector {
     /// Line boxes in document points, top-left origin, for an image shown at `size` points.
     static func lines(in image: CGImage, size: CGSize) -> [CGRect] {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        // Only the line boxes matter here, and the fast reader finds them in a fraction of the time.
+        request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
-        request.automaticallyDetectsLanguage = true
         do {
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         } catch {

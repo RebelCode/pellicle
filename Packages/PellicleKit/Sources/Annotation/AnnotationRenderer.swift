@@ -654,31 +654,35 @@ public enum AnnotationRenderer {
         let pixels = pixelRect(pointRect, scale: scale).intersection(CGRect(x: 0, y: 0, width: current.width, height: current.height))
         guard !pixels.isEmpty else { return }
         let patch: CGImage?
-        let secure = item.filterMode == .secure
-        let noise = secure ? NoiseGenerator(seed: item.id) : nil
-        if item.kind == .pixelate {
-            patch = current.cropping(to: pixels).flatMap { pixelated($0, block: max(4, (item.lineWidth * 2.5 + 6) * scale), noise: noise) }
-        } else {
+        if item.filterMode == .secure {
+            // Nothing from the pixels underneath reaches the output but their one mean colour: the blocks are a
+            // pattern drawn from the item's own random seed, so there's nothing in them to reverse.
             let radius = (item.lineWidth * 2 + 8) * scale
-            let filter = CIFilter(name: "CIGaussianBlur")
-            filter?.setValue(radius, forKey: kCIInputRadiusKey)
-            if let noise {
-                // The area and a margin the blur reaches into are cut into jittered blocks first, so no trace of the
-                // original detail is left for a deblur to bring back.
-                let reach = (radius * 2).rounded(.up)
-                let area = pixels.insetBy(dx: -reach, dy: -reach).intersection(CGRect(x: 0, y: 0, width: current.width, height: current.height))
-                let mosaic = current.cropping(to: area).flatMap { pixelated($0, block: max(3, radius * 0.45), noise: noise) }
-                filter?.setValue(mosaic.map { CIImage(cgImage: $0).clampedToExtent() }, forKey: kCIInputImageKey)
-                let inside = CGRect(x: pixels.minX - area.minX, y: area.maxY - pixels.maxY, width: pixels.width, height: pixels.height)
-                patch = mosaic == nil ? nil : filter?.outputImage.flatMap {
-                    ciContext.createCGImage($0, from: inside, format: .RGBA8, colorSpace: current.colorSpace)
-                }
+            let block = item.kind == .pixelate ? max(4, (item.lineWidth * 2.5 + 6) * scale) : max(3, radius * 0.45)
+            let pattern = current.cropping(to: pixels).flatMap { patch in
+                securePattern(width: patch.width, height: patch.height, block: block, mean: meanColor(of: patch), seed: item.noiseSeed ?? 0, colorSpace: colorSpace(for: patch))
+            }
+            if item.kind == .pixelate {
+                patch = pattern
             } else {
-                let bottomLeft = CGRect(x: pixels.minX, y: CGFloat(imageHeight) - pixels.maxY, width: pixels.width, height: pixels.height)
-                filter?.setValue(CIImage(cgImage: current).clampedToExtent(), forKey: kCIInputImageKey)
-                patch = filter?.outputImage.flatMap {
-                    ciContext.createCGImage($0, from: bottomLeft, format: .RGBA8, colorSpace: current.colorSpace)
+                let filter = CIFilter(name: "CIGaussianBlur")
+                filter?.setValue(radius, forKey: kCIInputRadiusKey)
+                filter?.setValue(pattern.map { CIImage(cgImage: $0).clampedToExtent() }, forKey: kCIInputImageKey)
+                patch = pattern.flatMap { pattern in
+                    filter?.outputImage.flatMap {
+                        ciContext.createCGImage($0, from: CGRect(x: 0, y: 0, width: pattern.width, height: pattern.height), format: .RGBA8, colorSpace: current.colorSpace)
+                    }
                 }
+            }
+        } else if item.kind == .pixelate {
+            patch = current.cropping(to: pixels).flatMap { pixelated($0, block: max(4, (item.lineWidth * 2.5 + 6) * scale)) }
+        } else {
+            let bottomLeft = CGRect(x: pixels.minX, y: CGFloat(imageHeight) - pixels.maxY, width: pixels.width, height: pixels.height)
+            let filter = CIFilter(name: "CIGaussianBlur")
+            filter?.setValue(CIImage(cgImage: current).clampedToExtent(), forKey: kCIInputImageKey)
+            filter?.setValue((item.lineWidth * 2 + 8) * scale, forKey: kCIInputRadiusKey)
+            patch = filter?.outputImage.flatMap {
+                ciContext.createCGImage($0, from: bottomLeft, format: .RGBA8, colorSpace: current.colorSpace)
             }
         }
         guard let patch else { return }
@@ -694,10 +698,8 @@ public enum AnnotationRenderer {
         context.restoreGState()
     }
 
-    /// Averages each block by shrinking the patch, then scales it back up without smoothing. With noise, each block's
-    /// shade is jittered and neighbouring blocks are swapped at random, so the blocks no longer give away the average
-    /// of what they cover.
-    private static func pixelated(_ image: CGImage, block: CGFloat, noise: NoiseGenerator? = nil) -> CGImage? {
+    /// Averages each block by shrinking the patch, then scales it back up without smoothing.
+    private static func pixelated(_ image: CGImage, block: CGFloat) -> CGImage? {
         let columns = max(1, Int((CGFloat(image.width) / block).rounded(.up)))
         let rows = max(1, Int((CGFloat(image.height) / block).rounded(.up)))
         let space = colorSpace(for: image)
@@ -709,36 +711,60 @@ public enum AnnotationRenderer {
             x: 0, y: CGFloat(rows) - CGFloat(image.height) * factor.height,
             width: CGFloat(image.width) * factor.width, height: CGFloat(image.height) * factor.height
         ))
-        if var noise { scramble(small, columns: columns, rows: rows, noise: &noise) }
         guard let tiny = small.makeImage(), let large = makeContext(width: image.width, height: image.height, colorSpace: space) else { return nil }
         large.interpolationQuality = .none
         large.draw(tiny, in: CGRect(x: 0, y: CGFloat(image.height) - coverage.height, width: coverage.width, height: coverage.height))
         return large.makeImage()
     }
 
-    /// How far a secure block's shade may move, out of 255.
-    static let blockJitter = 26
+    /// How far a secure block's shade moves from the mean, out of 255.
+    static let blockJitter = 44
 
-    private static func scramble(_ context: CGContext, columns: Int, rows: Int, noise: inout NoiseGenerator) {
-        guard let data = context.data else { return }
-        let bytes = data.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * rows)
-        let stride = context.bytesPerRow
+    /// The average colour of an image, premultiplied RGBA bytes, rounded.
+    static func meanColor(of image: CGImage) -> [UInt8] {
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: colorSpace(for: image), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn, width * height > 0 else { return [0, 0, 0, 255] }
+        var sums = [Int](repeating: 0, count: 4)
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            for channel in 0..<4 { sums[channel] += Int(bytes[index + channel]) }
+        }
+        let count = width * height
+        return sums.map { UInt8((Double($0) / Double(count)).rounded()) }
+    }
+
+    /// Blocks of the mean colour, each shaded and tinted by the seed alone.
+    static func securePattern(width: Int, height: Int, block: CGFloat, mean: [UInt8], seed: UInt32, colorSpace: CGColorSpace) -> CGImage? {
+        let columns = max(1, Int((CGFloat(width) / block).rounded(.up)))
+        let rows = max(1, Int((CGFloat(height) / block).rounded(.up)))
+        guard let small = makeContext(width: columns, height: rows, colorSpace: colorSpace), let data = small.data else { return nil }
+        var noise = NoiseGenerator(seed: UInt64(seed))
+        let bytes = data.bindMemory(to: UInt8.self, capacity: small.bytesPerRow * rows)
+        let alpha = Int(mean[3])
         for row in 0..<rows {
-            for column in 0..<columns where column + 1 < columns && noise.next(below: 4) == 0 {
-                let a = row * stride + column * 4
-                let b = a + 4
-                for channel in 0..<4 { swap(&bytes[a + channel], &bytes[b + channel]) }
-            }
             for column in 0..<columns {
-                let offset = row * stride + column * 4
-                let alpha = Int(bytes[offset + 3])
+                let offset = row * small.bytesPerRow + column * 4
                 let shade = noise.next(below: blockJitter * 2 + 1) - blockJitter
                 for channel in 0..<3 {
-                    let tint = noise.next(below: 9) - 4
-                    bytes[offset + channel] = UInt8(min(max(Int(bytes[offset + channel]) + shade + tint, 0), alpha))
+                    let tint = noise.next(below: 13) - 6
+                    bytes[offset + channel] = UInt8(min(max(Int(mean[channel]) + shade + tint, 0), alpha))
                 }
+                bytes[offset + 3] = UInt8(alpha)
             }
         }
+        guard let tiny = small.makeImage(), let large = makeContext(width: width, height: height, colorSpace: colorSpace) else { return nil }
+        large.interpolationQuality = .none
+        let coverage = CGSize(width: CGFloat(columns) * block, height: CGFloat(rows) * block)
+        large.draw(tiny, in: CGRect(x: 0, y: CGFloat(height) - coverage.height, width: coverage.width, height: coverage.height))
+        return large.makeImage()
     }
 
     private static func drawSpotlights(_ items: [AnnotationItem], bounds: CGRect, in context: CGContext) {

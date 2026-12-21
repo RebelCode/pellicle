@@ -1110,6 +1110,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// The crop draft and the guides it snapped to, for self-tests.
     var debugCrop: (draft: CGRect?, snapX: CGFloat?, snapY: CGFloat?) { (cropDraft, cropSnap.x, cropSnap.y) }
 
+    func debugShowCropGuide(x: CGFloat?, y: CGFloat?) {
+        cropSnap = (x, y)
+        needsDisplay = true
+    }
+
     /// Drags the crop box in document points, with Command held when free is set.
     func debugDragCrop(from start: CGPoint, to end: CGPoint, free: Bool = false) {
         func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {

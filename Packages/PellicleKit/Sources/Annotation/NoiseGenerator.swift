@@ -1,14 +1,9 @@
-import Foundation
-
-/// SplitMix64 seeded from an item's id, so a secure filter draws the same jitter every time the item is rendered.
+/// SplitMix64, so a secure filter draws the same pattern from the same stored seed every time it's rendered.
 struct NoiseGenerator {
     private var state: UInt64
 
-    init(seed: UUID) {
-        let bytes = seed.uuid
-        let high = [bytes.0, bytes.1, bytes.2, bytes.3, bytes.4, bytes.5, bytes.6, bytes.7].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        let low = [bytes.8, bytes.9, bytes.10, bytes.11, bytes.12, bytes.13, bytes.14, bytes.15].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        state = high ^ (low &* 0x9E37_79B9_7F4A_7C15)
+    init(seed: UInt64) {
+        state = seed &* 0x9E37_79B9_7F4A_7C15 ^ 0xD1B5_4A32_D192_ED03
     }
 
     mutating func nextRaw() -> UInt64 {

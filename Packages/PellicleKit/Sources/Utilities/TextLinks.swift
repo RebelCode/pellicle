@@ -6,6 +6,11 @@ public enum TextLinks {
         /// The link's place in the text, in UTF-16 units, as NSAttributedString counts them.
         public var range: NSRange
         public var url: URL
+
+        public init(range: NSRange, url: URL) {
+            self.range = range
+            self.url = url
+        }
     }
 
     public static func find(in text: String) -> [Link] {

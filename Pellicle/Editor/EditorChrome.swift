@@ -907,8 +907,8 @@ private struct FilterModePicker: View {
 
     private func help(_ mode: AnnotationItem.FilterMode) -> String {
         switch mode {
-        case .secure: "Secure: scrambles what's underneath so it can't be recovered"
-        case .smooth: kind == .blur ? "Smooth: a plain blur" : "Smooth: plain blocks"
+        case .secure: "Secure: covers the area with a pattern made from its average colour, so the exported image holds nothing of what was there. A Pellicle document keeps the original underneath so you can still edit it."
+        case .smooth: kind == .blur ? "Smooth: a soft blur of what's underneath" : "Smooth: blocks averaged from what's underneath"
         }
     }
 }
