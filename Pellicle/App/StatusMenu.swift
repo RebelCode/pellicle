@@ -31,7 +31,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             if group != .capture { menu.addItem(.separator()) }
             menu.addItem(.sectionHeader(title: group.title))
             // Pause lives in the recording menu the status item swaps in while a recording runs.
-            for binding in Hotkeys.bindings(in: group) where binding.name != .selfTimer && binding.name != .pauseRecording {
+            for binding in Hotkeys.bindings(in: group) where binding.name != .selfTimer && binding.name != .pauseRecording
+                && binding.name != .captureTextWithoutLineBreaks {
                 let item = menuItem(title: binding.title) {
                     AppCoordinator.shared.perform(binding.action, userInitiated: true)
                 }
@@ -155,12 +156,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         thumbnailsItem.title = quickAccess.count == 1 ? "1 Thumbnail" : "\(quickAccess.count) Thumbnails"
     }
 
-    /// One item per delay; the one picked last is ticked and carries the Self-Timer shortcut.
+    /// One item per delay, with the length set in Settings among them; the one picked last is ticked and carries
+    /// the Self-Timer shortcut. Other Length opens Settings, where any length up to 99 seconds can be typed.
     private func rebuildTimer() {
         timerMenu.removeAllItems()
         let current = SettingsStore.shared.selfTimerSeconds
-        for seconds in SelfTimer.choices {
-            let item = menuItem(title: "\(seconds) Seconds") {
+        for seconds in SelfTimer.choices(including: current) {
+            let item = menuItem(title: seconds == 1 ? "1 Second" : "\(seconds) Seconds") {
                 SettingsStore.shared.selfTimerSeconds = seconds
                 AppCoordinator.shared.perform(.selfTimer(seconds: seconds), userInitiated: true)
             }
@@ -168,6 +170,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             if seconds == current { item.setShortcut(for: .selfTimer) }
             timerMenu.addItem(item)
         }
+        timerMenu.addItem(.separator())
+        timerMenu.addItem(menuItem(title: "Other Length\u{2026}") {
+            AppCoordinator.shared.activate(if: true)
+            SettingsWindowController.show(tab: .capture)
+        })
     }
 
     private func rebuildRecent() {

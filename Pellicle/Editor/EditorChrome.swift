@@ -54,7 +54,7 @@ extension EditorTool {
         case .counter: "Each click places the next number"
         case .spotlight: "Dims everything outside the box"
         case .blackout: "Covers the area with a solid box"
-        case .crop: "Return applies, Esc cancels"
+        case .crop: "Edges snap to the image, hold ⌘ to drag freely"
         case .text, .pen, .pixelate, .blur: nil
         }
     }
@@ -80,6 +80,7 @@ extension AnnotationItem.Kind {
         case .blur: "Blur"
         case .spotlight: "Spotlight"
         case .blackout: "Redact"
+        case .image: "Image"
         }
     }
 
@@ -87,9 +88,11 @@ extension AnnotationItem.Kind {
         EditorTool.allCases.first { $0.kind == self } ?? .select
     }
 
-    var usesColor: Bool { self != .pixelate && self != .blur && self != .spotlight }
+    var usesColor: Bool { self != .pixelate && self != .blur && self != .spotlight && self != .image }
     var usesOpacity: Bool { usesColor && self != .blackout }
-    var usesSize: Bool { self != .spotlight && self != .blackout }
+    var usesSize: Bool { self != .spotlight && self != .blackout && self != .image }
+
+    var symbol: String { self == .image ? "photo" : tool.symbol }
 }
 
 // MARK: Shared controls
@@ -195,13 +198,119 @@ struct EditorToolsBar: View {
                         .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
                 }
             }
+            Button { model.showsResize.toggle() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                .buttonStyle(BarButtonStyle(isOn: model.showsResize || !model.document.isNativeSize))
+                .help("Resize Image (⌥⌘R)")
+                .accessibilityLabel("Resize Image")
+                .popover(isPresented: $model.showsResize, arrowEdge: .bottom) {
+                    ResizePanel(model: model)
+                }
         }
         .fixedSize()
     }
 }
 
+/// The export's size, typed in pixels or picked as a percentage; it changes the image that leaves the editor.
+struct ResizePanel: View {
+    @Bindable var model: EditorModel
+    @State private var width = 0
+    @State private var height = 0
+    @State private var keepsAspect = true
+
+    private var base: CGSize { model.framedPixelSize }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.md) {
+            Text("Resize Image")
+                .font(Design.Typography.emphasis.font)
+            HStack(spacing: Design.Space.sm) {
+                field("Width", value: $width) { model.setOutputScale(ImageResize.scale(width: CGFloat($0), base: base, current: model.document.outputScale, keepsAspect: keepsAspect)) }
+                Button { keepsAspect.toggle(); if keepsAspect { relink() } } label: {
+                    Image(systemName: keepsAspect ? "link" : "link.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(keepsAspect ? Color.accentColor : .secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 16)
+                .help(keepsAspect ? "Keeping the proportions" : "Width and height change separately")
+                .accessibilityLabel("Keep proportions")
+                .accessibilityAddTraits(keepsAspect ? .isSelected : [])
+                field("Height", value: $height) { model.setOutputScale(ImageResize.scale(height: CGFloat($0), base: base, current: model.document.outputScale, keepsAspect: keepsAspect)) }
+            }
+            GlyphPicker(
+                values: ImageResize.percentages, selection: ImageResize.percent(of: model.document.outputScale),
+                segmentWidth: nil, title: { "\($0)% of the original size" },
+                select: { model.setOutputScale(ImageResize.scale(percent: $0)); keepsAspect = true }
+            ) { percent in
+                Text("\(percent)%")
+                    .font(Design.Typography.label.font.monospacedDigit())
+            }
+            HStack(spacing: Design.Space.sm) {
+                Text("Original \(Dimensions.pixels(Int(base.width), Int(base.height))) px")
+                    .font(Design.Typography.caption.font)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: Design.Space.md)
+                if model.document.scale > 1 {
+                    Button("1x") {
+                        model.setOutputScale(ImageResize.standardResolution(pixelsPerPoint: model.document.scale))
+                        keepsAspect = true
+                    }
+                    .controlSize(.small)
+                    .help("Standard resolution: one pixel per point, the size it shows at on screen")
+                }
+                Button("Reset") {
+                    model.setOutputScale(CGSize(width: 1, height: 1))
+                    keepsAspect = true
+                }
+                .controlSize(.small)
+                .disabled(model.document.isNativeSize)
+            }
+        }
+        .padding(Design.Space.lg)
+        .frame(width: 284)
+        .onAppear(perform: sync)
+        .onChange(of: model.document.outputScale) { sync() }
+        .onChange(of: base) { sync() }
+    }
+
+    private func field(_ title: String, value: Binding<Int>, commit: @escaping (Int) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(Design.Typography.caption.font)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                TextField(title, value: value, format: .number.grouping(.never))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .font(Design.Typography.body.font.monospacedDigit())
+                    .frame(width: 84)
+                    .onSubmit { commit(value.wrappedValue) }
+                Text("px")
+                    .font(Design.Typography.label.font)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func sync() {
+        let pixels = ImageResize.pixels(base: base, scale: model.document.outputScale)
+        width = Int(pixels.width)
+        height = Int(pixels.height)
+        if ImageResize.percent(of: model.document.outputScale) == nil { keepsAspect = false }
+    }
+
+    /// Linking again brings the height back in proportion to the width.
+    private func relink() {
+        model.setOutputScale(ImageResize.scale(width: CGFloat(width), base: base, current: model.document.outputScale, keepsAspect: true))
+    }
+}
+
 struct EditorTrailingBar: View {
     @Bindable var model: EditorModel
+    let turn: (CanvasTurn) -> Void
     /// Opens the Share menu under the given view.
     let share: (NSView) -> Void
     @State private var shareAnchor = ShareAnchor()
@@ -219,6 +328,13 @@ struct EditorTrailingBar: View {
                 .accessibilityLabel("Redo")
                 .disabled(!model.canRedo)
             GroupDivider()
+            Button { model.showsCanvasPopover.toggle() } label: { Image(systemName: "crop.rotate") }
+                .buttonStyle(BarButtonStyle(isOn: model.showsCanvasPopover))
+                .help("Rotate, flip and expand the canvas")
+                .accessibilityLabel("Canvas")
+                .popover(isPresented: $model.showsCanvasPopover, arrowEdge: .bottom) {
+                    CanvasPopover(model: model, turn: turn)
+                }
             Button { toggle(.beautify) } label: { Image(systemName: "photo.artframe") }
                 .buttonStyle(BarButtonStyle(isOn: model.sidebar == .beautify))
                 .help("Background, padding and shadow")
@@ -379,6 +495,12 @@ private struct OptionsBar: View {
                 model.straightensHighlighter.toggle()
             }
             .help("Level strokes snap to a straight line")
+            OptionChip(title: "Fit to Text", symbol: "arrow.up.and.down.text.horizontal", isOn: model.fitsHighlighterToText) {
+                model.fitsHighlighterToText.toggle()
+                if model.fitsHighlighterToText { model.prepareTextLines() }
+            }
+            .help("A straight stroke over text takes the height of the line under it")
+            .disabled(!model.straightensHighlighter)
         case .blackout:
             divider
             CornerPicker(model: model)
@@ -386,11 +508,15 @@ private struct OptionsBar: View {
         case .pixelate, .blur:
             divider
             CornerPicker(model: model)
+            divider
+            FilterModePicker(model: model, kind: kind)
         case .spotlight:
             CornerPicker(model: model)
             hint("Drag over the part to keep bright.")
         case .pen:
             EmptyView()
+        case .image:
+            hint("Drag a corner to resize, hold Shift to stretch.")
         }
     }
 }
@@ -443,12 +569,11 @@ private struct Swatch: View {
 private struct CustomColorWell: View {
     @Bindable var model: EditorModel
     let size: CGFloat
-    @State private var showsPopover = false
 
     private var isCustom: Bool { !PaletteColor.presets.contains { $0.color.sameHue(as: model.displayColor) } }
 
     var body: some View {
-        Button { showsPopover.toggle() } label: {
+        Button { model.showsColorPopover.toggle() } label: {
             ZStack {
                 Circle()
                     .strokeBorder(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red], center: .center), lineWidth: 2.5)
@@ -466,7 +591,7 @@ private struct CustomColorWell: View {
         .buttonStyle(.plain)
         .help("More colors and opacity")
         .accessibilityLabel("More colors and opacity")
-        .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
+        .popover(isPresented: $model.showsColorPopover, arrowEdge: .bottom) {
             ColorPopover(model: model)
         }
     }
@@ -504,6 +629,7 @@ private struct ColorPopover: View {
                     }
                 }
             }
+            SavedColorsSection(model: model)
             if !model.recentColors.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Recent").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -533,6 +659,222 @@ private struct ColorPopover: View {
         }
         .padding(14)
         .frame(width: 300)
+    }
+}
+
+/// Colours the user keeps, with a button that saves the current one. Right-click a saved colour to remove it.
+private struct SavedColorsSection: View {
+    @Bindable var model: EditorModel
+
+    private var current: RGBAColor { model.displayColor.withAlpha(1) }
+    private var isSaved: Bool { SavedColors.contains(current, in: model.savedColors) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Saved").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 4), count: 9), alignment: .leading, spacing: 4) {
+                ForEach(model.savedColors, id: \.self) { color in
+                    Swatch(color: color, isSelected: model.displayColor.sameHue(as: color), size: 20, help: color.hexString) {
+                        model.pickPreset(color)
+                    }
+                    .contextMenu {
+                        Button("Remove Color") { model.removeSavedColor(color) }
+                    }
+                }
+                Button { model.saveColor(current) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [2.5, 2])))
+                        .padding(3)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaved)
+                .opacity(isSaved ? 0.4 : 1)
+                .help(isSaved ? "This color is saved" : "Save this color")
+                .accessibilityLabel("Save this color")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Saved colors")
+    }
+}
+
+/// A swatch for no colour: a checkerboard with a slash, for a transparent fill.
+private struct ClearSwatch: View {
+    let isSelected: Bool
+    let size: CGFloat
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Canvas { context, canvasSize in
+                let cell = canvasSize.width / 4
+                for row in 0..<4 {
+                    for column in 0..<4 where (row + column) % 2 == 0 {
+                        context.fill(Path(CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)), with: .color(.primary.opacity(0.16)))
+                    }
+                }
+                var slash = Path()
+                slash.move(to: CGPoint(x: canvasSize.width * 0.82, y: canvasSize.height * 0.18))
+                slash.addLine(to: CGPoint(x: canvasSize.width * 0.18, y: canvasSize.height * 0.82))
+                context.stroke(slash, with: .color(Color(nsColor: .systemRed)), lineWidth: 1.5)
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+            .frame(width: size, height: size)
+            .scaleEffect(isHovering && !isSelected ? 1.1 : 1)
+            .padding(3)
+            .overlay(Circle().strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2))
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help("Transparent")
+        .accessibilityLabel("Transparent")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// One of several options that can each be on, in a segment track: on ones sit on a raised knob.
+private struct SideToggle: View {
+    let title: String
+    let isOn: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(Design.Typography.label.font)
+                .foregroundStyle(Color.primary.opacity(isOn ? 1 : Design.Segment.idleAlpha))
+                .frame(maxWidth: .infinity)
+                .frame(height: Design.ControlHeight.mini)
+                .background {
+                    if isOn {
+                        SegmentKnob()
+                    } else if isHovering {
+                        RoundedRectangle(cornerRadius: Design.Segment.knobRadius, style: .continuous)
+                            .fill(Color.primary.opacity(Design.IconButton.hoverAlpha))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .animation(.snappy(duration: 0.18), value: isOn)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// Rotate and flip the whole picture, and add room around it.
+private struct CanvasPopover: View {
+    @Bindable var model: EditorModel
+    let turn: (CanvasTurn) -> Void
+    @State private var sides: Set<Side> = Set(Side.allCases)
+
+    enum Side: String, CaseIterable {
+        case top, bottom, left, right
+
+        var title: String { rawValue.capitalized }
+    }
+
+    private var padding: CanvasPadding { model.document.canvasPadding }
+    private var amount: CGFloat { max(padding.top, padding.bottom, padding.left, padding.right) }
+    /// White and ink first, as the usual canvas colours, then the rest of the palette and the saved colours.
+    private var fills: [(color: RGBAColor, name: String)] {
+        let palette = PaletteColor.presets.suffix(2) + PaletteColor.presets.dropLast(2)
+        let saved = model.savedColors.filter { color in !palette.contains { $0.color.isClose(to: color) } }
+        return palette.map { ($0.color, $0.name) } + saved.map { ($0, $0.hexString) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.lg) {
+            SidebarSection(title: "Rotate and flip") {
+                HStack(spacing: 0) {
+                    turnButton(.rotateLeft, "rotate.left", "Rotate Left (⌘L)")
+                    turnButton(.rotateRight, "rotate.right", "Rotate Right (⌘R)")
+                    turnButton(.flipHorizontal, "arrow.left.and.right.righttriangle.left.righttriangle.right", "Flip Horizontal")
+                    turnButton(.flipVertical, "arrow.up.and.down.righttriangle.up.righttriangle.down", "Flip Vertical")
+                }
+                .segmentTrack()
+            }
+            SidebarSection(title: "Expand canvas") {
+                SliderRow(
+                    value: Double(amount), range: 0...400, unit: " pt",
+                    set: { apply(amount: CGFloat($0), live: true) },
+                    editingChanged: { editing in if !editing { model.endLiveChange() } }
+                )
+                HStack(spacing: 0) {
+                    ForEach(Side.allCases, id: \.self) { side in
+                        SideToggle(title: side.title, isOn: sides.contains(side)) { toggle(side) }
+                            .help(sides.contains(side) ? "Stop adding room on the \(side.rawValue)" : "Add room on the \(side.rawValue)")
+                    }
+                }
+                .segmentTrack()
+            }
+            SidebarSection(title: "Fill") {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 3), count: 10), alignment: .leading, spacing: 3) {
+                    ClearSwatch(isSelected: model.document.canvasFill == nil, size: 18) { model.setCanvasFill(nil) }
+                    ForEach(fills, id: \.color) { fill in
+                        Swatch(color: fill.color, isSelected: model.document.canvasFill == fill.color, size: 18, help: fill.name) {
+                            model.setCanvasFill(fill.color)
+                        }
+                    }
+                }
+                .disabled(padding.isZero)
+                .opacity(padding.isZero ? 0.45 : 1)
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+        .onAppear { syncSides() }
+    }
+
+    private func turnButton(_ value: CanvasTurn, _ symbol: String, _ help: String) -> some View {
+        Button { turn(value) } label: {
+            Image(systemName: symbol)
+                .font(Design.IconButton.Size.small.symbolFont)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(IconButtonStyle(size: .mini))
+        .help(help)
+        .accessibilityLabel(String(help.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces))
+    }
+
+    private func syncSides() {
+        let added = Side.allCases.filter { side in
+            switch side {
+            case .top: padding.top > 0
+            case .bottom: padding.bottom > 0
+            case .left: padding.left > 0
+            case .right: padding.right > 0
+            }
+        }
+        if !added.isEmpty { sides = Set(added) }
+    }
+
+    private func toggle(_ side: Side) {
+        if sides.contains(side) {
+            guard sides.count > 1 else { return }
+            sides.remove(side)
+        } else {
+            sides.insert(side)
+        }
+        if amount > 0 { apply(amount: amount, live: false) }
+    }
+
+    private func apply(amount: CGFloat, live: Bool) {
+        model.setCanvasPadding(CanvasPadding(
+            top: sides.contains(.top) ? amount : 0, left: sides.contains(.left) ? amount : 0,
+            bottom: sides.contains(.bottom) ? amount : 0, right: sides.contains(.right) ? amount : 0
+        ), live: live)
     }
 }
 
@@ -785,6 +1127,48 @@ private struct TextStylePicker: View {
     }
 }
 
+/// Secure jitters and scrambles what's underneath so it can't be recovered; smooth is the plain filter.
+private struct FilterModePicker: View {
+    @Bindable var model: EditorModel
+    let kind: AnnotationItem.Kind
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.FilterMode.allCases, selection: model.filterMode, segmentWidth: nil,
+            title: help, select: model.setFilterMode
+        ) { mode in
+            Label(mode.title, systemImage: mode.symbol)
+                .labelStyle(.titleAndIcon)
+                .font(Design.Typography.label.font)
+                .padding(.horizontal, Design.Space.sm)
+        }
+        .fixedSize()
+    }
+
+    private func help(_ mode: AnnotationItem.FilterMode) -> String {
+        switch mode {
+        case .secure: "Secure: covers the area with a pattern made from its average colour, so the exported image holds nothing of what was there. A Pellicle document keeps the original underneath so you can still edit it."
+        case .smooth: kind == .blur ? "Smooth: a soft blur of what's underneath" : "Smooth: blocks averaged from what's underneath"
+        }
+    }
+}
+
+extension AnnotationItem.FilterMode {
+    var title: String {
+        switch self {
+        case .secure: "Secure"
+        case .smooth: "Smooth"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .secure: "lock.fill"
+        case .smooth: "drop"
+        }
+    }
+}
+
 private struct WeightPicker: View {
     @Bindable var model: EditorModel
 
@@ -1014,6 +1398,25 @@ private struct TextStyleGlyph: View {
                 LetterShape().fill()
             }
             .frame(width: 14, height: 14)
+        case .marker:
+            ZStack {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(.foreground.opacity(0.38))
+                    .frame(width: 20, height: 9)
+                    .offset(y: 2)
+                LetterShape(size: 12).fill()
+            }
+            .frame(width: 20, height: 15)
+        case .boxed:
+            RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous)
+                .strokeBorder(lineWidth: 1.4)
+                .frame(width: 20, height: 15)
+                .overlay(LetterShape(size: 10).fill().frame(width: 12, height: 12))
+        case .caption:
+            RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous)
+                .fill(.foreground.opacity(0.3))
+                .frame(width: 20, height: 15)
+                .overlay(LetterShape(size: 10).fill().frame(width: 12, height: 12))
         }
     }
 }
@@ -1079,6 +1482,9 @@ extension AnnotationItem.TextStyle {
         case .outlined: "Outlined"
         case .pill: "Label"
         case .shadowed: "Shadow"
+        case .marker: "Marker"
+        case .boxed: "Box"
+        case .caption: "Caption"
         }
     }
 }
@@ -1486,7 +1892,7 @@ private struct InspectorPanel: View {
 
     private var headerSymbol: String {
         if items.count > 1 { return "square.on.square" }
-        if let item = items.first { return item.kind.tool.symbol }
+        if let item = items.first { return item.kind.symbol }
         return model.tool.symbol
     }
 

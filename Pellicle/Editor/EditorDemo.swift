@@ -37,6 +37,27 @@ enum EditorDemo {
         return document
     }
 
+    /// The seven text styles in two columns, for checking the style picker.
+    static func textStyles(from base: AnnotationDocument) -> AnnotationDocument {
+        var document = base
+        let w = base.size.width
+        let h = base.size.height
+        let presets = PaletteColor.presets.map(\.color)
+        let font = max(20, (min(w, h) / 16).rounded())
+        let styles: [(AnnotationItem.TextStyle, RGBAColor, String)] = [
+            (.plain, presets[5], "Plain"), (.shadowed, presets[7], "Shadow"), (.outlined, presets[7], "Outlined"),
+            (.pill, presets[0], "Label"), (.marker, presets[2], "Marker"), (.boxed, presets[4], "Box"), (.caption, presets[2], "Caption"),
+        ]
+        document.items = styles.enumerated().map { index, entry in
+            let column = CGFloat(index / 4), row = CGFloat(index % 4)
+            return AnnotationItem(
+                kind: .text, start: CGPoint(x: w * (0.08 + column * 0.45), y: h * (0.1 + row * 0.21)),
+                color: entry.1, text: entry.2, fontSize: font, textStyle: entry.0
+            )
+        }
+        return document
+    }
+
     /// Every arrow, text and counter style side by side, for checking the style options.
     static func styles(from base: AnnotationDocument) -> AnnotationDocument {
         var document = base

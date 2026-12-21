@@ -50,7 +50,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private let handleRadius = Design.Handle.diameter / 2
     /// The crop box's width over height while an aspect is chosen, set when it's picked so dragging never flips it.
     private var cropAspectValue: Double?
+    /// The edges the crop box is snapped to while it's dragged, in document points, drawn as guides.
+    private var cropSnap: (x: CGFloat?, y: CGFloat?) = (nil, nil)
     private let canvasMargin: CGFloat = 24
+    /// A picture is being dragged over the canvas.
+    private var isDropTarget = false
 
     init(model: EditorModel) {
         self.model = model
@@ -58,6 +62,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         clipsToBounds = true
         model.onCanvasChange = { [weak self] in self?.needsDisplay = true }
         model.onToolChange = { [weak self] old in self?.toolChanged(from: old) }
+        registerForDraggedTypes([.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
     }
 
     @available(*, unavailable)
@@ -96,7 +101,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private var content: (size: CGSize, imageOffset: CGPoint, visibleOrigin: CGPoint) {
         let document = model.document
-        if model.tool == .crop { return (document.size, .zero, .zero) }
+        if model.tool == .crop { return (document.canvasRect.size, .zero, document.canvasRect.origin) }
         let layout = AnnotationRenderer.layout(for: document)
         return (layout.canvasSize, layout.imageRect.origin, document.visibleRect.origin)
     }
@@ -282,6 +287,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             image.draw(in: g.contentRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: interpolation.rawValue])
         }
 
+        if isDropTarget { drawDropTarget(g) }
         if model.tool == .crop {
             drawCropOverlay(g)
             return
@@ -379,8 +385,18 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         NSBezierPath(ovalIn: rect.insetBy(dx: 1.75, dy: 1.75)).fill()
     }
 
+    private func drawDropTarget(_ g: Geometry) {
+        let rect = g.contentRect.insetBy(dx: -3, dy: -3)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Design.Radius.sm, yRadius: Design.Radius.sm)
+        path.lineWidth = 3
+        NSColor.controlAccentColor.setStroke()
+        path.stroke()
+        NSColor.controlAccentColor.withAlphaComponent(0.08).setFill()
+        g.contentRect.fill(using: .sourceOver)
+    }
+
     private func drawCropOverlay(_ g: Geometry) {
-        let crop = cropDraft ?? model.document.bounds
+        let crop = cropDraft ?? model.document.canvasRect
         let rect = viewRect(crop, g)
         let dim = NSBezierPath(rect: g.contentRect)
         dim.append(NSBezierPath(rect: rect))
@@ -405,6 +421,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         border.lineWidth = 1.5
         NSColor.white.setStroke()
         border.stroke()
+        drawCropGuides(g)
         for (_, point) in boxHandles(crop) {
             drawHandle(at: viewPoint(point, g))
         }
@@ -421,6 +438,26 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let radius = Design.Radius.capsule(height: height)
         NSBezierPath(roundedRect: pill, xRadius: radius, yRadius: radius).fill()
         (label as NSString).draw(at: CGPoint(x: pill.minX + Design.Space.md, y: (pill.midY - size.height / 2).rounded()), withAttributes: attributes)
+    }
+
+    /// The edges the crop box has snapped to, as lines across the image.
+    private func drawCropGuides(_ g: Geometry) {
+        guard cropSnap.x != nil || cropSnap.y != nil else { return }
+        let image = g.contentRect
+        let guide = NSBezierPath()
+        if let x = cropSnap.x {
+            let viewX = viewPoint(CGPoint(x: x, y: 0), g).x.rounded() + 0.5
+            guide.move(to: CGPoint(x: viewX, y: image.minY))
+            guide.line(to: CGPoint(x: viewX, y: image.maxY))
+        }
+        if let y = cropSnap.y {
+            let viewY = viewPoint(CGPoint(x: 0, y: y), g).y.rounded() + 0.5
+            guide.move(to: CGPoint(x: image.minX, y: viewY))
+            guide.line(to: CGPoint(x: image.maxX, y: viewY))
+        }
+        guide.lineWidth = 1
+        NSColor.controlAccentColor.setStroke()
+        guide.stroke()
     }
 
     // MARK: Handles and hit testing
@@ -441,7 +478,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return [(.start, item.start), (.end, item.end), (.control, ArrowGeometry.curveMidpoint(item))]
         case .line:
             return [(.start, item.start), (.end, item.end)]
-        case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout:
+        case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout, .image:
             return boxHandles(item.rect)
         case .pen, .highlighter:
             return boxHandles(AnnotationRenderer.pointsBounds(item.points))
@@ -534,13 +571,13 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
 
         if model.tool == .crop {
-            let crop = cropDraft ?? model.document.bounds
+            let crop = cropDraft ?? model.document.canvasRect
             if let handle = handle(at: location, in: boxHandles(crop), g) {
                 drag = .crop(handle, origin: point, original: crop)
             } else if crop.contains(point) {
                 drag = .crop(nil, origin: point, original: crop)
             } else {
-                let start = clamp(point, to: model.document.bounds)
+                let start = clamp(point, to: model.document.canvasRect)
                 drag = .crop(nil, origin: start, original: .null)
             }
             return
@@ -656,13 +693,24 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                     if rawStroke.isEmpty { rawStroke = item.points }
                     if shift {
                         item.points = [item.start, constrainAngle(from: item.start, to: point)]
+                        item.bandHeight = nil
                         return
                     }
                     if let last = rawStroke.last, hypot(point.x - last.x, point.y - last.y) >= 1.5 / g.zoom {
                         rawStroke.append(point)
                     }
-                    let snapped = model.straightensHighlighter ? HighlighterSnap.straightened(rawStroke, width: AnnotationRenderer.highlighterWidth(item)) : nil
-                    item.points = snapped ?? rawStroke
+                    var drawn = item
+                    drawn.bandHeight = nil
+                    let width = AnnotationRenderer.highlighterWidth(drawn)
+                    let snapped = model.straightensHighlighter ? HighlighterSnap.straightened(rawStroke, width: width) : nil
+                    if let snapped, model.fitsHighlighterToText, let lines = model.textLines,
+                       let fit = TextLineFit.fit(snapped, width: width, lines: lines) {
+                        item.points = fit.points
+                        item.bandHeight = fit.height
+                    } else {
+                        item.points = snapped ?? rawStroke
+                        item.bandHeight = nil
+                    }
                 default:
                     item.end = shift ? constrainSquare(from: item.start, to: point) : point
                 }
@@ -690,19 +738,60 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 item = resized(original, handle: handle, to: point, shift: shift, snap: 6 / g.zoom)
             }
         case .crop(let handle, let origin, let original):
-            let bounds = model.document.bounds
+            let bounds = model.document.canvasRect
+            // Command drags freely; otherwise edges pull onto the image's own edges and the annotations'.
+            let guides = event.modifierFlags.contains(.command) ? (x: [], y: []) : cropGuides()
+            let reach = 6 / g.zoom
+            cropSnap = (nil, nil)
+            func snapX(_ value: CGFloat) -> CGFloat {
+                guard let guide = EdgeSnap.nearest(value, in: guides.x, within: reach) else { return value }
+                cropSnap.x = guide
+                return guide
+            }
+            func snapY(_ value: CGFloat) -> CGFloat {
+                guard let guide = EdgeSnap.nearest(value, in: guides.y, within: reach) else { return value }
+                cropSnap.y = guide
+                return guide
+            }
             var rect: CGRect
             if original.isNull {
-                rect = SelectionGeometry.drawn(from: origin, to: point, aspect: cropAspectValue, fromCenter: false, within: bounds)
+                var corner = point
+                if cropAspectValue == nil {
+                    corner = CGPoint(x: snapX(point.x), y: snapY(point.y))
+                } else if let guide = EdgeSnap.nearest(point.x, in: guides.x, within: reach) {
+                    // A locked shape follows one edge; the other side comes from the aspect.
+                    corner.x = guide
+                    cropSnap.x = guide
+                }
+                rect = SelectionGeometry.drawn(from: origin, to: corner, aspect: cropAspectValue, fromCenter: false, within: bounds)
             } else if let handle, let aspect = cropAspectValue, case .box(let fx, let fy) = handle {
+                var grabbed = point
+                if fx != 0.5, let guide = EdgeSnap.nearest(point.x, in: guides.x, within: reach) {
+                    grabbed.x = guide
+                    cropSnap.x = guide
+                } else if fy != 0.5, let guide = EdgeSnap.nearest(point.y, in: guides.y, within: reach) {
+                    grabbed.y = guide
+                    cropSnap.y = guide
+                }
                 let grip = ResizeHandle(x: fx == 0 ? .min : fx == 1 ? .max : nil, y: fy == 0 ? .min : fy == 1 ? .max : nil)
-                rect = SelectionGeometry.resized(original, handle: grip, to: point, aspect: aspect, fromCenter: false, within: bounds)
-            } else if let handle {
-                rect = resizedRect(original, handle: handle, to: clamp(point, to: bounds))
+                rect = SelectionGeometry.resized(original, handle: grip, to: grabbed, aspect: aspect, fromCenter: false, within: bounds)
+            } else if let handle, case .box(let fx, let fy) = handle {
+                var grabbed = clamp(point, to: bounds)
+                if fx != 0.5 { grabbed.x = snapX(grabbed.x) }
+                if fy != 0.5 { grabbed.y = snapY(grabbed.y) }
+                rect = resizedRect(original, handle: handle, to: grabbed)
             } else {
                 rect = original.offsetBy(dx: point.x - origin.x, dy: point.y - origin.y)
-                rect.origin.x = min(max(rect.minX, 0), bounds.width - rect.width)
-                rect.origin.y = min(max(rect.minY, 0), bounds.height - rect.height)
+                if let shift = EdgeSnap.shift(low: rect.minX, high: rect.maxX, guides: guides.x, within: reach) {
+                    rect.origin.x += shift.offset
+                    cropSnap.x = shift.guide
+                }
+                if let shift = EdgeSnap.shift(low: rect.minY, high: rect.maxY, guides: guides.y, within: reach) {
+                    rect.origin.y += shift.offset
+                    cropSnap.y = shift.guide
+                }
+                rect.origin.x = min(max(rect.minX, bounds.minX), bounds.maxX - rect.width)
+                rect.origin.y = min(max(rect.minY, bounds.minY), bounds.maxY - rect.height)
             }
             cropDraft = rect.intersection(bounds)
             needsDisplay = true
@@ -741,8 +830,10 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .resize:
             model.discardCheckpointIfUnchanged()
         case .crop:
+            cropSnap = (nil, nil)
+            needsDisplay = true
             if let draft = cropDraft, draft.width < 4 || draft.height < 4 {
-                cropDraft = model.document.crop ?? model.document.bounds
+                cropDraft = model.document.crop ?? model.document.canvasRect
                 needsDisplay = true
             }
         case .move(_, let originals, _, let duplicatedFrom):
@@ -784,6 +875,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         add("Send to Back", #selector(sendToBack(_:)), "[", [.command, .shift])
         menu.addItem(.separator())
         add("Select All", #selector(selectAll(_:)), "a")
+        menu.addItem(.separator())
+        add("Rotate Left", #selector(rotateLeft(_:)), "l")
+        add("Rotate Right", #selector(rotateRight(_:)), "r")
+        add("Flip Horizontal", #selector(flipHorizontal(_:)))
+        add("Flip Vertical", #selector(flipVertical(_:)))
         return menu
     }
 
@@ -795,6 +891,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case #selector(bringForward(_:)): model.canArrange(.forward)
         case #selector(sendBackward(_:)): model.canArrange(.backward)
         case #selector(sendToBack(_:)): model.canArrange(.back)
+        case #selector(rotateLeft(_:)), #selector(rotateRight(_:)), #selector(flipHorizontal(_:)), #selector(flipVertical(_:)): true
         default: !model.selectedIDs.isEmpty
         }
     }
@@ -809,6 +906,66 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     @objc func bringForward(_ sender: Any?) { model.arrangeSelection(.forward) }
     @objc func sendBackward(_ sender: Any?) { model.arrangeSelection(.backward) }
     @objc func sendToBack(_ sender: Any?) { model.arrangeSelection(.back) }
+    @objc func rotateLeft(_ sender: Any?) { turn(.rotateLeft) }
+    @objc func rotateRight(_ sender: Any?) { turn(.rotateRight) }
+    @objc func flipHorizontal(_ sender: Any?) { turn(.flipHorizontal) }
+    @objc func flipVertical(_ sender: Any?) { turn(.flipVertical) }
+
+    /// Turns the whole picture; a crop being drawn is applied first, so the box turns with the image.
+    func turn(_ turn: CanvasTurn) {
+        endTextEditing()
+        if model.tool == .crop { applyCrop() }
+        model.turn(turn)
+    }
+
+    // MARK: Dropping pictures
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let accepts = textView == nil && LayerPictures.canRead(sender.draggingPasteboard)
+        if accepts != isDropTarget {
+            isDropTarget = accepts
+            needsDisplay = true
+        }
+        return accepts ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        isDropTarget = false
+        needsDisplay = true
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        isDropTarget = false
+        needsDisplay = true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropTarget = false
+        needsDisplay = true
+        return insertImages(from: sender.draggingPasteboard, atWindowPoint: sender.draggingLocation)
+    }
+
+    /// Lays the pasteboard's pictures on the canvas where they were dropped, as image layers.
+    @discardableResult
+    func insertImages(from pasteboard: NSPasteboard, atWindowPoint location: NSPoint) -> Bool {
+        guard LayerPictures.canRead(pasteboard) else { return false }
+        if model.tool == .crop { applyCrop() }
+        let point = documentPoint(convert(location, from: nil), geometry)
+        LayerPictures.importImages(from: pasteboard) { [weak self] imported in
+            guard let self else { return }
+            guard !imported.isEmpty else {
+                HUD.show("Couldn't add that picture", symbol: "exclamationmark.triangle")
+                return
+            }
+            self.model.insertImageLayers(imported, at: point)
+            self.window?.makeFirstResponder(self)
+        }
+        return true
+    }
 
     /// snap is how close, in document points, the bend handle must come to the straight line to straighten the arrow.
     private func resized(_ original: AnnotationItem, handle: Handle, to point: CGPoint, shift: Bool, snap: CGFloat) -> AnnotationItem {
@@ -842,7 +999,9 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 }
             } else {
                 var rect = resizedRect(original.rect, handle: handle, to: point)
-                if shift, case .box(let fx, let fy) = handle, fx != 0.5, fy != 0.5 {
+                if item.kind == .image, !shift, case .box(let fx, let fy) = handle, fx != 0.5, fy != 0.5 {
+                    rect = keepingAspect(rect, of: original.rect, fx: fx, fy: fy)
+                } else if item.kind != .image, shift, case .box(let fx, let fy) = handle, fx != 0.5, fy != 0.5 {
                     let side = max(rect.width, rect.height)
                     rect = CGRect(
                         x: fx == 0 ? rect.maxX - side : rect.minX, y: fy == 0 ? rect.maxY - side : rect.minY,
@@ -854,6 +1013,15 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             }
         }
         return item
+    }
+
+    /// A picture dragged by a corner keeps its shape, growing from the opposite corner.
+    private func keepingAspect(_ rect: CGRect, of original: CGRect, fx: CGFloat, fy: CGFloat) -> CGRect {
+        guard original.width > 0, original.height > 0 else { return rect }
+        let factor = max(rect.width / original.width, rect.height / original.height, 4 / min(original.width, original.height))
+        let size = CGSize(width: original.width * factor, height: original.height * factor)
+        let anchor = CGPoint(x: fx == 0 ? original.maxX : original.minX, y: fy == 0 ? original.maxY : original.minY)
+        return CGRect(x: fx == 0 ? anchor.x - size.width : anchor.x, y: fy == 0 ? anchor.y - size.height : anchor.y, width: size.width, height: size.height)
     }
 
     private func resizedRect(_ rect: CGRect, handle: Handle, to point: CGPoint) -> CGRect {
@@ -964,7 +1132,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func toolChanged(from old: EditorTool) {
         if textView != nil { endTextEditing() }
         if model.tool == .crop {
-            cropDraft = model.document.crop?.standardized ?? model.document.bounds
+            cropDraft = model.document.crop?.standardized ?? model.document.canvasRect
             model.cropAspect = .free
             cropAspectValue = nil
         } else if old == .crop {
@@ -978,8 +1146,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     func applyCrop() {
         guard model.tool == .crop, let draft = cropDraft else { return }
         let rect = CGRect(x: draft.minX.rounded(), y: draft.minY.rounded(), width: draft.width.rounded(), height: draft.height.rounded())
-            .intersection(model.document.bounds)
-        let crop: CGRect? = rect == model.document.bounds || rect.width < 1 || rect.height < 1 ? nil : rect
+            .intersection(model.document.canvasRect)
+        let crop: CGRect? = rect == model.document.canvasRect || rect.width < 1 || rect.height < 1 ? nil : rect
         if crop != model.document.crop {
             model.checkpoint()
             model.document.crop = crop
@@ -995,7 +1163,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Reshapes the crop box to the aspect around its centre, as large as the image allows.
     func setCropAspect(_ aspect: CropAspect) {
         guard model.tool == .crop else { return }
-        let bounds = model.document.bounds
+        let bounds = model.document.canvasRect
         let draft = cropDraft ?? bounds
         model.cropAspect = aspect
         cropAspectValue = switch aspect {
@@ -1010,6 +1178,59 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         needsDisplay = true
     }
+
+    /// Where crop edges snap: the image's sides and middle, its own edges once they're found, and every annotation's sides.
+    private func cropGuides() -> (x: [CGFloat], y: [CGFloat]) {
+        let bounds = model.document.bounds
+        let canvas = model.document.canvasRect
+        var x: [CGFloat] = [0, bounds.midX, bounds.width, canvas.minX, canvas.maxX]
+        var y: [CGFloat] = [0, bounds.midY, bounds.height, canvas.minY, canvas.maxY]
+        if let edges = model.imageEdges {
+            x += edges.vertical
+            y += edges.horizontal
+        }
+        for item in model.document.items {
+            let box = AnnotationRenderer.bounds(of: item)
+            guard !box.isNull, box.width > 0 || box.height > 0 else { continue }
+            x += [box.minX, box.maxX]
+            y += [box.minY, box.maxY]
+        }
+        return (x, y)
+    }
+
+    #if DEBUG
+    /// The crop draft and the guides it snapped to, for self-tests.
+    var debugCrop: (draft: CGRect?, snapX: CGFloat?, snapY: CGFloat?) { (cropDraft, cropSnap.x, cropSnap.y) }
+
+    func debugShowCropGuide(x: CGFloat?, y: CGFloat?) {
+        cropSnap = (x, y)
+        needsDisplay = true
+    }
+
+    /// Drags the crop box in document points, with Command held when free is set.
+    func debugDragCrop(from start: CGPoint, to end: CGPoint, free: Bool = false) {
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: debugWindowPoint(forDocument: point), modifierFlags: free ? [.command] : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+        }
+        mouseDown(with: event(.leftMouseDown, start))
+        for step in 1...6 {
+            let t = CGFloat(step) / 6
+            mouseDragged(with: event(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)))
+        }
+    }
+
+    func debugEndCropDrag(at point: CGPoint) {
+        mouseUp(with: NSEvent.mouseEvent(
+            with: .leftMouseUp, location: debugWindowPoint(forDocument: point), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1
+        )!)
+    }
+    #endif
 
     /// Debug hook so the crop overlay can be shown with a chosen rect.
     func setCropDraft(_ rect: CGRect) {
@@ -1072,11 +1293,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if let storage = textView.textStorage {
             storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
         }
-        let caret = item.textStyle == .pill || item.textStyle == .outlined ? AnnotationRenderer.contrastingColor(for: item.color) : item.color
+        let caret = item.textStyle == .outlined ? AnnotationRenderer.contrastingColor(for: item.color) : AnnotationRenderer.textInkColor(of: item)
         textView.insertionPointColor = NSColor(cgColor: caret.withAlpha(1).cgColor)
         textView.selectedTextAttributes = [.backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.28)]
         container.layer?.backgroundColor = NSColor.clear.cgColor
-        container.layer?.borderWidth = item.textStyle == .pill ? 0 : 1
+        container.layer?.borderWidth = item.textStyle.hasPlate ? 0 : 1
         container.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
         repositionTextEditor()
     }
@@ -1088,7 +1309,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         item.text = textView.string
         let box = viewRect(AnnotationRenderer.textBounds(of: item), g)
         container.frame = box.insetBy(dx: 0, dy: 0)
-        container.layer?.cornerRadius = item.textStyle == .pill ? min(box.height / 2, item.fontSize * 0.5 * g.zoom) : 3
+        container.layer?.cornerRadius = item.textStyle.hasPlate ? AnnotationRenderer.plateRadius(of: item, box: AnnotationRenderer.textBounds(of: item)) * g.zoom : 3
         let insets = AnnotationRenderer.textInsets(fontSize: item.fontSize)
         textView.textContainerInset = NSSize(width: insets.width * g.zoom, height: insets.height * g.zoom)
         textView.frame = container.bounds
