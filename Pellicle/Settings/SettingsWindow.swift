@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable {
-    case general, shortcuts, capture, quickAccess, recording, history
+    case general, shortcuts, capture, quickAccess, recording, history, upload
 
     var title: String {
         switch self {
@@ -12,6 +12,7 @@ enum SettingsTab: String, CaseIterable {
         case .quickAccess: "Quick Access"
         case .recording: "Recording"
         case .history: "History"
+        case .upload: "Upload"
         }
     }
 
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable {
         case .quickAccess: "square.stack"
         case .recording: "record.circle"
         case .history: "clock.arrow.circlepath"
+        case .upload: Design.Symbol.upload
         }
     }
 
@@ -40,6 +42,7 @@ enum SettingsTab: String, CaseIterable {
         case .quickAccess: QuickAccessPane()
         case .recording: RecordingPane()
         case .history: HistoryPane()
+        case .upload: UploadPane()
         }
     }
 }

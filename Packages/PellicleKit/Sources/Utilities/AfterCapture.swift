@@ -1,6 +1,6 @@
 /// One action a capture shortcut asks for in place of the after-capture settings.
 public enum AfterCaptureAction: String, CaseIterable, Sendable {
-    case copy, save, annotate, pin
+    case copy, save, annotate, pin, upload
 }
 
 /// The after-capture settings for one kind of capture. Recordings ignore annotate and pin.
@@ -10,18 +10,21 @@ public struct AfterCaptureChoices: Equatable, Sendable {
     public var save: Bool
     public var annotate: Bool
     public var pin: Bool
+    /// Upload to the person's own storage and copy the link.
+    public var upload: Bool
 
-    public init(showQuickAccess: Bool = false, copy: Bool = false, save: Bool = false, annotate: Bool = false, pin: Bool = false) {
+    public init(showQuickAccess: Bool = false, copy: Bool = false, save: Bool = false, annotate: Bool = false, pin: Bool = false, upload: Bool = false) {
         self.showQuickAccess = showQuickAccess
         self.copy = copy
         self.save = save
         self.annotate = annotate
         self.pin = pin
+        self.upload = upload
     }
 
-    /// True when the capture would go nowhere: no thumbnail, no copy, no file, no editor and no pin.
+    /// True when the capture would go nowhere: no thumbnail, no copy, no file, no editor, no pin and no upload.
     public var keepsNothing: Bool {
-        !showQuickAccess && !copy && !save && !annotate && !pin
+        !showQuickAccess && !copy && !save && !annotate && !pin && !upload
     }
 }
 
@@ -32,6 +35,7 @@ public struct AfterCapturePlan: Equatable, Sendable {
     public var save = false
     public var annotate = false
     public var pin = false
+    public var upload = false
 
     /// The after-capture settings, or only `override` when the capture asked for one action.
     /// Recordings never open the editor or a pin.
@@ -42,6 +46,7 @@ public struct AfterCapturePlan: Equatable, Sendable {
             case .save: self.save = true
             case .annotate: self.annotate = !isVideo
             case .pin: self.pin = !isVideo
+            case .upload: self.upload = true
             }
         } else {
             self.showQuickAccess = showQuickAccess
@@ -64,6 +69,7 @@ public struct AfterCapturePlan: Equatable, Sendable {
         self.save = choices.save
         self.annotate = choices.annotate && !isVideo
         self.pin = choices.pin && !isVideo
+        self.upload = choices.upload
     }
 
     public init(showQuickAccess: Bool = false, copy: Bool = false, save: Bool = false, annotate: Bool = false, pin: Bool = false) {
@@ -72,5 +78,10 @@ public struct AfterCapturePlan: Equatable, Sendable {
         self.save = save
         self.annotate = annotate
         self.pin = pin
+    }
+
+    public init(showQuickAccess: Bool = false, copy: Bool = false, save: Bool = false, annotate: Bool = false, pin: Bool = false, upload: Bool) {
+        self.init(showQuickAccess: showQuickAccess, copy: copy, save: save, annotate: annotate, pin: pin)
+        self.upload = upload
     }
 }

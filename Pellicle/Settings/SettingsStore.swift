@@ -5,6 +5,7 @@ import MotionTrack
 import Naming
 import Observation
 import Recording
+import Upload
 import Utilities
 
 enum CaptureScale: String, CaseIterable {
@@ -48,6 +49,22 @@ final class SettingsStore {
     var afterRecordingShowQuickAccess: Bool { didSet { defaults.set(afterRecordingShowQuickAccess, forKey: "afterRecordingShowQuickAccess") } }
     var afterRecordingCopy: Bool { didSet { defaults.set(afterRecordingCopy, forKey: "afterRecordingCopy") } }
     var afterRecordingSave: Bool { didSet { defaults.set(afterRecordingSave, forKey: "afterRecordingSave") } }
+    var afterCaptureUpload: Bool { didSet { defaults.set(afterCaptureUpload, forKey: "afterCaptureUpload") } }
+    var afterRecordingUpload: Bool { didSet { defaults.set(afterRecordingUpload, forKey: "afterRecordingUpload") } }
+
+    // Upload, to the person's own S3-compatible storage. The secret key is kept in the Keychain, never here.
+    var uploadEndpoint: String { didSet { defaults.set(uploadEndpoint, forKey: "uploadEndpoint") } }
+    var uploadRegion: String { didSet { defaults.set(uploadRegion, forKey: "uploadRegion") } }
+    var uploadBucket: String { didSet { defaults.set(uploadBucket, forKey: "uploadBucket") } }
+    var uploadAccessKeyID: String { didSet { defaults.set(uploadAccessKeyID, forKey: "uploadAccessKeyID") } }
+    var uploadPrefix: String { didSet { defaults.set(uploadPrefix, forKey: "uploadPrefix") } }
+    /// Where uploads open without credentials; empty makes presigned links instead.
+    var uploadPublicURL: String { didSet { defaults.set(uploadPublicURL, forKey: "uploadPublicURL") } }
+    var uploadAddressing: UploadDestination.Addressing { didSet { defaults.set(uploadAddressing.rawValue, forKey: "uploadAddressing") } }
+    /// Seconds a presigned link works.
+    var uploadLinkLifetime: Int { didSet { defaults.set(uploadLinkLifetime, forKey: "uploadLinkLifetime") } }
+    /// Gives uploads random names that can't be guessed; off keeps the capture's file name.
+    var uploadRandomNames: Bool { didSet { defaults.set(uploadRandomNames, forKey: "uploadRandomNames") } }
 
     var includeWindowShadow: Bool { didSet { defaults.set(includeWindowShadow, forKey: "includeWindowShadow") } }
     var hideDesktopIcons: Bool { didSet { defaults.set(hideDesktopIcons, forKey: "hideDesktopIcons") } }
@@ -241,6 +258,17 @@ final class SettingsStore {
         afterRecordingShowQuickAccess = bool("afterRecordingShowQuickAccess", showQuickAccess)
         afterRecordingCopy = bool("afterRecordingCopy", copy)
         afterRecordingSave = bool("afterRecordingSave", save)
+        afterCaptureUpload = bool("afterCaptureUpload", false)
+        afterRecordingUpload = bool("afterRecordingUpload", false)
+        uploadEndpoint = defaults.string(forKey: "uploadEndpoint") ?? ""
+        uploadRegion = defaults.string(forKey: "uploadRegion") ?? ""
+        uploadBucket = defaults.string(forKey: "uploadBucket") ?? ""
+        uploadAccessKeyID = defaults.string(forKey: "uploadAccessKeyID") ?? ""
+        uploadPrefix = defaults.string(forKey: "uploadPrefix") ?? ""
+        uploadPublicURL = defaults.string(forKey: "uploadPublicURL") ?? ""
+        uploadAddressing = defaults.string(forKey: "uploadAddressing").flatMap(UploadDestination.Addressing.init) ?? .path
+        uploadLinkLifetime = defaults.object(forKey: "uploadLinkLifetime") as? Int ?? UploadDestination.defaultLinkLifetime
+        uploadRandomNames = bool("uploadRandomNames", true)
         includeWindowShadow = bool("includeWindowShadow", true)
         hideDesktopIcons = bool("hideDesktopIcons", false)
         captureCursor = bool("captureCursor", false)
@@ -348,12 +376,20 @@ extension SettingsStore {
     var screenshotChoices: AfterCaptureChoices {
         AfterCaptureChoices(
             showQuickAccess: afterCaptureShowQuickAccess, copy: afterCaptureCopy, save: afterCaptureSave,
-            annotate: afterCaptureAnnotate, pin: afterCapturePin
+            annotate: afterCaptureAnnotate, pin: afterCapturePin, upload: afterCaptureUpload
         )
     }
 
     var recordingChoices: AfterCaptureChoices {
-        AfterCaptureChoices(showQuickAccess: afterRecordingShowQuickAccess, copy: afterRecordingCopy, save: afterRecordingSave)
+        AfterCaptureChoices(showQuickAccess: afterRecordingShowQuickAccess, copy: afterRecordingCopy, save: afterRecordingSave, upload: afterRecordingUpload)
+    }
+
+    /// The upload destination as typed in Settings, not yet checked.
+    var uploadDestination: UploadDestination {
+        UploadDestination(
+            endpoint: uploadEndpoint, region: uploadRegion, bucket: uploadBucket, accessKeyID: uploadAccessKeyID, prefix: uploadPrefix,
+            publicBaseURL: uploadPublicURL, addressing: uploadAddressing, linkLifetime: uploadLinkLifetime
+        )
     }
 
     var filenameTimeZone: TimeZone {

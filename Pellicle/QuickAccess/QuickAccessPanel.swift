@@ -16,7 +16,7 @@ final class QuickAccessPanel: NSPanel {
     /// Where the controller placed the card; a swipe moves the window away from it and back.
     var restingFrame = NSRect.zero
 
-    private let cardView: QuickAccessView
+    let cardView: QuickAccessView
     private let size: QuickAccessSize
     private var autoCloseTask: Task<Void, Never>?
     private var isDismissing = false
@@ -224,7 +224,7 @@ final class QuickAccessPanel: NSPanel {
 
     /// Two-finger swipes on a trackpad: towards the screen edge closes the card, away from it saves.
     override func scrollWheel(with event: NSEvent) {
-        guard event.hasPreciseScrollingDeltas, !isDismissing, !isConverting else { return super.scrollWheel(with: event) }
+        guard event.hasPreciseScrollingDeltas, !isDismissing, !cardView.isBusy else { return super.scrollWheel(with: event) }
         if !event.momentumPhase.isEmpty { return }
         switch event.phase {
         case .began, .mayBegin:
@@ -346,7 +346,7 @@ final class QuickAccessPanel: NSPanel {
         autoCloseTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self, !isConcealed else { return }
-            if cardView.isHovering || cardView.isConverting || isBusy || isSwiping {
+            if cardView.isHovering || cardView.isBusy || isBusy || isSwiping {
                 scheduleAutoClose()
             } else {
                 dismiss(animated: true)

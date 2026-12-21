@@ -120,6 +120,7 @@ public enum SettingsBackup {
             if key.hasPrefix(SettingsBackup.shortcutPrefix) {
                 return shortcuts.contains(String(key.dropFirst(SettingsBackup.shortcutPrefix.count))) && Self.isShortcut(value)
             }
+            guard !SettingsBackup.leftOut.contains(key) else { return false }
             return rules[key]?.accepts(value) == true
         }
 
@@ -191,10 +192,22 @@ public enum SettingsBackup {
     }
 }
 
+extension SettingsBackup {
+    /// Settings that never travel in a backup, and that the schema below must not list: switches a person must
+    /// turn on themselves (URL automation, reading screenshot text for search), state about this Mac (the last
+    /// area, onboarding), the save folder, which travels on its own, and everything about uploading. A backup
+    /// that set the upload destination or switched on uploading after each capture could send every capture
+    /// to someone else's storage, so a person sets those on each Mac. The secret key is never in settings at all.
+    public static let leftOut: Set<String> = [
+        "allowURLAutomation", "historyTextSearch", "lastArea", "hasCompletedOnboarding", "saveFolder",
+        "uploadEndpoint", "uploadRegion", "uploadBucket", "uploadAccessKeyID", "uploadPrefix", "uploadPublicURL",
+        "uploadAddressing", "uploadLinkLifetime", "uploadRandomNames", "afterCaptureUpload", "afterRecordingUpload",
+    ]
+}
+
 extension SettingsBackup.Schema {
-    /// Every setting a backup carries. Left out on purpose: switches a person must turn on themselves (URL
-    /// automation, reading screenshot text for search), state about this Mac (the last area, onboarding), and the
-    /// save folder, which travels on its own. The app's self-test checks the choice lists against its enums.
+    /// Every setting a backup carries; SettingsBackup.leftOut lists the ones kept out on purpose. The app's
+    /// self-test checks the choice lists against its enums.
     public static let pellicle = SettingsBackup.Schema(
         rules: [
             "afterCaptureShowQuickAccess": .bool, "afterCaptureCopy": .bool, "afterCaptureSave": .bool,

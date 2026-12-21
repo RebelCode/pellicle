@@ -67,6 +67,7 @@ extension AfterCaptureAction {
         case .save: "Save"
         case .annotate: "Annotate"
         case .pin: "Pin"
+        case .upload: "Upload"
         }
     }
 }

@@ -419,7 +419,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     func share(from view: NSView) {
         guard let url = fileForDragging() else { return }
-        Sharing.show([url], from: view)
+        Sharing.show([url], from: view, upload: { [weak self] in self?.upload(url) })
+    }
+
+    /// Uploads the image as it stands in the editor, annotations and all, and copies the link.
+    func upload(_ file: URL) {
+        UploadController.shared.upload(file: file, historyID: model.capture.id, name: model.name)
     }
 
     func printImage() {

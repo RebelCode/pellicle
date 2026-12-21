@@ -24,6 +24,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private(set) var isHovering = false
     private(set) var capture: Capture
     private(set) var isConverting = false
+    private(set) var isUploading = false
+    /// Converting to GIF or uploading: the card holds still and takes no other actions.
+    var isBusy: Bool { isConverting || isUploading }
     private(set) var thumbnail: NSImage?
     /// Newest card in a stack of two or more, marked with an accent dot while the card is at rest.
     private(set) var isNewest = false
@@ -50,7 +53,14 @@ final class QuickAccessView: NSView, NSDraggingSource {
     /// What the capture is, in plain type on the bottom edge while the controls show: pixel size, length or GIF.
     private let caption = NSTextField(labelWithString: "")
     private let durationBadge = InfoBadge()
-    private lazy var progressCover = ProgressCover { [weak self] in self?.panel?.onCancelConversion?() }
+    private lazy var progressCover = ProgressCover { [weak self] in
+        guard let self else { return }
+        if isUploading {
+            UploadController.shared.cancel(capture.id)
+        } else {
+            panel?.onCancelConversion?()
+        }
+    }
     private let swipeHint = SwipeHint()
     private let newestDot = NewestDot()
     private var contentPixelSize = CGSize.zero
@@ -383,21 +393,21 @@ final class QuickAccessView: NSView, NSDraggingSource {
     }
 
     private func refreshControls(animated: Bool) {
-        let visible = isHovering && !isConverting
-        controls.isHidden = isConverting
+        let visible = isHovering && !isBusy
+        controls.isHidden = isBusy
         let duration = animated ? (visible ? Motion.hover : Motion.layout) : 0
         CATransaction.begin()
         CATransaction.setAnimationDuration(duration)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         CATransaction.setDisableActions(!animated)
-        blurLayer.opacity = isConverting ? 1 : 0
-        scrim.opacity = isConverting ? 0.45 : 0
+        blurLayer.opacity = isBusy ? 1 : 0
+        scrim.opacity = isBusy ? 0.45 : 0
         topScrim.opacity = visible ? 1 : 0
         bottomScrim.opacity = visible ? 1 : 0
         CATransaction.commit()
         let alpha: CGFloat = visible ? 1 : 0
         // The rest-state badge hands over to the caption, which says the same thing in the controls' layer.
-        let dotAlpha: CGFloat = isNewest && !visible && !isConverting ? 1 : 0
+        let dotAlpha: CGFloat = isNewest && !visible && !isBusy ? 1 : 0
         if animated {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
@@ -415,7 +425,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
 
     func showSwipeHint(progress: CGFloat, armed: Bool) {
         swipeHint.update(progress: progress, armed: armed)
-        guard isHovering, !isConverting else { return }
+        guard isHovering, !isBusy else { return }
         controls.alphaValue = max(0, 1 - progress * 2)
     }
 
@@ -462,7 +472,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     // MARK: Actions
 
     func perform(_ command: QuickAccessCommand, keepOpen: Bool) {
-        guard !isConverting || command == .close else { return }
+        guard !isBusy || command == .close else { return }
         switch command {
         case .copy:
             OutputService.shared.copy(capture)
@@ -611,7 +621,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private func share() {
         guard let shareButton, let url = shareableURL() else { return }
         panel?.isBusy = true
-        Sharing.show([url], from: shareButton) { [weak self] in
+        Sharing.show([url], from: shareButton, upload: { [weak self] in self?.upload() }) { [weak self] in
             self?.panel?.isBusy = false
             self?.panel?.scheduleAutoClose()
         }
@@ -629,7 +639,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     // MARK: Context menu
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard !isConverting else { return nil }
+        guard !isBusy else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, key: String = "", modifiers: NSEvent.ModifierFlags = .command, enabled: Bool = true, alternate: Bool = false, _ handler: @escaping () -> Void) {
@@ -646,8 +656,9 @@ final class QuickAccessView: NSView, NSDraggingSource {
         add("Copy and Keep Open", key: "c", modifiers: [.command, .option], alternate: true) { [weak self] in self?.perform(.copy, keepOpen: true) }
         add("Save", key: "s") { [weak self] in self?.perform(.save, keepOpen: false) }
         add("Save As…", key: "s", modifiers: [.command, .shift]) { [weak self] in self?.perform(.saveAs, keepOpen: false) }
+        add("Upload and Copy Link", key: "u") { [weak self] in self?.upload() }
         if let url = try? OutputService.shared.fileForDragging(capture) {
-            menu.addItem(Sharing.menuItem(for: [url]))
+            menu.addItem(Sharing.menuItem(for: [url]) { [weak self] in self?.upload() })
         }
         menu.addItem(.separator())
         if capture.isVideo {
@@ -696,6 +707,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
         var actions = [
             NSAccessibilityCustomAction(name: "Copy") { [weak self] in self?.perform(.copy, keepOpen: false); return true },
             NSAccessibilityCustomAction(name: "Save") { [weak self] in self?.perform(.save, keepOpen: false); return true },
+            NSAccessibilityCustomAction(name: "Upload and Copy Link") { [weak self] in self?.upload(); return true },
         ]
         if capture.isVideo {
             actions.append(NSAccessibilityCustomAction(name: "Edit Video") { [weak self] in self?.perform(.annotate, keepOpen: false); return true })
@@ -708,10 +720,46 @@ final class QuickAccessView: NSView, NSDraggingSource {
         setAccessibilityCustomActions(actions)
     }
 
+    // MARK: Upload
+
+    /// Uploads the capture and copies its link; the card closes once that's done.
+    func upload() {
+        guard !isBusy else { return }
+        UploadController.shared.upload(card: self, dismissWhenDone: true)
+    }
+
+    func beginUpload() {
+        isUploading = true
+        progressCover.setTitle("Uploading", cancelHelp: "Cancel Upload")
+        progressCover.progress = 0
+        progressCover.isHidden = false
+        durationBadge.isHidden = true
+        refreshControls(animated: false)
+    }
+
+    func showUploadProgress(_ value: Double) {
+        guard isUploading else { return }
+        progressCover.progress = value
+    }
+
+    func endUpload() {
+        isUploading = false
+        progressCover.isHidden = true
+        durationBadge.isHidden = durationBadge.text.isEmpty
+        refreshControls(animated: true)
+    }
+
+    #if DEBUG
+    var debugProgressShown: (title: String, progress: Double)? {
+        progressCover.isHidden ? nil : (progressCover.debugTitle, progressCover.progress)
+    }
+    #endif
+
     // MARK: GIF conversion
 
     func showProgress(_ value: Double) {
         isConverting = true
+        progressCover.setTitle("Converting to GIF", cancelHelp: "Cancel Conversion")
         progressCover.isHidden = false
         progressCover.progress = value
         durationBadge.isHidden = true

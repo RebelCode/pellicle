@@ -90,9 +90,21 @@ final class NewestDot: NSView {
     }
 }
 
-/// Covers the card while a recording converts to GIF, with a button that cancels the conversion.
+/// Covers the card while a recording converts to GIF or a capture uploads, with a button that cancels it.
 final class ProgressCover: NSView {
     private let title = NSTextField(labelWithString: "Converting to GIF")
+
+    /// What's happening, and the cancel button's tooltip to match.
+    func setTitle(_ text: String, cancelHelp: String) {
+        title.stringValue = text
+        cancelButton.toolTip = cancelHelp
+        cancelButton.setAccessibilityLabel(cancelHelp)
+        needsLayout = true
+    }
+
+    #if DEBUG
+    var debugTitle: String { title.stringValue }
+    #endif
     private let percent = NSTextField(labelWithString: "0%")
     private let track = CALayer()
     private let fill = CALayer()

@@ -27,10 +27,11 @@
 - Capture text from anything on screen with on-device OCR. QR codes and barcodes are read too.
 - Pin any capture as an always-on-top window: scale or fade it with the trackpad, nudge it with the arrow keys, copy its text, lock it in place, and hide or close every pin with one shortcut.
 - History of recent captures grouped by day, with search that reads the text inside your screenshots, filters for screenshots, recordings and GIFs, and undo for deletes. The menu bar menu lists the latest ones.
+- Upload a capture or recording to your own S3-compatible storage (Cloudflare R2, Amazon S3, Backblaze B2, MinIO and others) and get a link on your clipboard, from the floating thumbnail, History, the editor's Share menu or as an after-capture action. Links use your own domain or expire after a time you pick, file names are random, and the secret key stays in your Keychain.
 - Global shortcuts for every action and a `pellicle://` URL scheme for automation.
 - Updates itself: Pellicle checks for a new signed release once a day, or whenever you pick Check for Updates in the menu bar.
 
-Pellicle runs entirely on your Mac. Its one network request is the daily update check, which you can turn off in Settings › General.
+Pellicle runs on your Mac. It goes online for the daily update check, which you can turn off in Settings › General, and for uploads to the storage you set up in Settings › Upload, straight from your Mac with no server in between.
 
 ![Beautify panel](docs/images/editor-beautify.png)
 
@@ -97,10 +98,11 @@ Self-Timer, Record GIF and Capture Area and… (Copy, Save, Annotate, Pin) have 
 | `pellicle://quick-access?file=/path/to/file.mp4` | Add an image or a video to the Quick Access Overlay |
 | `pellicle://restore-recently-closed` | Bring back the last closed Quick Access card |
 | `pellicle://annotate?file=/path/to/image.png` | Open an image in the editor |
+| `pellicle://upload?file=/path/to/image.png` | Upload an image or a video to your storage and copy its link |
 | `pellicle://open-history` | Open History |
-| `pellicle://open-settings?tab=recording` | Open Settings, on `general`, `shortcuts`, `capture`, `quick-access`, `recording` or `history` |
+| `pellicle://open-settings?tab=recording` | Open Settings, on `general`, `shortcuts`, `capture`, `quick-access`, `recording`, `history` or `upload` |
 
-Capture links take `action` (`copy`, `save`, `annotate` or `pin`) to do only that afterwards, and `cursor=true` or `cursor=false` to include the pointer or leave it out whatever Settings says. An area is in points from the bottom-left corner of `display`, where display 1 is the main display; without `display` it's the display under the pointer.
+Capture links take `action` (`copy`, `save`, `annotate`, `pin` or `upload`) to do only that afterwards, and `cursor=true` or `cursor=false` to include the pointer or leave it out whatever Settings says. An area is in points from the bottom-left corner of `display`, where display 1 is the main display; without `display` it's the display under the pointer.
 
 Any app or website can open a `pellicle://` link, so every link apart from `open-history` and `open-settings` only runs when Settings › General › Allow URL automation is turned on.
 

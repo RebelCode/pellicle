@@ -213,6 +213,9 @@ final class AppCoordinator {
         if plan.pin {
             perform(.pin(capture), userInitiated: false)
         }
+        if plan.upload {
+            UploadController.shared.upload(capture)
+        }
         return capture
     }
 

@@ -24,6 +24,11 @@ final class QuickAccessController {
     var canRestore: Bool { !recentlyClosed.isEmpty }
     var count: Int { panels.count }
 
+    /// The card showing this capture, if it's on screen.
+    func cardView(for id: UUID) -> QuickAccessView? {
+        panel(for: id)?.cardView
+    }
+
     func show(_ capture: Capture, forceHover: Bool = false, previewProgress: Double? = nil) {
         if panels.isEmpty { screen = Self.screen(for: capture, preference: settings.quickAccessDisplay) }
         if isHidden { reveal() }

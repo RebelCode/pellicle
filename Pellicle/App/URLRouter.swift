@@ -78,7 +78,7 @@ enum URLRouter {
 
     /// Routes that capture, record or open a file. Links from other apps only reach these with URL automation on.
     /// Capture routes take x, y, width and height in points from the bottom-left corner of a display, display
-    /// (1 is the main display) and action (copy, save, annotate or pin), as far as each capture uses them.
+    /// (1 is the main display) and action (copy, save, annotate, pin or upload), as far as each capture uses them.
     static func automation(for route: String, value: (String) -> String?, activate: Bool) -> Automation {
         /// The link's file after the checks in AutomationFile; nil when the link names none.
         func file(_ kind: AutomationFile.Kind) -> Result<URL, AutomationFile.Failure>? {
@@ -125,6 +125,13 @@ enum URLRouter {
             case nil: return .invalid("it needs a file")
             }
         case "restore-recently-closed": return .action(.restoreQuickAccess)
+        case "upload":
+            // Uploads to the person's own storage, from the same image and movie files the other links open.
+            switch file(.imageOrMovie) {
+            case .success(let url): return .run { UploadController.shared.upload(file: url, historyID: nil, name: url.deletingPathExtension().lastPathComponent) }
+            case .failure(let failure): return .invalid(describe(failure))
+            case nil: return .invalid("it needs a file")
+            }
         default: return .invalid("unknown link")
         }
         do {
@@ -258,6 +265,16 @@ enum URLRouter {
             }
             if value("pin") == "1" { SettingsStore.shared.afterCapturePin = true }
             if let days = value("retention").flatMap(Int.init) { SettingsStore.shared.historyRetention = HistoryRetention(days: days) }
+            if value("uploadDemo") == "1", QuietMode.isOn {
+                let settings = SettingsStore.shared
+                settings.uploadEndpoint = "https://0a1b2c3d4e5f.r2.cloudflarestorage.com"
+                settings.uploadRegion = "auto"
+                settings.uploadBucket = "screenshots"
+                settings.uploadAccessKeyID = "pellicle-demo-key"
+                settings.uploadPrefix = "pellicle"
+                settings.uploadPublicURL = value("public") == "0" ? "" : "https://shots.example.com"
+                UploadSecret.shared.save("demo-secret-for-screenshots")
+            }
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
             if let raw = value("scroll"), let fraction = raw == "end" ? 1 : Double(raw) {
                 // Long panes run past the window; this shows their lower rows for screenshots ("end" or 0 to 1).

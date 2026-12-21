@@ -541,6 +541,13 @@ private struct HistoryCell: View {
                 Button("Show in Quick Access", systemImage: "square.stack", action: showInQuickAccess)
                 Button("Show in Finder", systemImage: Design.Symbol.reveal, action: reveal)
                 Divider()
+                Button("Upload and Copy Link", systemImage: Design.Symbol.upload, action: upload)
+                if let link = record.upload?.link() {
+                    Button("Copy Link", systemImage: Design.Symbol.link) {
+                        UploadController.shared.copyLink(link)
+                        HUD.show("Link copied", symbol: Design.Symbol.link)
+                    }
+                }
                 Button("Share\u{2026}", systemImage: Design.Symbol.share, action: share)
                 if record.kind == .image {
                     Button("Print\u{2026}", systemImage: "printer", action: print)
@@ -650,7 +657,11 @@ private struct HistoryCell: View {
 
     private func share() {
         guard let view = shareAnchor.view else { return }
-        Sharing.show([store.fileForDragging(record)], from: view)
+        Sharing.show([store.fileForDragging(record)], from: view, upload: upload)
+    }
+
+    private func upload() {
+        UploadController.shared.upload(record: record, store: store)
     }
 
     private func print() {

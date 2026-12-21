@@ -10,7 +10,7 @@ import Utilities
 
 private let paneWidth: CGFloat = 520
 
-private extension View {
+extension View {
     func paneStyle() -> some View {
         FittingPane { self }
     }
@@ -386,6 +386,9 @@ struct CapturePane: View {
     }
 
     private var afterCaptureNote: String {
+        if settings.afterCaptureUpload || settings.afterRecordingUpload, !UploadService.shared.isSetUp {
+            return "Set up your storage in Upload settings, then captures upload as they're taken."
+        }
         switch (settings.screenshotChoices.keepsNothing, settings.recordingChoices.keepsNothing) {
         case (true, true): return "With nothing ticked, captures are only kept in History."
         case (true, false): return "With nothing ticked, screenshots are only kept in History."
@@ -418,6 +421,7 @@ private struct AfterCaptureGrid: View {
             row("Save to folder", $settings.afterCaptureSave, $settings.afterRecordingSave)
             row("Open annotation editor", $settings.afterCaptureAnnotate, nil)
             row("Pin to the screen", $settings.afterCapturePin, nil)
+            row("Upload and copy link", $settings.afterCaptureUpload, $settings.afterRecordingUpload)
         }
     }
 

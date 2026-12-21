@@ -18,6 +18,8 @@ final class HistoryStore {
     @ObservationIgnored private var isIndexing = false
     @ObservationIgnored private var fileWork: Task<Void, Never>?
     @ObservationIgnored private var pruneTimer: Timer?
+    /// Upload links for captures whose History entry is still being written.
+    @ObservationIgnored private var pendingUploads: [UUID: HistoryUpload] = [:]
     @ObservationIgnored let directory: URL
 
     init() {
@@ -121,6 +123,7 @@ final class HistoryStore {
                 await loading().value
                 guard !records.contains(where: { $0.id == record.id }) else { return }
                 records.insert(record, at: records.firstIndex { $0.createdAt < record.createdAt } ?? records.endIndex)
+                if let upload = pendingUploads.removeValue(forKey: record.id) { setUpload(upload, for: record.id) }
                 if let deliveredSidecar { removeDeliveredSidecar(deliveredSidecar, keptAt: fileURL(for: record)) }
                 if let (document, styled) = styledDocument { storeDocument(document, preview: styled, for: record.id) }
                 prune()
@@ -190,6 +193,24 @@ final class HistoryStore {
     }
 
     /// Notes another file a recording was saved as unchanged, so the editor finds its edit data from that file too.
+    /// Remembers where a capture was uploaded, on its entry or on the entry once it's written.
+    func setUpload(_ upload: HistoryUpload, for id: UUID) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            pendingUploads[id] = upload
+            return
+        }
+        records[index].upload = upload
+        let record = records[index]
+        let directory = directory
+        Task.detached {
+            do {
+                try Self.writeRecord(record, to: directory)
+            } catch {
+                Logger.pellicle.error("Noting an upload failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     func registerCopy(_ copy: URL, of original: URL) {
         let path = original.standardizedFileURL.path
         guard let index = records.firstIndex(where: { $0.kind == .video && (($0.copies ?? []).contains(path) || fileURL(for: $0).standardizedFileURL.path == path) }) else { return }

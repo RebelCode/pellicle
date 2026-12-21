@@ -141,6 +141,8 @@ enum Design {
         static let reveal = "folder"
         static let delete = "trash"
         static let share = "square.and.arrow.up"
+        static let upload = "icloud.and.arrow.up"
+        static let link = "link"
     }
 
     /// A drop shadow given as a design-tool spec: offset down by `y`, blurred by `blur`.

@@ -26,11 +26,13 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
     /// Where else this recording was delivered, such as the save folder and the copy Quick Access shows, so the
     /// editor opening one of them finds the edit data History keeps beside its own copy.
     public var copies: [String]?
+    /// The link from the last time this capture was uploaded.
+    public var upload: HistoryUpload?
 
     public init(
         id: UUID, createdAt: Date, kind: Kind, pixelWidth: Int, pixelHeight: Int, scale: Double,
         duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil, editedAt: Date? = nil,
-        sourcePath: String? = nil, sourceModifiedAt: Date? = nil, copies: [String]? = nil
+        sourcePath: String? = nil, sourceModifiedAt: Date? = nil, copies: [String]? = nil, upload: HistoryUpload? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -46,6 +48,7 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         self.sourcePath = sourcePath
         self.sourceModifiedAt = sourceModifiedAt
         self.copies = copies
+        self.upload = upload
     }
 
     /// True when the file names are the ones History writes, "<id>.<ext>" and "<id>-thumb.png", so a
@@ -61,6 +64,26 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
 
     public var pointWidth: Int { Int((Double(pixelWidth) / max(scale, 1)).rounded()) }
     public var pointHeight: Int { Int((Double(pixelHeight) / max(scale, 1)).rounded()) }
+}
+
+/// Where a capture was uploaded, and until when a presigned link works.
+public struct HistoryUpload: Codable, Sendable, Equatable {
+    public var link: String
+    public var uploadedAt: Date
+    /// Nil for a public link, which doesn't expire.
+    public var expiresAt: Date?
+
+    public init(link: String, uploadedAt: Date, expiresAt: Date? = nil) {
+        self.link = link
+        self.uploadedAt = uploadedAt
+        self.expiresAt = expiresAt
+    }
+
+    /// The link, while it still works.
+    public func link(at date: Date = Date()) -> URL? {
+        guard expiresAt.map({ $0 > date }) ?? true, let url = URL(string: link), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
 }
 
 /// How long History keeps a capture, as a Settings choice.

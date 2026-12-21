@@ -8,7 +8,7 @@ public enum AutomationLink {
         "capture-area", "all-in-one", "self-timer", "capture-window", "capture-fullscreen", "capture-previous",
         "capture-previous-area", "capture-scrolling", "scrolling-capture", "capture-text", "record-screen", "record-gif",
         "stop-recording", "annotate", "open-annotate", "pin", "quick-access", "add-quick-access-overlay",
-        "restore-recently-closed",
+        "restore-recently-closed", "upload",
     ]
 
     public enum Decision<Value> {
