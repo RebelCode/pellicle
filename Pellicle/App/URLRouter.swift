@@ -31,7 +31,7 @@ enum URLRouter {
                     Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
                     return
                 }
-                coordinator.perform(action, userInitiated: activate)
+                coordinator.perform(action, userInitiated: activate, showsCursor: value("cursor").map { $0 == "1" || $0 == "true" })
                 return
             }
             #if DEBUG
@@ -297,7 +297,7 @@ enum URLRouter {
             let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
             VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
         case "debug/selftest":
-            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames", "dir"].reduce(into: [String: String]()) { $0[$1] = value($1) }
+            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames", "dir", "fixture"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))
         case "debug/stitch":
             ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))
@@ -331,7 +331,8 @@ enum URLRouter {
 
     /// pellicle://debug/selection?bg=<png>&state=idle|drawing|adjust|edit|moving|resizing&sel=x,y,w,h&mouse=x,y
     ///   &win=x,y,w,h&app=<bundle id>&aspect=16:9&purpose=screenshot&copied=1&appearance=dark
-    ///   &mode=area|window|fullscreen|scrolling|text|video|gif (All-In-One)&timer=5&control=1
+    ///   &mode=area|window|fullscreen|scrolling|text|video|gif (All-In-One)&timer=5&control=1&shift=1
+    ///   &snap=x,y,w,h (a window the drawn corner snaps to)&kind=menu&autoApply=never|windows|all
     private static func showSelection(value: (String) -> String?, fileURL: (String) -> URL?) {
         guard let image = loadCapture(fileURL("bg"))?.image else { return }
         func rect(_ name: String) -> CGRect? {
@@ -368,6 +369,10 @@ enum URLRouter {
         scene.mode = value("mode").flatMap(CaptureMode.init(rawValue:))
         scene.timer = value("timer").flatMap(Int.init) ?? 0
         scene.control = value("control") == "1"
+        scene.shift = value("shift") == "1"
+        scene.snapTo = rect("snap")
+        if value("kind") == "menu" { scene.windowKind = .menu }
+        if let autoApply = value("autoApply").flatMap(BeautifyAutoApply.init) { SettingsStore.shared.beautifyAutoApply = autoApply }
         AreaSelectionOverlay.present(scene)
     }
 

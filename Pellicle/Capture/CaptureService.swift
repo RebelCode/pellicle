@@ -1,5 +1,7 @@
 import AppKit
+import Imaging
 import ScreenCaptureKit
+import Utilities
 
 enum CaptureError: LocalizedError {
     case noDisplay
@@ -47,9 +49,36 @@ final class CaptureService {
         return Capture(kind: .image(image, scale: scale), sourceRect: display.frame)
     }
 
+    /// A capture of a whole display without the black band a full-screen app leaves beside the notch.
+    /// With the menu bar on show the band isn't black, so the capture keeps it.
+    func croppingNotch(_ capture: Capture, on screen: NSScreen) -> Capture {
+        let inset = screen.safeAreaInsets.top
+        guard settings.cropNotch, inset > 0, case .image(let image, let scale) = capture.kind,
+              let cropped = NotchCrop.cropped(image, bandRows: Int((inset * scale).rounded())) else { return capture }
+        var result = capture
+        result.kind = .image(cropped, scale: scale)
+        result.sourceRect = capture.sourceRect.map { CGRect(x: $0.minX, y: $0.minY + inset, width: $0.width, height: $0.height - inset) }
+        return result
+    }
+
     func captureWindow(_ windowID: CGWindowID) async throws -> Capture {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let window = content.windows.first(where: { $0.windowID == windowID }) else { throw CaptureError.windowNotFound }
+        return try await captureWindow(window)
+    }
+
+    /// Each window on its own, as a click on it would take it, from one look at the screen. Windows already gone are left out.
+    func captureWindows(_ windowIDs: [CGWindowID]) async -> [CGWindowID: Capture] {
+        guard !windowIDs.isEmpty, let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return [:] }
+        var captures: [CGWindowID: Capture] = [:]
+        for id in windowIDs {
+            guard let window = content.windows.first(where: { $0.windowID == id }) else { continue }
+            captures[id] = try? await captureWindow(window)
+        }
+        return captures
+    }
+
+    private func captureWindow(_ window: SCWindow) async throws -> Capture {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let scale = outputScale(for: filter)
         let configuration = SCStreamConfiguration()
@@ -105,26 +134,30 @@ final class CaptureService {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }
 
-    /// Always leaves out Pellicle's own windows; optionally leaves out the Finder desktop icons
-    /// by excluding Finder and adding back its normal windows. `windowIDs` are Pellicle windows that stay in the capture.
-    /// Passing the notification process leaves its banners out while keeping its desktop widgets.
+    /// Always leaves out Pellicle's own windows. Hiding the desktop leaves out Finder's icons and the desktop widgets,
+    /// keeping Finder windows and notification banners. `windowIDs` are Pellicle windows that stay in the capture.
+    /// Passing the notification process leaves its banners out as well.
     func displayFilter(_ display: SCDisplay, content: SCShareableContent, keeping windowIDs: Set<CGWindowID> = [],
                        hidingNotifications notifications: SCRunningApplication? = nil) -> SCContentFilter {
         let pid = ProcessInfo.processInfo.processIdentifier
-        var excludedApps = content.applications.filter { $0.processID == pid }
-        let kept = windowIDs.union(DesktopCover.shared.windowIDs)
-        var exceptedWindows = content.windows.filter { kept.contains($0.windowID) }
-        if settings.hideDesktopIcons, let finder = content.applications.first(where: { $0.bundleIdentifier == "com.apple.finder" }) {
-            excludedApps.append(finder)
-            exceptedWindows += content.windows.filter { $0.owningApplication?.processID == finder.processID && $0.windowLayer >= 0 }
-        }
-        if let notifications {
-            excludedApps.append(notifications)
-            if !settings.hideDesktopIcons {
-                exceptedWindows += content.windows.filter { $0.owningApplication?.processID == notifications.processID && $0.windowLayer < 0 }
-            }
-        }
+        let exclusion = desktopExclusion(content, hidingNotifications: notifications)
+        let kept = windowIDs.union(DesktopCover.shared.windowIDs).union(exclusion.keptWindows)
+        let excludedApps = content.applications.filter { $0.processID == pid || exclusion.apps.contains($0.processID) }
+        let exceptedWindows = content.windows.filter { kept.contains($0.windowID) }
         return SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
+    }
+
+    /// The apps and windows the desktop settings leave out of a capture of `content`.
+    func desktopExclusion(_ content: SCShareableContent, hidingNotifications notifications: SCRunningApplication? = nil) -> CapturableWindows.Exclusion {
+        let finder = content.applications.first { $0.bundleIdentifier == "com.apple.finder" }
+        let center = notifications ?? content.applications.first { $0.bundleIdentifier == "com.apple.notificationcenterui" }
+        return CapturableWindows.exclusion(
+            windows: content.windows.compactMap { window in
+                window.owningApplication.map { CapturableWindows.Window(id: window.windowID, owner: $0.processID, layer: window.windowLayer) }
+            },
+            finder: finder?.processID, notificationCenter: center?.processID,
+            hideDesktop: settings.hideDesktopIcons, hideNotifications: notifications != nil
+        )
     }
 
     private func outputScale(for filter: SCContentFilter) -> CGFloat {

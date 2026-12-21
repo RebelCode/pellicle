@@ -45,6 +45,7 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "motion": await motion()
+            case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
             case "canvas": await canvas()
             case "record-options": await recordOptions()
             case "record-mic-warning": await recordMicWarning()
@@ -1857,6 +1858,7 @@ enum DebugSelfTest {
     private static func selection() async {
         let settings = SettingsStore.shared
         settings.confirmSelectionOnRelease = false
+        settings.snapToWindowEdges = false
         settings.freezeScreen = true
         info("screen recording", Permissions.hasScreenRecording ? "granted" : "missing, freeze not tested")
         let task = Task { await AreaSelectionOverlay.select(purpose: .screenshot, activating: false) }
@@ -2650,6 +2652,379 @@ enum DebugSelfTest {
         check("second shortcut", Hotkeys.bindings.contains { $0.name == .captureTextWithoutLineBreaks && $0.title == "Capture Text Without Line Breaks" }, "")
     }
 
+}
+
+// MARK: Capture overlay extras
+
+private extension Capture {
+    var freshCopy: Capture {
+        var copy = self
+        copy.isFresh = true
+        return copy
+    }
+}
+
+extension DebugSelfTest {
+    /// Snapping, Shift skipping the preset, menus and popovers, the notch crop, desktop widgets, the pointer and
+    /// self-timer lengths. `fixture` is the PID of a helper app showing a fake menu and a popover; without it those checks are skipped.
+    static func captureExtras(fixture: pid_t?, out: URL?) async {
+        let settings = SettingsStore.shared
+        settings.confirmSelectionOnRelease = false
+        settings.freezeScreen = false
+        settings.snapToWindowEdges = true
+        settings.beautifyAutoApply = .never
+
+        func open(_ purpose: SelectionPurpose = .screenshot) async -> (Task<AreaSelection?, Never>, OverlayPanel, AreaSelectionOverlay)? {
+            let task = Task { await AreaSelectionOverlay.select(purpose: purpose, activating: false) }
+            guard let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }),
+                  let overlay = AreaSelectionOverlay.active else {
+                check("overlay opens", false, "no overlay panel")
+                task.cancel()
+                return nil
+            }
+            return (task, panel, overlay)
+        }
+        func event(_ panel: OverlayPanel, _ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: panel.convertPoint(fromScreen: NSPoint(x: point.x, y: panel.frame.maxY - point.y)), modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+        }
+        /// Presses at `from`, drags to `to` and reports the guides in use just before letting go.
+        @discardableResult
+        func drag(_ panel: OverlayPanel, _ overlay: AreaSelectionOverlay, _ from: CGPoint, _ to: CGPoint, _ flags: NSEvent.ModifierFlags = []) -> Int {
+            let view = panel.overlayView
+            view.mouseDown(with: event(panel, .leftMouseDown, from, flags))
+            for step in 1...6 {
+                let t = CGFloat(step) / 6
+                view.mouseDragged(with: event(panel, .leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), flags))
+            }
+            let guides = overlay.activeGuides.count
+            view.mouseUp(with: event(panel, .leftMouseUp, to, flags))
+            return guides
+        }
+        func key(_ panel: OverlayPanel, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            panel.overlayView.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: code == 36 ? "\r" : "", charactersIgnoringModifiers: code == 36 ? "\r" : "",
+                isARepeat: false, keyCode: code
+            )!)
+        }
+        func shiftDown(_ panel: OverlayPanel, _ flags: NSEvent.ModifierFlags) {
+            panel.overlayView.flagsChanged(with: NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56
+            )!)
+        }
+        func current(_ overlay: AreaSelectionOverlay) -> CGRect? { overlay.selection.map(Displays.globalRect(fromAppKit:)) }
+        func show(_ rect: CGRect?) -> String { rect.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none" }
+
+        // Snapping, against one window at a known place rather than whatever is on screen. Each case gets its own
+        // overlay, since a press on the last area's corner would resize it rather than draw afresh.
+        let window = CGRect(x: 300, y: 200, width: 400, height: 300)
+        let unsnapped = CGRect(x: 304, y: 203, width: 393, height: 303)
+        func scenario(_ body: (OverlayPanel, AreaSelectionOverlay) -> Void) async {
+            guard let (task, panel, overlay) = await open() else { return }
+            overlay.debugSnap(to: [window])
+            body(panel, overlay)
+            key(panel, 53)
+            _ = await task.value
+            await pause(0.25)
+        }
+        await scenario { panel, overlay in
+            let guides = drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506))
+            check("a drawn area snaps both corners onto the window", current(overlay) == window, show(current(overlay)))
+            check("two guides show while snapped", guides == 2, "\(guides)")
+            check("the guides go once the drag ends", overlay.activeGuides.isEmpty, "\(overlay.activeGuides.count)")
+        }
+        await scenario { panel, overlay in
+            let free = drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506), [.command])
+            check("control: Command draws without snapping", current(overlay) == unsnapped && free == 0, show(current(overlay)))
+            drag(panel, overlay, CGPoint(x: 697, y: 350), CGPoint(x: 703, y: 352))
+            check("dragging the right edge snaps it", current(overlay)?.maxX == 700 && current(overlay)?.minX == 304, show(current(overlay)))
+        }
+        await scenario { panel, overlay in
+            drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506), [.command])
+            drag(panel, overlay, CGPoint(x: 450, y: 350), CGPoint(x: 452, y: 345))
+            let moved = current(overlay)
+            check("a moved area lines up its nearest sides", moved?.maxX == 700 && moved?.maxY == 500 && moved?.size == unsnapped.size, show(moved))
+        }
+        await scenario { panel, overlay in
+            let square = drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 560), [.shift])
+            check("a square isn't pulled out of shape", current(overlay).map { $0.width == $0.height && $0.width != 400 } == true && square == 0, show(current(overlay)))
+        }
+        settings.snapToWindowEdges = false
+        await scenario { panel, overlay in
+            drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506))
+            check("control: snapping off in Settings draws freely", current(overlay) == unsnapped, show(current(overlay)))
+        }
+        settings.snapToWindowEdges = true
+
+        // Shift leaves the default preset off.
+        if settings.beautifyPresets.defaultPreset == nil, let first = settings.beautifyPresets.presets.first {
+            settings.beautifyPresets.setDefault(first.id)
+        }
+        settings.beautifyAutoApply = .all
+        if let (task, panel, overlay) = await open() {
+            check("the hint offers Shift", overlay.offersPresetSkip, "")
+            drag(panel, overlay, CGPoint(x: 300, y: 200), CGPoint(x: 500, y: 350))
+            shiftDown(panel, [.shift])
+            check("Shift changes the button", overlay.confirmTitle == "Capture Without Preset", overlay.confirmTitle)
+            key(panel, 36, [.shift])
+            let result = await task.value
+            check("Return with Shift skips the preset", result?.skipsPreset == true, "\(String(describing: result?.skipsPreset))")
+            await pause(0.3)
+        }
+        if let (task, panel, overlay) = await open() {
+            drag(panel, overlay, CGPoint(x: 300, y: 200), CGPoint(x: 500, y: 350))
+            key(panel, 36)
+            let result = await task.value
+            check("control: Return alone keeps the preset", result?.skipsPreset == false, "\(String(describing: result?.skipsPreset))")
+            await pause(0.3)
+        }
+        settings.confirmSelectionOnRelease = true
+        if let (task, panel, overlay) = await open() {
+            drag(panel, overlay, CGPoint(x: 300, y: 200), CGPoint(x: 500, y: 350), [.shift])
+            let result = await task.value
+            check("letting go of a Shift square keeps the preset", result?.skipsPreset == false && result.map { $0.rect.width == $0.rect.height } == true, show(result?.rect))
+            await pause(0.3)
+        }
+        settings.confirmSelectionOnRelease = false
+        let swatch = solidImage(width: 80, height: 60, gray: 0.5)
+        var plain = AreaSelection(rect: CGRect(x: 0, y: 0, width: 40, height: 30), screen: NSScreen.screens[0])
+        plain.frozenCapture = Capture(kind: .image(swatch, scale: 2), sourceRect: plain.rect)
+        var skipping = plain
+        skipping.skipsPreset = true
+        settings.beautifyAutoApplyOutside = true
+        if let kept = await AppCoordinator.shared.debugStill(plain), let skipped = await AppCoordinator.shared.debugStill(skipping) {
+            let styled = AppCoordinator.shared.fresh(kept), unstyled = AppCoordinator.shared.fresh(skipped)
+            check("control: a capture taken without Shift gets the preset", styled.unstyled != nil && settings.autoBeautifyStyle(for: kept.freshCopy) != nil, "")
+            check("a capture taken with Shift stays plain, in copies and the editor", unstyled.unstyled == nil && settings.autoBeautifyStyle(for: skipped.freshCopy) == nil, "")
+        } else {
+            check("stills from a selection", false, "no capture")
+        }
+        settings.beautifyAutoApplyOutside = false
+        settings.beautifyAutoApply = .never
+        if let (task, panel, overlay) = await open() {
+            check("with no preset in use, Shift isn't offered", !overlay.offersPresetSkip, "")
+            key(panel, 53)
+            _ = await task.value
+            await pause(0.3)
+        }
+
+        await captureMenus(fixture: fixture)
+        await notchCrop()
+        await desktopWidgets()
+        pointer(out: out)
+
+        // Self-timer lengths.
+        settings.selfTimerSeconds = 150
+        check("a typed length past 99 is held at 99", SelfTimer.clamped(settings.selfTimerSeconds) == 99, "")
+        settings.selfTimerSeconds = 42
+        settings.allInOneMode = .area
+        settings.allInOneTimer = 0
+        let aio = Task { await AreaSelectionOverlay.selectAllInOne(activating: false) }
+        if let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }), let overlay = AreaSelectionOverlay.active {
+            var seen: [Int] = []
+            for _ in 0..<5 {
+                overlay.cycleTimer()
+                seen.append(overlay.timer)
+            }
+            check("the timer button steps through the Settings length", seen == [3, 5, 10, 42, 0], "\(seen)")
+            overlay.cycleTimer(); overlay.cycleTimer(); overlay.cycleTimer(); overlay.cycleTimer()
+            check("the button reads the custom length", overlay.confirmTitle == "Capture in 42s", overlay.confirmTitle)
+            key(panel, 53)
+            _ = await aio.value
+        } else {
+            check("All-In-One opens", false, "")
+        }
+        let menu = StatusMenu().describe()
+        check("the menu lists the Settings length and Other Length", menu.contains("42 Seconds") && menu.contains("Other Length"),
+              menu.split(separator: "\n").filter { $0.contains("Second") || $0.contains("Other") }.joined(separator: " | "))
+    }
+
+    private static func solidImage(width: Int, height: Int, gray: CGFloat, band: Int = 0, bandGray: CGFloat = 0) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(red: gray, green: gray, blue: gray, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(red: bandGray, green: bandGray, blue: bandGray, alpha: 1)
+        context.fill(CGRect(x: 0, y: height - band, width: width, height: band))
+        return context.makeImage()!
+    }
+
+    /// Share of pixels that differ by more than a little between two images of the same size.
+    private static func changedShare(_ a: CGImage, _ b: CGImage) -> Double {
+        let width = a.width, height = a.height
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            bytes.withUnsafeMutableBytes { buffer in
+                let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+                context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            return bytes
+        }
+        let one = pixels(a), two = pixels(b)
+        var changed = 0
+        for index in stride(from: 0, to: one.count, by: 4) where (0..<3).contains(where: { abs(Int(one[index + $0]) - Int(two[index + $0])) > 16 }) {
+            changed += 1
+        }
+        return Double(changed) / Double(max(width * height, 1))
+    }
+
+    private static func captureMenus(fixture: pid_t?) async {
+        guard let fixture else { return info("menus", "skipped: no fixture PID") }
+        let settings = SettingsStore.shared
+        let all = WindowPicker.windowsOnScreen(includingMenus: true).filter { $0.pid == fixture }
+        let menus = all.filter { $0.kind == .menu }
+        check("the fixture's windows are listed", all.count == 3, all.map { "\($0.kind) \(Int($0.frame.width))x\(Int($0.frame.height)) '\($0.title)'" }.joined(separator: ", "))
+        guard let menu = menus.first, let popover = all.first(where: { $0.kind == .window && $0.title.isEmpty }) else {
+            return check("a menu and a popover", false, "menus \(menus.count)")
+        }
+        check("the menu counts as a menu", menus.count == 1 && menu.frame.size == CGSize(width: 180, height: 140), "\(menu.frame)")
+        check("control: menus stay out of the list unless asked for", !WindowPicker.windowsOnScreen().contains { $0.id == menu.id }, "")
+        let transient = WindowPicker.transient(in: all, frontmost: fixture).map(\.id)
+        check("the menu and the popover are taken early, the titled window isn't", Set(transient) == [menu.id, popover.id], "\(transient.count) of \(all.count)")
+        check("control: a popover of an app in the background isn't", WindowPicker.transient(in: all, frontmost: nil).map(\.id) == [menu.id], "")
+
+        guard Permissions.hasScreenRecording else { return info("menu capture", "skipped without screen recording") }
+        settings.freezeScreen = true
+        AreaSelectionOverlay.debugFrontmostPID = fixture
+        defer { AreaSelectionOverlay.debugFrontmostPID = nil }
+        let task = Task { await AreaSelectionOverlay.select(purpose: .window, activating: false) }
+        guard let panel = await waitFor(4, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }),
+              let overlay = AreaSelectionOverlay.active else {
+            task.cancel()
+            return check("window overlay opens", false, "")
+        }
+        check("window capture freezes the screen", overlay.isFrozen, "")
+        let early = overlay.debugTransientCaptures
+        let scale = panel.screen?.backingScaleFactor ?? 2
+        check("the menu was captured as the overlay opened", early[menu.id]?.image.map { abs(CGFloat($0.width) - menu.frame.width * scale) <= 2 * scale } == true,
+              early.map { "\($0.key): \($0.value.image?.width ?? 0)x\($0.value.image?.height ?? 0)" }.joined(separator: ", "))
+        check("so was the popover", early[popover.id] != nil, "")
+        let center = Displays.globalPoint(fromAppKit: NSPoint(x: menu.frame.midX, y: menu.frame.midY))
+        let move = NSEvent.mouseEvent(
+            with: .mouseMoved, location: panel.convertPoint(fromScreen: NSPoint(x: menu.frame.midX, y: menu.frame.midY)), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        )!
+        panel.overlayView.mouseMoved(with: move)
+        check("hovering the menu highlights it", overlay.hoveredWindow?.id == menu.id, "hovered \(overlay.hoveredWindow.map { "\($0.id) \($0.kind)" } ?? "none") at \(center)")
+        overlay.confirm()
+        let result = await task.value
+        check("clicking it hands back the early capture", result?.windowID == menu.id && result?.windowCapture != nil, "\(String(describing: result?.windowID))")
+        guard let result else { return }
+
+        let gone = await waitFor(15) { CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID).map { ($0 as? [[String: Any]] ?? []).allSatisfy { $0[kCGWindowOwnerPID as String] as? pid_t != fixture } } == true ? true : nil }
+        check("the fixture's menu has closed", gone == true, "")
+        do {
+            _ = try await CaptureService.shared.captureWindow(menu.id)
+            check("control: the closed menu can't be captured live", false, "it still could")
+        } catch {
+            check("control: the closed menu can't be captured live", true, error.localizedDescription)
+        }
+        let delivered = await AppCoordinator.shared.debugStill(result)
+        check("the menu is still delivered after it closed", delivered?.isWindow == true && delivered?.image?.width == result.windowCapture?.image?.width, "\(delivered?.image?.width ?? 0) px wide")
+        var stale = result
+        stale.windowCapture = nil
+        let fallback = await AppCoordinator.shared.debugStill(stale)
+        check("a closed window falls back to the frozen frame", fallback?.isWindow == true && fallback?.image != nil && fallback?.image?.width == result.frozenCapture?.image?.width,
+              "\(fallback?.image?.width ?? 0) vs \(result.frozenCapture?.image?.width ?? 0)")
+        settings.freezeScreen = false
+    }
+
+    private static func notchCrop() async {
+        let settings = SettingsStore.shared
+        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) else { return info("notch", "no display with a notch") }
+        let inset = screen.safeAreaInsets.top, scale = screen.backingScaleFactor
+        let width = Int(screen.frame.width * scale), height = Int(screen.frame.height * scale), band = Int((inset * scale).rounded())
+        let source = Displays.globalRect(fromAppKit: screen.frame)
+        let fullScreenApp = Capture(kind: .image(solidImage(width: width, height: height, gray: 0.6, band: band, bandGray: 0), scale: scale), sourceRect: source)
+        let cropped = CaptureService.shared.croppingNotch(fullScreenApp, on: screen)
+        check("the black band beside the notch is cropped", cropped.image?.height == height - band && cropped.sourceRect?.minY == source.minY + inset,
+              "\(cropped.image?.height ?? 0) of \(height) rows, band \(band)")
+        let menuBar = Capture(kind: .image(solidImage(width: width, height: height, gray: 0.6, band: band, bandGray: 0.9), scale: scale), sourceRect: source)
+        check("control: the menu bar is kept", CaptureService.shared.croppingNotch(menuBar, on: screen).image?.height == height, "")
+        settings.cropNotch = false
+        check("control: the setting off keeps the band", CaptureService.shared.croppingNotch(fullScreenApp, on: screen).image?.height == height, "")
+        settings.cropNotch = true
+        guard Permissions.hasScreenRecording, let live = try? await CaptureService.shared.captureDisplay(screen) else { return }
+        let kept = CaptureService.shared.croppingNotch(live, on: screen)
+        info("this display now", kept.image?.height == live.image?.height ? "menu bar on show, kept whole" : "full-screen app, band cropped")
+    }
+
+    private static func desktopWidgets() async {
+        let settings = SettingsStore.shared
+        guard Permissions.hasScreenRecording, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
+            return info("widgets", "skipped without screen recording")
+        }
+        let widgets = content.windows.filter { $0.owningApplication?.bundleIdentifier == "com.apple.notificationcenterui" && $0.windowLayer < 0 && $0.frame.width >= 40 }
+        guard let widget = widgets.first, let display = content.displays.first(where: { $0.frame.intersects(widget.frame) }) else {
+            return info("widgets", "no desktop widget on screen")
+        }
+        func shot() async -> CGImage? {
+            let filter = CaptureService.shared.displayFilter(display, content: content)
+            let configuration = SCStreamConfiguration()
+            configuration.sourceRect = widget.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+            configuration.width = Int(widget.frame.width * 2)
+            configuration.height = Int(widget.frame.height * 2)
+            configuration.showsCursor = false
+            return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        }
+        let center = widget.owningApplication?.processID ?? 0
+        settings.hideDesktopIcons = true
+        let hiding = CaptureService.shared.desktopExclusion(content)
+        settings.hideDesktopIcons = false
+        let showing = CaptureService.shared.desktopExclusion(content)
+        let finderWindows = content.windows.filter { $0.owningApplication?.bundleIdentifier == "com.apple.finder" && $0.windowLayer >= 0 }.map(\.windowID)
+        check("control: with the desktop shown nothing is left out", showing.apps.isEmpty && showing.keptWindows.isEmpty, "\(showing.apps.count) apps")
+        check("hiding the desktop leaves out the widget's app and doesn't add the widget back", hiding.apps.contains(center) && !hiding.keptWindows.contains(widget.windowID),
+              "\(hiding.apps.count) apps left out, \(hiding.keptWindows.count) windows kept, \(widgets.count) widgets")
+        check("Finder windows stay in", Set(finderWindows).isSubset(of: hiding.keptWindows), "\(finderWindows.count) Finder windows")
+        if #available(macOS 15.2, *) {
+            settings.hideDesktopIcons = true
+            let kept = CaptureService.shared.displayFilter(display, content: content).includedWindows.map(\.windowID)
+            settings.hideDesktopIcons = false
+            check("the built filter keeps no widget", !widgets.contains { kept.contains($0.windowID) } && !kept.isEmpty, "\(kept.count) windows kept")
+        }
+        settings.hideDesktopIcons = false
+        let shown = await shot(), again = await shot()
+        settings.hideDesktopIcons = true
+        let hidden = await shot()
+        settings.hideDesktopIcons = false
+        guard let shown, let again, let hidden else { return check("widget shots", false, "capture failed") }
+        let control = changedShare(shown, again), change = changedShare(shown, hidden)
+        check("control: two shots with the desktop shown match", control < 0.01, String(format: "%.3f changed", control))
+        let covered = !CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], CGWindowID(widget.windowID)).map { ($0 as? [[String: Any]] ?? []).filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.isEmpty }!
+        if change > 0.05 {
+            check("hiding the desktop takes the widget out", true, String(format: "%.0f%% of the widget's area changed", change * 100))
+        } else {
+            info("hiding the desktop takes the widget out", String(format: "%.3f changed; windows over it: %@", change, covered ? "yes" : "no"))
+        }
+    }
+
+    private static func pointer(out: URL?) {
+        guard let pointer = CursorSnapshot.current() else { return check("the system pointer can be read", false, "") }
+        check("the system pointer can be read", pointer.size.width > 0 && pointer.image.width > 0, "\(pointer.size) hot spot \(pointer.hotSpot)")
+        let base = solidImage(width: 400, height: 300, gray: 0.55)
+        let around = CGRect(x: pointer.location.x - 50, y: pointer.location.y - 40, width: 200, height: 150)
+        let drawn = Capture(kind: .image(base, scale: 2), sourceRect: around).drawingPointer(pointer)
+        guard let image = drawn.image else { return }
+        check("the pointer is drawn in where it was", changedShare(base, image) > 0.001, String(format: "%.2f%% changed", changedShare(base, image) * 100))
+        let elsewhere = Capture(kind: .image(base, scale: 2), sourceRect: around.offsetBy(dx: 5000, dy: 0)).drawingPointer(pointer)
+        check("control: a capture away from the pointer is untouched", elsewhere.image === base, "")
+        var window = Capture(kind: .image(base, scale: 2), sourceRect: around)
+        window.isWindow = true
+        check("window captures leave it out", window.drawingPointer(pointer).image === base, "")
+        if let out, let data = try? ImageEncoder.encode(image, as: .png, scale: 2) {
+            try? data.write(to: out.deletingLastPathComponent().appendingPathComponent("pointer.png"), options: .atomic)
+        }
+    }
 }
 
 extension DebugSelfTest {

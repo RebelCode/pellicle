@@ -37,6 +37,25 @@ public enum CaptureMode: String, CaseIterable, Sendable {
 public enum SelfTimer {
     public static let choices = [3, 5, 10]
     public static let defaultSeconds = 5
+    /// Any whole number of seconds in this range can be set in Settings.
+    public static let range = 1...99
+
+    public static func clamped(_ seconds: Int) -> Int {
+        min(max(seconds, range.lowerBound), range.upperBound)
+    }
+
+    /// The preset lengths with `custom`, the length set in Settings, in its place among them.
+    public static func choices(including custom: Int) -> [Int] {
+        guard range.contains(custom), !choices.contains(custom) else { return choices }
+        return (choices + [custom]).sorted()
+    }
+
+    /// Off, then each length in `choices(including:)` in turn, then off again.
+    public static func next(after seconds: Int, including custom: Int) -> Int {
+        let lengths = choices(including: custom)
+        guard let index = lengths.firstIndex(of: seconds) else { return seconds == 0 ? lengths[0] : 0 }
+        return index + 1 < lengths.count ? lengths[index + 1] : 0
+    }
 
     /// Off, then each choice in turn, then off again. A value that isn't a choice starts the cycle over.
     public static func next(after seconds: Int) -> Int {
