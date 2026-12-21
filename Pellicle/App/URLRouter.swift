@@ -121,6 +121,10 @@ enum URLRouter {
                 let text = StatusMenu().describe()
                 if let out { try? text.write(to: out, atomically: true, encoding: .utf8) }
             }
+        case "debug/recent-menu":
+            applyAppearance(value("appearance"))
+            seedHistory(directory: fileURL("seed"), show: false)
+            RecentMenuDebug.show(highlight: value("highlight").flatMap(Int.init))
         case "debug/onboarding":
             ScreenAccess.shared.debugState = value("access").flatMap(ScreenAccess.State.init(rawValue:))
             OnboardingWindowController.show(step: value("step").flatMap(OnboardingStep.init(rawValue:)) ?? .welcome, behindOthers: true)
@@ -379,10 +383,12 @@ enum URLRouter {
     private static func seedHistory(directory: URL?, show: Bool, size: CGSize? = nil) {
         guard let directory,
               let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        let media = files.filter { ["png", "jpg", "jpeg", "mp4", "mov"].contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let media = files.filter { ["png", "jpg", "jpeg", "mp4", "mov", "gif"].contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         for (index, url) in media.enumerated() {
             let createdAt = Date().addingTimeInterval(-Double(index) * 3_700)
-            if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
+            if url.pathExtension.lowercased() == "gif" {
+                HistoryStore.shared.add(Capture(kind: .video(url, gifURL: url), fileURL: url, createdAt: createdAt))
+            } else if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
                 HistoryStore.shared.add(Capture(kind: .video(url, gifURL: nil), fileURL: url, createdAt: createdAt))
             } else if let loaded = Capture(contentsOf: url) {
                 HistoryStore.shared.add(Capture(kind: loaded.kind, fileURL: url, createdAt: createdAt))
