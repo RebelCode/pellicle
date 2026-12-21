@@ -156,6 +156,8 @@ final class EditorModel {
         didSet {
             guard tool != oldValue else { return }
             if tool != .select && tool != .crop { selectedIDs = [] }
+            if tool == .highlighter && fitsHighlighterToText { prepareTextLines() }
+            if tool == .crop { prepareImageEdges() }
             onToolChange?(oldValue)
             onCanvasChange?()
         }
@@ -177,10 +179,47 @@ final class EditorModel {
     var counterStyle: AnnotationItem.CounterStyle = .filled
     var counterFormat: AnnotationItem.CounterFormat = .numbers
     var straightensHighlighter = true
+    /// A level highlighter stroke over text takes the line's height and sits on it.
+    var fitsHighlighterToText = true {
+        didSet { if fitsHighlighterToText && tool == .highlighter { prepareTextLines() } }
+    }
+    /// New pixelate and blur boxes start secure: the export keeps nothing of what's under them.
+    var filterMode: AnnotationItem.FilterMode = .secure
+    /// Lines of text in the base image as stored, in points, once they've been found.
+    @ObservationIgnored private var storedTextLines: [CGRect]?
+    /// Edges in the base image as stored, in points, once they've been found.
+    @ObservationIgnored private var storedImageEdges: ImageEdges?
+
+    /// Lines of text in the picture as it shows, turned, in document points.
+    var textLines: [CGRect]? {
+        let transform = document.orientation.transform(for: document.size)
+        return storedTextLines?.map { $0.applying(transform) }
+    }
+
+    /// Edges in the picture as it shows, turned, in document points. A quarter turn makes columns into rows.
+    var imageEdges: ImageEdges? {
+        guard let stored = storedImageEdges else { return nil }
+        let orientation = document.orientation
+        let transform = orientation.transform(for: document.size)
+        let columns = stored.vertical.map { CGPoint(x: $0, y: 0).applying(transform) }
+        let rows = stored.horizontal.map { CGPoint(x: 0, y: $0).applying(transform) }
+        return orientation.swapsAxes
+            ? ImageEdges(vertical: rows.map(\.x), horizontal: columns.map(\.y))
+            : ImageEdges(vertical: columns.map(\.x), horizontal: rows.map(\.y))
+    }
+    @ObservationIgnored private var textLineTask: Task<Void, Never>?
+    @ObservationIgnored private var edgeTask: Task<Void, Never>?
     /// Colours picked outside the palette, newest first, shared by every editor.
     var recentColors: [RGBAColor] = SettingsStore.shared.recentAnnotationColors {
         didSet { SettingsStore.shared.recentAnnotationColors = recentColors }
     }
+    /// Colours kept in the colour popover, in the order they were saved, shared by every editor.
+    var savedColors: [RGBAColor] = SettingsStore.shared.savedAnnotationColors {
+        didSet { SettingsStore.shared.savedAnnotationColors = savedColors }
+    }
+    /// The colour popover and the canvas popover, open or closed.
+    var showsColorPopover = false
+    var showsCanvasPopover = false
     var selectedIDs: Set<UUID> = [] {
         didSet {
             guard selectedIDs != oldValue else { return }
@@ -195,6 +234,8 @@ final class EditorModel {
     var cropAspect: CropAspect = .free
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
+    /// The Resize popover is open.
+    var showsResize = false
     /// The beautify preset whose name is being edited in place.
     var renamingPresetID: UUID?
     /// The preset library as it was before the last delete, offered back for a few seconds.
@@ -277,10 +318,7 @@ final class EditorModel {
     var canRedo: Bool { history.canRedo }
     var hasUnexportedChanges: Bool { document != exportedDocument }
 
-    var pixelSize: CGSize {
-        let size = AnnotationRenderer.layout(for: document).canvasSize
-        return CGSize(width: (size.width * document.scale).rounded(), height: (size.height * document.scale).rounded())
-    }
+    var pixelSize: CGSize { AnnotationRenderer.outputPixelSize(for: document) }
 
     // MARK: Undo
 
@@ -369,7 +407,7 @@ final class EditorModel {
     // MARK: Clipboard
 
     var canPaste: Bool {
-        pasteboard.availableType(from: [Self.pasteboardType]) != nil
+        pasteboard.availableType(from: [Self.pasteboardType]) != nil || LayerPictures.canRead(pasteboard)
     }
 
     func copySelection() {
@@ -386,10 +424,20 @@ final class EditorModel {
         pasteCount = -1
     }
 
+    /// Annotations copied in this editor paste as items; a picture on the pasteboard lands as an image layer.
     @discardableResult
     func paste() -> Bool {
+        if pasteboard.availableType(from: [Self.pasteboardType]) == nil, LayerPictures.canRead(pasteboard) {
+            LayerPictures.importImages(from: pasteboard) { [weak self] imported in
+                guard let self, !imported.isEmpty else { return }
+                self.insertImageLayers(imported, at: nil)
+            }
+            return true
+        }
         guard let data = pasteboard.data(forType: Self.pasteboardType),
-              let items = try? JSONDecoder().decode([AnnotationItem].self, from: data), !items.isEmpty else { return false }
+              let decoded = try? JSONDecoder().decode([AnnotationItem].self, from: data) else { return false }
+        let items = document.pastable(decoded, layersInside: LayerPictures.directory)
+        guard !items.isEmpty else { return false }
         pasteCount += 1
         let step = CGFloat(pasteCount) * 12
         let offset = document.pasteOffset(for: items, step: CGVector(dx: step, dy: step))
@@ -397,6 +445,67 @@ final class EditorModel {
         if tool != .select { tool = .select }
         selectedIDs = Set(document.insertCopies(of: items, offsetBy: offset))
         return true
+    }
+
+    // MARK: Image layers and canvas
+
+    /// Lays each picture on the canvas as an image layer, centred on point (or the middle of what shows), each one a
+    /// step down from the last. One undo step, and the new layers come out selected.
+    func insertImageLayers(_ pictures: [LayerPictures.Imported], at point: CGPoint?) {
+        guard !pictures.isEmpty else { return }
+        let area = document.visibleRect
+        let center = point ?? CGPoint(x: area.midX, y: area.midY)
+        checkpoint()
+        if tool != .select { tool = .select }
+        var ids: Set<UUID> = []
+        for (index, picture) in pictures.enumerated() {
+            let step = CGFloat(index) * 16
+            let rect = LayerImages.placement(
+                pixelSize: picture.pixelSize, scale: picture.scale, at: CGPoint(x: center.x + step, y: center.y + step), within: area
+            )
+            let item = AnnotationItem(kind: .image, start: rect.origin, end: CGPoint(x: rect.maxX, y: rect.maxY), imageURL: picture.url)
+            document.items.append(item)
+            ids.insert(item.id)
+        }
+        selectedIDs = ids
+    }
+
+    /// Turns or mirrors the whole picture with everything on it.
+    func turn(_ turn: CanvasTurn) {
+        checkpoint()
+        document = document.turned(turn)
+    }
+
+    /// A run of live changes, such as dragging the padding slider, is one undo step.
+    func setCanvasPadding(_ padding: CanvasPadding, live: Bool = false) {
+        let padding = padding.sanitized()
+        guard padding != document.canvasPadding else { return }
+        if !(live && history.coalescingKey == "canvas") {
+            checkpoint()
+            if live { history.beginCoalescing("canvas") }
+        }
+        document.canvasPadding = padding
+    }
+
+    /// Ends a run of live changes, so the next one is its own undo step.
+    func endLiveChange() {
+        history.endCoalescing()
+    }
+
+    func setCanvasFill(_ fill: RGBAColor?) {
+        guard fill != document.canvasFill else { return }
+        checkpoint()
+        document.canvasFill = fill
+    }
+
+    // MARK: Saved colours
+
+    func saveColor(_ color: RGBAColor) {
+        savedColors = SavedColors.adding(color, to: savedColors)
+    }
+
+    func removeSavedColor(_ color: RGBAColor) {
+        savedColors = SavedColors.removing(color, from: savedColors)
     }
 
     // MARK: Style
@@ -407,8 +516,9 @@ final class EditorModel {
         switch item.kind {
         case .pixelate, .blur:
             strokeWidth = item.lineWidth
+            filterMode = item.filterMode
             return
-        case .spotlight:
+        case .spotlight, .image:
             return
         case .blackout:
             blackoutColor = item.color
@@ -429,7 +539,10 @@ final class EditorModel {
         case .rectangle, .ellipse:
             strokeWidth = item.lineWidth
             filled = item.filled
-        case .line, .highlighter, .pen:
+        case .highlighter:
+            strokeWidth = item.lineWidth
+            if item.bandHeight != nil { fitsHighlighterToText = true }
+        case .line, .pen:
             strokeWidth = item.lineWidth
         }
         color = item.color
@@ -483,6 +596,8 @@ final class EditorModel {
                 $0.fontSize = Self.fontSize(forStrokeWidth: width)
             } else {
                 $0.lineWidth = width
+                // A size picked by hand replaces a band fitted to text.
+                $0.bandHeight = nil
             }
         }
     }
@@ -547,6 +662,15 @@ final class EditorModel {
         applyToSelection { if $0.kind == .text { $0.textAlignment = value } }
     }
 
+    func setFilterMode(_ value: AnnotationItem.FilterMode) {
+        filterMode = value
+        applyToSelection {
+            guard $0.kind == .pixelate || $0.kind == .blur else { return }
+            $0.filterMode = value
+            if value == .secure && $0.noiseSeed == nil { $0.noiseSeed = AnnotationItem.makeNoiseSeed() }
+        }
+    }
+
     func setCounterStyle(_ value: AnnotationItem.CounterStyle) {
         counterStyle = value
         applyToSelection { if $0.kind == .counter { $0.counterStyle = value } }
@@ -607,9 +731,60 @@ final class EditorModel {
             cornerRadius: kind.hasCorners ? cornerRadius : 0, fontSize: fontSize,
             arrowStyle: arrowStyle, dash: kind.hasDash ? dash : .solid,
             textStyle: textStyle, fontWeight: fontWeight, textAlignment: textAlignment,
-            counterStyle: counterStyle, counterFormat: counterFormat
+            counterStyle: counterStyle, counterFormat: counterFormat,
+            filterMode: kind == .pixelate || kind == .blur ? filterMode : .smooth,
+            noiseSeed: kind == .pixelate || kind == .blur ? AnnotationItem.makeNoiseSeed() : nil
         )
     }
+
+    // MARK: Resize
+
+    /// The export's pixel size before it's resized: the crop and the frame at the capture's scale.
+    var framedPixelSize: CGSize { AnnotationRenderer.framedPixelSize(for: document) }
+
+    func setOutputScale(_ scale: CGSize) {
+        let clamped = CGSize(
+            width: min(max(scale.width, ImageResize.scaleRange.lowerBound), ImageResize.scaleRange.upperBound),
+            height: min(max(scale.height, ImageResize.scaleRange.lowerBound), ImageResize.scaleRange.upperBound)
+        )
+        guard clamped != document.outputScale else { return }
+        checkpoint()
+        document.outputScale = clamped
+    }
+
+    // MARK: Image analysis
+
+    /// Finds the lines of text in the image in the background, the first time the highlighter needs them.
+    func prepareTextLines() {
+        guard storedTextLines == nil, textLineTask == nil else { return }
+        let image = baseImage
+        let size = document.size
+        textLineTask = Task { [weak self] in
+            let lines = await Task.detached(priority: .userInitiated) { TextLineDetector.lines(in: image, size: size) }.value
+            self?.storedTextLines = lines
+        }
+    }
+
+    /// Finds the image's edges in the background, the first time the crop box needs them.
+    func prepareImageEdges() {
+        guard storedImageEdges == nil, edgeTask == nil else { return }
+        let image = baseImage
+        let scale = CGFloat(image.width) / max(document.size.width, 1)
+        edgeTask = Task { [weak self] in
+            let edges = await Task.detached(priority: .userInitiated) { ImageEdges.detect(in: image).inPoints(scale: scale) }.value
+            self?.storedImageEdges = edges
+        }
+    }
+
+    #if DEBUG
+    /// Waits for both analyses, for self-tests.
+    func debugFinishAnalysis() async {
+        prepareTextLines()
+        prepareImageEdges()
+        await textLineTask?.value
+        await edgeTask?.value
+    }
+    #endif
 
     static let cornerRadii: [CGFloat] = [0, 4, 8, 16]
 
@@ -688,6 +863,6 @@ final class EditorModel {
     func exportCapture() -> Capture? {
         guard let image = exportImage() else { return nil }
         exportedDocument = document
-        return Capture(kind: .image(image, scale: document.scale))
+        return Capture(kind: .image(image, scale: document.exportScale))
     }
 }

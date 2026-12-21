@@ -126,6 +126,7 @@ final class OverlayView: NSView {
             windowRadius: wholeScreen != nil || window.map({ $0.frame == screen.frame }) == true ? 0 : Design.Radius.window,
             crosshair: mouseHere && overlay.purpose.allowsDrag && selection == nil && phase != .adjusting ? point : nil,
             handles: selection != nil && phase != .drawing,
+            guides: guideLines(selection: overlay.selection, origin: origin),
             duration: animated ? 0.2 : hoverMorph ? 0.12 : 0
         )
         shownWindow = selection == nil ? window?.id : nil
@@ -152,6 +153,21 @@ final class OverlayView: NSView {
         canvas.clipCrosshair(around: cutouts + (loupe.isHidden ? [] : loupe.cutouts))
     }
 
+    /// Each window edge the selection is snapped to, drawn from the end of the window's edge to the end of the selection's.
+    private func guideLines(selection: NSRect?, origin: NSPoint) -> [(CGPoint, CGPoint)] {
+        guard let selection else { return [] }
+        return overlay.activeGuides.map { guide in
+            switch guide.axis {
+            case .vertical:
+                let x = guide.position - origin.x
+                return (CGPoint(x: x, y: min(guide.span.lowerBound, selection.minY) - origin.y), CGPoint(x: x, y: max(guide.span.upperBound, selection.maxY) - origin.y))
+            case .horizontal:
+                let y = guide.position - origin.y
+                return (CGPoint(x: min(guide.span.lowerBound, selection.minX) - origin.x, y: y), CGPoint(x: max(guide.span.upperBound, selection.maxX) - origin.x, y: y))
+            }
+        }
+    }
+
     /// The instruction and Esc at rest; the drag modifiers once a drag starts. It steps aside when the drag
     /// reaches it and once the area is drawn, since the adjust bar takes over from there.
     private func layoutHint(purpose: SelectionPurpose, phase: SelectionPhase, selection: NSRect?, mouseHere: Bool) {
@@ -161,7 +177,9 @@ final class OverlayView: NSView {
             shownPurpose = purpose
             let size = "\(Int(screen.frame.width)) × \(Int(screen.frame.height))"
             let text = purpose == .fullscreen ? "Click to capture \(screen.localizedName), \(size)" : purpose.hint
-            hint.configure(variant, text: drawing ? nil : text, keys: drawing ? purpose.dragKeyHints : purpose.keyHints)
+            let snapKey: [(key: String, label: String)] = purpose.allowsDrag && SettingsStore.shared.snapToWindowEdges ? [("⌘", "No snapping")] : []
+            let presetKey: [(key: String, label: String)] = overlay.offersPresetSkip ? [("⇧", "Skip preset")] : []
+            hint.configure(variant, text: drawing ? nil : text, keys: drawing ? purpose.dragKeyHints + snapKey : presetKey + purpose.keyHints)
         }
         let size = hint.fittingSize
         let top = screen.visibleFrame.maxY - screen.frame.minY
@@ -243,6 +261,7 @@ private final class SelectionCanvas: NSView {
     private let highlightLayer = CAShapeLayer()
     private let edgeLayer = CAShapeLayer()
     private let crosshairLayer = CAShapeLayer()
+    private let guideLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
     private let crosshairMask = CAShapeLayer()
     private weak var frozen: CGImage?
@@ -252,7 +271,7 @@ private final class SelectionCanvas: NSView {
         super.init(frame: frame)
         layer = CALayer()
         wantsLayer = true
-        for sublayer in [frozenLayer, dimLayer, highlightLayer, crosshairLayer, edgeLayer, handlesLayer] {
+        for sublayer in [frozenLayer, dimLayer, highlightLayer, crosshairLayer, guideLayer, edgeLayer, handlesLayer] {
             sublayer.contentsScale = scale
             sublayer.frame = bounds
             layer?.addSublayer(sublayer)
@@ -266,6 +285,9 @@ private final class SelectionCanvas: NSView {
         edgeLayer.lineWidth = 1 / scale
         crosshairLayer.strokeColor = NSColor(white: 1, alpha: 0.42).cgColor
         crosshairLayer.lineWidth = 1 / scale
+        guideLayer.fillColor = nil
+        guideLayer.lineWidth = 1
+        guideLayer.lineCap = .butt
         crosshairMask.frame = bounds
         crosshairLayer.mask = crosshairMask
         handlesLayer.fillColor = NSColor.white.cgColor
@@ -289,7 +311,8 @@ private final class SelectionCanvas: NSView {
         dimLayer.add(fade, forKey: "fadeIn")
     }
 
-    func render(frozen image: CGImage?, selection: NSRect?, window: NSRect?, windowRadius: CGFloat, crosshair: NSPoint?, handles: Bool, duration: CFTimeInterval) {
+    func render(frozen image: CGImage?, selection: NSRect?, window: NSRect?, windowRadius: CGFloat, crosshair: NSPoint?, handles: Bool,
+                guides: [(CGPoint, CGPoint)], duration: CFTimeInterval) {
         CATransaction.begin()
         if duration > 0 {
             CATransaction.setAnimationDuration(duration)
@@ -343,6 +366,19 @@ private final class SelectionCanvas: NSView {
             crosshairLayer.isHidden = false
         } else {
             crosshairLayer.isHidden = true
+        }
+
+        if guides.isEmpty {
+            guideLayer.isHidden = true
+        } else {
+            let path = CGMutablePath()
+            for (start, end) in guides {
+                path.move(to: start)
+                path.addLine(to: end)
+            }
+            guideLayer.path = path
+            guideLayer.strokeColor = accent.cgColor
+            guideLayer.isHidden = false
         }
 
         if let selection, handles {
@@ -1220,7 +1256,7 @@ private final class ModeButton: NSView {
     /// Wide enough for the longest caption it can show, so the timer doesn't change width as it counts.
     var preferredWidth: CGFloat {
         guard let caption else { return Design.ControlHeight.regular }
-        let candidates = caption == "Off" || caption.hasSuffix("s") && Int(caption.dropLast()) != nil ? ["Off", "10s"] : [caption]
+        let candidates = caption == "Off" || caption.hasSuffix("s") && Int(caption.dropLast()) != nil ? ["Off", "88s"] : [caption]
         let widest = candidates.map { captionText($0, color: .labelColor).size().width }.max() ?? 0
         return max(44, ceil(widest) + Design.Space.md + 2)
     }

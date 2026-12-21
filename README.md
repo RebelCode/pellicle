@@ -87,7 +87,7 @@ Self-Timer, Record GIF and Capture Area and… (Copy, Save, Annotate, Pin) have 
 | `pellicle://capture-fullscreen?display=2` | Capture a display; without `display`, the one under the pointer |
 | `pellicle://capture-previous` | Capture the previous area again |
 | `pellicle://capture-scrolling?start=true&autoscroll=true` | Start a scrolling capture; `start` skips the Start button, `autoscroll` scrolls for you |
-| `pellicle://capture-text?linebreaks=false` | Copy the text in an area, here joined into paragraphs; `file=` reads an image instead |
+| `pellicle://capture-text?linebreaks=join` | Copy the text in an area with wrapped lines run together; `file=` reads an image instead |
 | `pellicle://all-in-one` | Open the All-in-One picker, on `x`, `y`, `width` and `height` when given |
 | `pellicle://self-timer?seconds=5` | Capture after 1 to 99 seconds, of an area when one is given, otherwise of an area or window you pick |
 | `pellicle://record-screen` | Start or stop a recording; with an area it starts recording that area |
@@ -100,7 +100,7 @@ Self-Timer, Record GIF and Capture Area and… (Copy, Save, Annotate, Pin) have 
 | `pellicle://open-history` | Open History |
 | `pellicle://open-settings?tab=recording` | Open Settings, on `general`, `shortcuts`, `capture`, `quick-access`, `recording` or `history` |
 
-Capture links take `action` (`copy`, `save`, `annotate` or `pin`) to do only that afterwards, and `cursor=true` to include the pointer. An area is in points from the bottom-left corner of `display`, where display 1 is the main display; without `display` it's the display under the pointer.
+Capture links take `action` (`copy`, `save`, `annotate` or `pin`) to do only that afterwards, and `cursor=true` or `cursor=false` to include the pointer or leave it out whatever Settings says. An area is in points from the bottom-left corner of `display`, where display 1 is the main display; without `display` it's the display under the pointer.
 
 Any app or website can open a `pellicle://` link, so every link apart from `open-history` and `open-settings` only runs when Settings › General › Allow URL automation is turned on.
 

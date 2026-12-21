@@ -17,6 +17,8 @@ struct Capture: Identifiable {
     /// Straight from the screen, so the default beautify preset may apply; files and history entries aren't.
     var isFresh = false
     var isWindow = false
+    /// Shift was held as the capture was taken: the default preset leaves it alone.
+    var skipsAutoStyle = false
     /// The capture as taken, before a preset's background was rendered into it. The editor reopens this with the style.
     var unstyled: Unstyled?
 

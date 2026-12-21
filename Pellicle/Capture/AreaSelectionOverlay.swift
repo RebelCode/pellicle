@@ -56,9 +56,10 @@ enum SelectionPurpose {
     }
 
     /// Recording and scrolling need the live screen; stills can be cut from the frame taken when the overlay opened.
+    /// Window capture freezes too, so menus and popovers that close as Pellicle takes focus can still be picked.
     /// The self-timer captures once it runs out, so it never freezes.
     var canFreeze: Bool {
-        self == .screenshot || self == .text || self == .fullscreen
+        self == .screenshot || self == .text || self == .fullscreen || self == .window
     }
 
     /// Holding Control as the capture is confirmed copies it instead of running the after-capture actions.
@@ -105,8 +106,13 @@ struct AreaSelection {
     var screen: NSScreen
     /// Set when the person clicked a window instead of dragging.
     var windowID: CGWindowID?
-    /// The area cut from the frozen frame, when the screen was frozen while selecting.
+    /// The clicked menu or popover, captured as the overlay opened, since it closes once Pellicle takes focus.
+    var windowCapture: Capture?
+    /// The area cut from the frozen frame, when the screen was frozen while selecting. For a clicked window,
+    /// the stand-in should the window be gone by the time it's captured.
     var frozenCapture: Capture?
+    /// Shift was held as the capture was confirmed: leave the default preset off this one.
+    var skipsPreset = false
     /// Control was held as the capture was confirmed: copy it instead of the usual after-capture actions.
     var copy = false
     /// The mode picked in All-In-One.
@@ -157,6 +163,7 @@ final class AreaSelectionOverlay {
         if freezes && SettingsStore.shared.freezeScreen && Permissions.hasScreenRecording {
             overlay.snapshots = await CaptureService.shared.snapshots(of: NSScreen.screens)
             overlay.hasFrozenFrame = !overlay.snapshots.isEmpty
+            if overlay.hasFrozenFrame { await overlay.captureTransientWindows() }
         }
         let previous = activating ? NSWorkspace.shared.frontmostApplication : nil
         let result = await withCheckedContinuation { continuation in
@@ -210,6 +217,14 @@ final class AreaSelectionOverlay {
     private(set) var copiedColor: String?
     private(set) var isPresentation = false
 
+    /// The window edges a dragged area snaps to, and the ones it's on right now.
+    private var snapGuides = SnapGuides(guides: [])
+    private(set) var activeGuides: [SnapGuides.Guide] = []
+    /// Menus and popovers taken before Pellicle took focus, by window.
+    private var transientCaptures: [CGWindowID: Capture] = [:]
+    /// The selection is being confirmed by letting go of a drawn area, where Shift meant a square, not skipping the preset.
+    private var confirmingRelease = false
+
     private var panels: [OverlayPanel] = []
     private var continuation: CheckedContinuation<AreaSelection?, Never>?
     private var windows: [WindowPicker.Item] = []
@@ -250,8 +265,26 @@ final class AreaSelectionOverlay {
     }
 
     var confirmTitle: String {
-        let title = controlCopies ? "Copy" : isAllInOne ? mode.confirmTitle : purpose.confirmTitle
+        var title = controlCopies ? "Copy" : isAllInOne ? mode.confirmTitle : purpose.confirmTitle
+        if skipsPreset { title += " Without Preset" }
         return isAllInOne && timer > 0 && mode.supportsTimer ? "\(title) in \(timer)s" : title
+    }
+
+    /// The default preset styles captures from this overlay, so Shift has something to skip.
+    var offersPresetSkip: Bool {
+        purpose.copiesWithControl && settings.beautifyAutoApply != .never && settings.beautifyPresets.defaultPreset != nil
+    }
+
+    /// Shift held while confirming leaves the default preset off. With presets on window captures only, it only
+    /// counts for a window.
+    var skipsPreset: Bool {
+        guard offersPresetSkip, modifiers.contains(.shift), drag == nil else { return false }
+        return settings.beautifyAutoApply == .all || selection == nil && (hoveredWindow != nil || purpose == .window)
+    }
+
+    /// Edges snap to windows unless that's off in Settings or Command is held.
+    var snapsToWindows: Bool {
+        settings.snapToWindowEdges && !modifiers.contains(.command)
     }
 
     var phase: SelectionPhase {
@@ -265,7 +298,9 @@ final class AreaSelectionOverlay {
 
     private func begin(_ continuation: CheckedContinuation<AreaSelection?, Never>) {
         self.continuation = continuation
-        windows = purpose.allowsWindowClick || isAllInOne ? WindowPicker.windowsOnScreen() : []
+        let onScreen = WindowPicker.windowsOnScreen(includingMenus: hasFrozenFrame)
+        windows = purpose.allowsWindowClick || isAllInOne ? onScreen : []
+        snapGuides = SnapGuides(frontToBack: onScreen.map(\.frame), extra: NSScreen.screens.map(\.visibleFrame))
         homeScreen = isAllInOne ? Displays.screenUnderMouse() : nil
         updateHover()
         panels = NSScreen.screens.map { OverlayPanel(screen: $0, overlay: self) }
@@ -320,7 +355,11 @@ final class AreaSelectionOverlay {
         }
         guard purpose.allowsDrag else { return }
         bounds = screen(containing: point).frame
-        drag = .drawing(anchor: NSPoint(x: point.x.rounded(), y: point.y.rounded()))
+        var anchor = NSPoint(x: point.x.rounded(), y: point.y.rounded())
+        if snapsToWindows {
+            anchor = snapGuides.snap(anchor, spanX: anchor.x...anchor.x, spanY: anchor.y...anchor.y).point
+        }
+        drag = .drawing(anchor: anchor)
         selection = nil
     }
 
@@ -346,6 +385,7 @@ final class AreaSelectionOverlay {
         mouse = location(of: event)
         let finished = drag
         drag = nil
+        activeGuides = []
         defer {
             updateHover()
             update()
@@ -353,7 +393,11 @@ final class AreaSelectionOverlay {
         switch finished {
         case .drawing:
             if let selection, selection.width >= 2, selection.height >= 2 {
-                if settings.confirmSelectionOnRelease { confirm() }
+                if settings.confirmSelectionOnRelease {
+                    confirmingRelease = true
+                    confirm()
+                    confirmingRelease = false
+                }
                 return
             }
             selection = selectionBeforeDrag
@@ -432,9 +476,10 @@ final class AreaSelectionOverlay {
         update()
     }
 
+    /// Off, the preset lengths and the length set in Settings, in turn.
     func cycleTimer() {
         guard isAllInOne, mode.supportsTimer else { return }
-        timer = SelfTimer.next(after: timer)
+        timer = SelfTimer.next(after: timer, including: settings.selfTimerSeconds)
         update()
     }
 
@@ -514,13 +559,21 @@ final class AreaSelectionOverlay {
 
     // MARK: State
 
+    /// Reshapes the selection for the drag so far. The edges that move snap to window edges near them, except
+    /// while a ratio holds the shape, since pulling one side over would break it.
     private func applyDrag() {
         guard let drag else { return }
-        let point = mouse
+        var point = mouse
         let shift = modifiers.contains(.shift), option = modifiers.contains(.option)
+        var guides: [SnapGuides.Guide] = []
         switch drag {
         case .drawing(let anchor):
             guard let downPoint, selection != nil || hypot(point.x - downPoint.x, point.y - downPoint.y) > 2 else { return }
+            if snapsToWindows, aspect == nil, !shift {
+                let snapped = snapGuides.snap(point, spanX: min(anchor.x, point.x)...max(anchor.x, point.x), spanY: min(anchor.y, point.y)...max(anchor.y, point.y))
+                point = snapped.point
+                guides = snapped.guides
+            }
             let span = CGSize(width: abs(point.x - anchor.x), height: abs(point.y - anchor.y))
             let ratio = aspect.map { $0.value(matching: span) } ?? (shift ? 1 : nil)
             let rect = SelectionGeometry.drawn(from: anchor, to: point, aspect: ratio, fromCenter: option, within: bounds)
@@ -529,12 +582,57 @@ final class AreaSelectionOverlay {
         case .moving(let start, let from):
             var delta = CGVector(dx: (point.x - start.x).rounded(), dy: (point.y - start.y).rounded())
             if shift { delta = SelectionGeometry.axisLocked(delta) }
-            selection = SelectionGeometry.moved(from, by: delta, within: bounds)
+            var moved = SelectionGeometry.moved(from, by: delta, within: bounds)
+            if snapsToWindows {
+                let snapped = snapGuides.snapMove(moved, horizontally: !shift || delta.dx != 0, vertically: !shift || delta.dy != 0)
+                moved = SelectionGeometry.moved(moved, by: snapped.offset, within: bounds)
+                guides = snapped.guides
+            }
+            selection = moved
         case .resizing(let handle, let from):
+            if snapsToWindows, aspect == nil, !shift {
+                let spanX = min(from.minX, point.x)...max(from.maxX, point.x), spanY = min(from.minY, point.y)...max(from.maxY, point.y)
+                let snapped = snapGuides.snap(point, spanX: handle.y == nil ? nil : spanX, spanY: handle.x == nil ? nil : spanY)
+                point = snapped.point
+                guides = snapped.guides
+            }
             let ratio = aspect?.value(matching: from.size) ?? (shift && from.height > 0 ? from.width / from.height : nil)
             let rect = SelectionGeometry.resized(from, handle: handle, to: point, aspect: ratio, fromCenter: option, within: bounds)
             selection = SelectionGeometry.snapped(rect)
         }
+        setActiveGuides(guides.filter { guide in selection.map { Self.touches(guide, $0) } ?? false })
+    }
+
+    /// Ticks the trackpad the moment an edge lands on a window edge, as dragging onto an alignment guide does elsewhere in macOS.
+    private func setActiveGuides(_ guides: [SnapGuides.Guide]) {
+        if guides.contains(where: { !activeGuides.contains($0) }), !isPresentation, !QuietMode.isOn {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        activeGuides = guides
+    }
+
+    /// Whether a side of `rect` lies on the guide, once clamping and rounding have had their say.
+    private static func touches(_ guide: SnapGuides.Guide, _ rect: NSRect) -> Bool {
+        switch guide.axis {
+        case .vertical: abs(rect.minX - guide.position) < 0.5 || abs(rect.maxX - guide.position) < 0.5
+        case .horizontal: abs(rect.minY - guide.position) < 0.5 || abs(rect.maxY - guide.position) < 0.5
+        }
+    }
+
+    /// Menus and popovers close as soon as Pellicle takes focus, so each is captured now, while the frozen frame shows it.
+    private func captureTransientWindows() async {
+        guard purpose.allowsWindowClick || isAllInOne else { return }
+        var frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        #if DEBUG
+        frontmost = Self.debugFrontmostPID ?? frontmost
+        #endif
+        let transient = WindowPicker.transient(in: WindowPicker.windowsOnScreen(includingMenus: true), frontmost: frontmost)
+        transientCaptures = await CaptureService.shared.captureWindows(transient.map(\.id))
+    }
+
+    /// The windows a click can take: menus and popovers only while the frozen frame still shows them.
+    private var pickableWindows: [WindowPicker.Item] {
+        isFrozen ? windows : windows.filter { $0.kind != .menu && transientCaptures[$0.id] == nil }
     }
 
     /// Space held mid-drag moves the selection instead of reshaping it; the drag carries on from there.
@@ -613,13 +711,13 @@ final class AreaSelectionOverlay {
     private func clickWindow() {
         if purpose == .fullscreen {
             finish(area: screen(containing: mouse).frame)
-        } else if purpose.allowsWindowClick, let window = WindowPicker.item(at: mouse, in: windows) {
+        } else if purpose.allowsWindowClick, let window = WindowPicker.item(at: mouse, in: pickableWindows) {
             finish(window: window)
         }
     }
 
     private func updateHover() {
-        hoveredWindow = purpose.allowsWindowClick && selection == nil && drag == nil ? WindowPicker.item(at: mouse, in: windows) : nil
+        hoveredWindow = purpose.allowsWindowClick && selection == nil && drag == nil ? WindowPicker.item(at: mouse, in: pickableWindows) : nil
     }
 
     private func update(animated: Bool = false) {
@@ -666,7 +764,12 @@ final class AreaSelectionOverlay {
 
     private func finish(window: WindowPicker.Item) {
         let screen = Displays.screen(mostlyContaining: window.frame) ?? Displays.screenUnderMouse()
-        finish(AreaSelection(rect: Displays.globalRect(fromAppKit: window.frame), screen: screen, windowID: window.id))
+        var selection = AreaSelection(rect: Displays.globalRect(fromAppKit: window.frame), screen: screen, windowID: window.id)
+        selection.windowCapture = transientCaptures[window.id]
+        if isFrozen, let snapshot = snapshots[screen.displayID] {
+            selection.frozenCapture = CaptureService.shared.capture(selection.rect.intersection(Displays.globalRect(fromAppKit: screen.frame)), from: snapshot, of: screen)
+        }
+        finish(selection)
     }
 
     private func finish(_ result: AreaSelection?) {
@@ -674,6 +777,7 @@ final class AreaSelectionOverlay {
         self.continuation = nil
         var result = result
         result?.copy = controlCopies
+        result?.skipsPreset = skipsPreset && !confirmingRelease
         if isAllInOne {
             result?.mode = mode
             result?.timer = mode.supportsTimer ? timer : 0
@@ -703,6 +807,16 @@ private extension NSPoint {
 #if DEBUG
 extension AreaSelectionOverlay {
     static var active: AreaSelectionOverlay? { current }
+    /// Stands in for the frontmost app when picking which windows are popovers, so a fixture app can play the part.
+    static var debugFrontmostPID: pid_t?
+
+    /// Snap to these rects (global top-left points) instead of the windows on screen, for checks that can't depend on them.
+    func debugSnap(to frames: [CGRect]) {
+        snapGuides = SnapGuides(frontToBack: frames.map(Displays.appKitRect(fromGlobal:)))
+    }
+
+    var debugWindows: [WindowPicker.Item] { windows }
+    var debugTransientCaptures: [CGWindowID: Capture] { transientCaptures }
 
     struct DebugScene {
         var purpose: SelectionPurpose = .screenshot
@@ -721,6 +835,10 @@ extension AreaSelectionOverlay {
         var mode: CaptureMode?
         var timer = 0
         var control = false
+        var shift = false
+        /// A window whose edges a drawing scene's dragged corner snaps to, with the guides drawn.
+        var snapTo: CGRect?
+        var windowKind: CapturableWindows.Kind = .window
     }
 
     /// Shows the overlay on the main display in a fixed state over `background`, for screenshots. It takes no input.
@@ -732,7 +850,8 @@ extension AreaSelectionOverlay {
         overlay.homeScreen = overlay.isAllInOne ? screen : nil
         overlay.snapshots[screen.displayID] = fill(scene.background, screen: screen)
         overlay.hasFrozenFrame = true
-        if scene.control { overlay.modifiers = .control }
+        if scene.control { overlay.modifiers.insert(.control) }
+        if scene.shift { overlay.modifiers.insert(.shift) }
         overlay.bounds = screen.frame
         overlay.mouse = NSPoint(x: scene.mouse.x, y: Displays.mainHeight - scene.mouse.y)
         overlay.aspect = scene.aspect
@@ -742,7 +861,7 @@ extension AreaSelectionOverlay {
             let app = scene.windowApp
             overlay.hoveredWindow = WindowPicker.Item(
                 id: 0, frame: Displays.appKitRect(fromGlobal: window),
-                owner: app?.localizedName ?? "Window", pid: app?.processIdentifier ?? 0
+                owner: app?.localizedName ?? "Window", pid: app?.processIdentifier ?? 0, kind: scene.windowKind
             )
         }
         if let selection {
@@ -753,6 +872,13 @@ extension AreaSelectionOverlay {
             case "edit": overlay.isEditingSize = true
             default: break
             }
+        }
+        if let snapTo = scene.snapTo, let selection, scene.phase == "drawing" {
+            // Drawn from the top-left corner to the pointer, which sits a few points off the window's bottom-right corner.
+            overlay.snapGuides = SnapGuides(frontToBack: [Displays.appKitRect(fromGlobal: snapTo)])
+            overlay.downPoint = NSPoint(x: selection.minX, y: selection.maxY)
+            overlay.applyDrag()
+            if scene.window == nil { overlay.hoveredWindow = nil }
         }
         if scene.copied { overlay.copiedColor = overlay.color(at: overlay.mouse)?.hex }
         overlay.panels = [OverlayPanel(screen: screen, overlay: overlay)]

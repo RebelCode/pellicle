@@ -95,11 +95,13 @@ enum URLRouter {
         case "capture-scrolling", "scrolling-capture":
             kind = .scrolling(start: AutomationFlag.parse(value("start")) ?? false, autoScroll: AutomationFlag.parse(value("autoscroll")) ?? false)
         case "capture-text":
-            let keep = AutomationFlag.parse(value("linebreaks"))
+            // linebreaks=join (or false) runs wrapped lines together; keep (or true) leaves them as shown.
+            let raw = value("linebreaks")?.lowercased()
+            let lineBreaks: ReadingOrder.LineBreaks = raw == "join" || AutomationFlag.parse(raw) == false ? .join : .keep
             switch file(.image) {
-            case .success(let url): return textFromFile(url, keepLineBreaks: keep)
+            case .success(let url): return textFromFile(url, lineBreaks: lineBreaks)
             case .failure(let failure): return .invalid(describe(failure))
-            case nil: kind = .text(keepLineBreaks: keep)
+            case nil: kind = .text(lineBreaks: lineBreaks)
             }
         case "record-screen": kind = .recording(gif: false)
         case "record-gif": kind = .recording(gif: true)
@@ -174,9 +176,9 @@ enum URLRouter {
         }
     }
 
-    private static func textFromFile(_ file: URL, keepLineBreaks: Bool?) -> Automation {
+    private static func textFromFile(_ file: URL, lineBreaks: ReadingOrder.LineBreaks) -> Automation {
         guard let image = Capture(contentsOf: file)?.image else { return .invalid("\(file.lastPathComponent) isn\u{2019}t an image") }
-        return .run { Task { await TextCaptureController.shared.recognize(image: image, keepLineBreaks: keepLineBreaks) } }
+        return .run { Task { await TextCaptureController.shared.recognize(image: image, lineBreaks: lineBreaks) } }
     }
 
     /// Pins the file, or asks for one when the link names none and a person opened it.
@@ -386,7 +388,10 @@ enum URLRouter {
             )
         case "debug/hud":
             applyAppearance(value("appearance"))
-            HUD.show(value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6)
+            HUD.show(
+                value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6,
+                action: value("action").map { HUD.Action(title: $0) {} }
+            )
         case "debug/name-prompt":
             applyAppearance(value("appearance"))
             let image = loadCapture(fileURL("file"))?.image
@@ -451,7 +456,7 @@ enum URLRouter {
             let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
             VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
         case "debug/selftest":
-            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames", "dir"].reduce(into: [String: String]()) { $0[$1] = value($1) }
+            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames", "dir", "fixture"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))
         case "debug/stitch":
             ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))
@@ -485,7 +490,8 @@ enum URLRouter {
 
     /// pellicle://debug/selection?bg=<png>&state=idle|drawing|adjust|edit|moving|resizing&sel=x,y,w,h&mouse=x,y
     ///   &win=x,y,w,h&app=<bundle id>&aspect=16:9&purpose=screenshot&copied=1&appearance=dark
-    ///   &mode=area|window|fullscreen|scrolling|text|video|gif (All-In-One)&timer=5&control=1
+    ///   &mode=area|window|fullscreen|scrolling|text|video|gif (All-In-One)&timer=5&control=1&shift=1
+    ///   &snap=x,y,w,h (a window the drawn corner snaps to)&kind=menu&autoApply=never|windows|all
     private static func showSelection(value: (String) -> String?, fileURL: (String) -> URL?) {
         guard let image = loadCapture(fileURL("bg"))?.image else { return }
         func rect(_ name: String) -> CGRect? {
@@ -522,6 +528,10 @@ enum URLRouter {
         scene.mode = value("mode").flatMap(CaptureMode.init(rawValue:))
         scene.timer = value("timer").flatMap(Int.init) ?? 0
         scene.control = value("control") == "1"
+        scene.shift = value("shift") == "1"
+        scene.snapTo = rect("snap")
+        if value("kind") == "menu" { scene.windowKind = .menu }
+        if let autoApply = value("autoApply").flatMap(BeautifyAutoApply.init) { SettingsStore.shared.beautifyAutoApply = autoApply }
         AreaSelectionOverlay.present(scene)
     }
 
@@ -620,6 +630,41 @@ enum URLRouter {
         let model = editor.model
         if value("demo") == "1" { model.document = EditorDemo.document(from: model.document) }
         if value("demo") == "styles" { model.document = EditorDemo.styles(from: model.document) }
+        if value("demo") == "text" { model.document = EditorDemo.textStyles(from: model.document) }
+        if value("filter") == "secure" {
+            model.filterMode = .secure
+            var document = model.document
+            for index in document.items.indices where document.items[index].kind == .pixelate || document.items[index].kind == .blur {
+                document.items[index].filterMode = .secure
+                document.items[index].noiseSeed = AnnotationItem.makeNoiseSeed()
+            }
+            model.document = document
+        }
+        if let percent = value("resize").flatMap(Int.init) { model.setOutputScale(ImageResize.scale(percent: percent)) }
+        if value("resizePanel") == "1" {
+            Task {
+                try? await Task.sleep(for: .seconds(0.6))
+                model.showsResize = true
+            }
+        }
+        if value("fit") == "1" {
+            // Fitted highlights over two wide lines of text the image has.
+            let skip = value("fitSkip").flatMap(Int.init) ?? 0
+            Task {
+                await model.debugFinishAnalysis()
+                let lines = (model.textLines ?? []).filter { $0.width > 90 }.sorted { $0.minY < $1.minY }.dropFirst(skip).prefix(2)
+                var document = model.document
+                for line in lines {
+                    let stroke = [CGPoint(x: line.minX + 4, y: line.midY + 3), CGPoint(x: line.maxX - 4, y: line.midY + 3)]
+                    guard let fit = TextLineFit.fit(stroke, width: 18, lines: model.textLines ?? []) else { continue }
+                    document.items.append(AnnotationItem(kind: .highlighter, points: fit.points, color: PaletteColor.presets[2].color, lineWidth: 4, bandHeight: fit.height))
+                }
+                model.document = document
+            }
+        }
+        if let guide = value("cropGuide")?.split(separator: ",").compactMap({ Double($0) }), guide.count == 2 {
+            editor.canvas.debugShowCropGuide(x: guide[0] >= 0 ? guide[0] : nil, y: guide[1] >= 0 ? guide[1] : nil)
+        }
         if let recent = value("recent") {
             model.recentColors = recent.split(separator: ",").compactMap { UInt32($0, radix: 16).map { RGBAColor(hex: $0) } }
         }
@@ -660,6 +705,38 @@ enum URLRouter {
         if let zoom = value("zoom").flatMap(Double.init) {
             let pan = value("pan")?.split(separator: ",").compactMap { Double($0) } ?? []
             editor.canvas.debugSetViewport(zoom: zoom, offset: pan.count == 2 ? CGPoint(x: pan[0], y: pan[1]) : .zero)
+        }
+        configureCanvas(editor, value: value)
+    }
+
+    /// layer=<png>,<png>&layerAt=x,y adds image layers, pad=<pt>&padSides=top,left&fill=<hex>|clear expands the canvas,
+    /// turn=rotateRight,flipHorizontal turns it, saved=<hex>,<hex> sets the saved colours, popover=canvas|color opens one.
+    private static func configureCanvas(_ editor: EditorWindowController, value: (String) -> String?) {
+        let model = editor.model
+        if let saved = value("saved") {
+            model.savedColors = saved.split(separator: ",").compactMap { UInt32($0, radix: 16).map { RGBAColor(hex: $0) } }
+        }
+        if let files = value("layer") {
+            let at = value("layerAt")?.split(separator: ",").compactMap { Double($0) } ?? []
+            let pictures = files.split(separator: ",").compactMap { LayerPictures.importImage(from: URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath)) }
+            model.insertImageLayers(pictures, at: at.count == 2 ? CGPoint(x: at[0], y: at[1]) : nil)
+            if value("deselect") == "1" { model.selectedIDs = [] }
+        }
+        for turn in (value("turn") ?? "").split(separator: ",").compactMap({ CanvasTurn(rawValue: String($0)) }) {
+            editor.canvas.turn(turn)
+        }
+        if let pad = value("pad").flatMap(Double.init) {
+            let sides = Set((value("padSides") ?? "top,left,bottom,right").split(separator: ",").map(String.init))
+            func side(_ name: String) -> CGFloat { sides.contains(name) ? pad : 0 }
+            model.setCanvasPadding(CanvasPadding(top: side("top"), left: side("left"), bottom: side("bottom"), right: side("right")))
+        }
+        if let fill = value("fill") {
+            model.setCanvasFill(fill == "clear" ? nil : UInt32(fill, radix: 16).map { RGBAColor(hex: $0) })
+        }
+        switch value("popover") {
+        case "canvas": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { model.showsCanvasPopover = true }
+        case "color": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { model.showsColorPopover = true }
+        default: break
         }
     }
 

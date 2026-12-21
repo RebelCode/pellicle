@@ -201,6 +201,8 @@ extension SettingsBackup.Schema {
             "afterCaptureAnnotate": .bool, "afterCapturePin": .bool,
             "afterRecordingShowQuickAccess": .bool, "afterRecordingCopy": .bool, "afterRecordingSave": .bool,
             "includeWindowShadow": .bool, "hideDesktopIcons": .bool,
+            "captureCursor": .bool, "snapToWindowEdges": .bool, "cropNotch": .bool, "textCaptureDetectsLinks": .bool,
+            "savedAnnotationColors": .json(maxBytes: 64 << 10, object: false),
             "captureScale": .choice(["native", "oneX"]),
             "imageFormat": .choice(["png", "jpeg", "webp", "heic"]),
             "jpegQuality": .double(0.3...1),
@@ -258,7 +260,7 @@ extension SettingsBackup.Schema {
             "captureArea", "captureFullscreen", "captureWindow", "capturePreviousArea", "captureText", "recordScreen",
             "captureScrolling", "allInOne", "selfTimer", "captureAreaCopy", "captureAreaSave", "captureAreaAnnotate",
             "captureAreaPin", "recordGIF", "pauseRecording", "togglePins", "closeAllPins", "restoreQuickAccess",
-            "toggleQuickAccess", "saveAllQuickAccess", "closeAllQuickAccess", "toggleCameraFullFrame",
+            "toggleQuickAccess", "saveAllQuickAccess", "closeAllQuickAccess", "toggleCameraFullFrame", "captureTextWithoutLineBreaks",
         ]
     )
 }

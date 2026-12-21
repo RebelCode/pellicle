@@ -50,6 +50,12 @@ final class SettingsStore {
 
     var includeWindowShadow: Bool { didSet { defaults.set(includeWindowShadow, forKey: "includeWindowShadow") } }
     var hideDesktopIcons: Bool { didSet { defaults.set(hideDesktopIcons, forKey: "hideDesktopIcons") } }
+    /// Draws the pointer into screenshots where it was when the capture started.
+    var captureCursor: Bool { didSet { defaults.set(captureCursor, forKey: "captureCursor") } }
+    /// Edges of a dragged area pull onto the window edges near them.
+    var snapToWindowEdges: Bool { didSet { defaults.set(snapToWindowEdges, forKey: "snapToWindowEdges") } }
+    /// Full-screen captures on a display with a notch leave out the black band a full-screen app has beside it.
+    var cropNotch: Bool { didSet { defaults.set(cropNotch, forKey: "cropNotch") } }
     var captureScale: CaptureScale { didSet { defaults.set(captureScale.rawValue, forKey: "captureScale") } }
     var imageFormat: ImageFormat { didSet { defaults.set(imageFormat.rawValue, forKey: "imageFormat") } }
     /// Quality for JPEG, WebP and HEIC, 0 to 1; kept under its original key from when only JPEG had one.
@@ -75,6 +81,8 @@ final class SettingsStore {
     var confirmSelectionOnRelease: Bool { didSet { defaults.set(confirmSelectionOnRelease, forKey: "confirmSelectionOnRelease") } }
     /// Screenshots and text capture are cut from the frame taken when the overlay opens, so menus and hover states stay.
     var freezeScreen: Bool { didSet { defaults.set(freezeScreen, forKey: "freezeScreen") } }
+    /// Links in captured text paste as links, and a capture that's only a link offers to open it.
+    var textCaptureDetectsLinks: Bool { didSet { defaults.set(textCaptureDetectsLinks, forKey: "textCaptureDetectsLinks") } }
 
     var quickAccessCorner: QuickAccessCorner { didSet { defaults.set(quickAccessCorner.rawValue, forKey: "quickAccessCorner") } }
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
@@ -153,6 +161,10 @@ final class SettingsStore {
     var recentAnnotationColors: [RGBAColor] {
         didSet { defaults.set(try? JSONEncoder().encode(recentAnnotationColors), forKey: "recentAnnotationColors") }
     }
+    /// Colours saved in the colour popover, in the order they were saved.
+    var savedAnnotationColors: [RGBAColor] {
+        didSet { defaults.set(try? JSONEncoder().encode(savedAnnotationColors), forKey: "savedAnnotationColors") }
+    }
 
     // Video editor export
     var videoExportFormat: String { didSet { defaults.set(videoExportFormat, forKey: "videoExportFormat") } }
@@ -208,11 +220,14 @@ final class SettingsStore {
         afterRecordingSave = bool("afterRecordingSave", save)
         includeWindowShadow = bool("includeWindowShadow", true)
         hideDesktopIcons = bool("hideDesktopIcons", false)
+        captureCursor = bool("captureCursor", false)
+        snapToWindowEdges = bool("snapToWindowEdges", true)
+        cropNotch = bool("cropNotch", true)
         captureScale = defaults.string(forKey: "captureScale").flatMap(CaptureScale.init) ?? .native
         imageFormat = defaults.string(forKey: "imageFormat").flatMap { ImageFormat(rawValue: $0) } ?? .png
         imageQuality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.9
         askForName = bool("askForName", false)
-        selfTimerSeconds = defaults.object(forKey: "selfTimerSeconds") as? Int ?? SelfTimer.defaultSeconds
+        selfTimerSeconds = SelfTimer.clamped(defaults.object(forKey: "selfTimerSeconds") as? Int ?? SelfTimer.defaultSeconds)
         allInOneMode = defaults.string(forKey: "allInOneMode").flatMap(CaptureMode.init) ?? .area
         allInOneTimer = defaults.object(forKey: "allInOneTimer") as? Int ?? 0
         filenameTemplate = defaults.string(forKey: "filenameTemplate") ?? FilenameTemplate.defaultPattern
@@ -224,6 +239,7 @@ final class SettingsStore {
         playSound = bool("playSound", true)
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
         freezeScreen = bool("freezeScreen", true)
+        textCaptureDetectsLinks = bool("textCaptureDetectsLinks", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         hasCompletedOnboarding = bool("hasCompletedOnboarding", false)
@@ -273,6 +289,7 @@ final class SettingsStore {
         historyRetention = HistoryRetention(days: defaults.object(forKey: "historyRetentionDays") as? Int ?? 0)
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
+        savedAnnotationColors = defaults.data(forKey: "savedAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
         beautifyPresets = defaults.data(forKey: "beautifyPresets").flatMap { try? JSONDecoder().decode(BeautifyPresetLibrary.self, from: $0) } ?? .starter
         beautifyAutoApply = defaults.string(forKey: "beautifyAutoApply").flatMap(BeautifyAutoApply.init) ?? .never
         beautifyAutoApplyOutside = bool("beautifyAutoApplyOutside", false)
@@ -316,7 +333,7 @@ extension SettingsStore {
 
     /// The default preset's style when the auto-apply setting covers this capture.
     func autoBeautifyStyle(for capture: Capture) -> BeautifyStyle? {
-        guard capture.isFresh, capture.unstyled == nil, capture.image != nil, let preset = beautifyPresets.defaultPreset else { return nil }
+        guard capture.isFresh, !capture.skipsAutoStyle, capture.unstyled == nil, capture.image != nil, let preset = beautifyPresets.defaultPreset else { return nil }
         switch beautifyAutoApply {
         case .never: return nil
         case .windows: return capture.isWindow ? preset.style : nil

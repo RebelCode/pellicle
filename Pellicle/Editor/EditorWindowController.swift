@@ -193,7 +193,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             item.view = NSHostingView(rootView: EditorToolsBar(model: model))
             item.label = "Tools"
         case Self.trailingItem:
-            item.view = NSHostingView(rootView: EditorTrailingBar(model: model) { [weak self] view in self?.share(from: view) })
+            item.view = NSHostingView(rootView: EditorTrailingBar(
+                model: model,
+                turn: { [weak self] turn in self?.canvas.turn(turn) },
+                share: { [weak self] view in self?.share(from: view) }
+            ))
             item.label = "Edit"
         default:
             return nil
@@ -268,10 +272,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             canvas.perform(.zoomIn)
         case ([.command], "-"):
             canvas.perform(.zoomOut)
+        case ([.command], "l"):
+            canvas.turn(.rotateLeft)
+        case ([.command], "r"):
+            canvas.turn(.rotateRight)
         case ([.command], "0"):
             canvas.perform(.fit)
         case ([.command], "1"):
             canvas.perform(.actualSize)
+        case ([.command, .option], "r"):
+            model.showsResize.toggle()
         case ([.command, .option], "i"):
             withAnimation(.snappy(duration: 0.22)) { model.sidebar = model.sidebar == .inspector ? nil : .inspector }
         case ([.command, .option], "p"):

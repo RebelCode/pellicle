@@ -1,9 +1,11 @@
 import AppKit
+import Annotation
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LayerImages.allow(LayerPictures.directory)
         #if DEBUG
         switch UserDefaults.standard.string(forKey: "appearance") {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)

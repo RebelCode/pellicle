@@ -45,6 +45,8 @@ enum DebugSelfTest {
             case "modes": await modes()
             case "integrity": await integrity()
             case "freeze": await freeze()
+            case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
+            case "canvas": await canvas()
             case "record-options": await recordOptions()
             case "record-mic-warning": await recordMicWarning()
             case "record-camera-full": await recordCameraFullFrame()
@@ -56,6 +58,8 @@ enum DebugSelfTest {
             case "recent": await recentMenu()
             case "settings": updateSettings()
             case "output-settings": await outputSettings()
+            case "annotate-tools": await annotateTools()
+            case "capture-text": await captureText()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -834,6 +838,198 @@ enum DebugSelfTest {
         model.selectedID = nil
     }
 
+    // MARK: Canvas: image layers, turning, expanding, saved colours
+
+    private static func solidImage(_ color: CGColor, width: Int, height: Int) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(color)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    private static func canvas() async {
+        guard let editor = await openEditor() else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        let base = Bitmap(model.baseImage)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-canvas-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        func rgba(_ bitmap: Bitmap, _ x: Int, _ y: Int) -> [UInt8] {
+            let start = (y * bitmap.width + x) * 4
+            return Array(bitmap.bytes[start..<start + 4])
+        }
+        func exported() -> Bitmap? { model.exportImage().map(Bitmap.init) }
+        func pasteboard(_ objects: [NSPasteboardWriting]) -> NSPasteboard {
+            let board = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+            board.clearContents()
+            board.writeObjects(objects)
+            return board
+        }
+        let green: [UInt8] = [0, 255, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+
+        // A picture file dropped on the canvas lands as a layer at its own size, centred where it was dropped.
+        let file = scratch.appendingPathComponent("green.png")
+        try? ImageEncoder.encode(solidImage(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1), width: 120, height: 80), as: .png, scale: 2).write(to: file)
+        let fileBoard = pasteboard([file as NSURL])
+        let accepted = editor.canvas.insertImages(from: fileBoard, atWindowPoint: editor.canvas.debugWindowPoint(forDocument: CGPoint(x: 200, y: 150)))
+        let layer = await waitFor(2) { model.document.items.first { $0.kind == .image } }
+        check("drop a picture file", accepted && layer?.rect == CGRect(x: 170, y: 130, width: 60, height: 40)
+              && layer.flatMap(\.imageURL).map { BeautifyBackdrop.isPicture($0, inside: LayerPictures.directory) } == true
+              && model.selectedIDs == Set(layer.map { [$0.id] } ?? []) && model.tool == .select,
+              "rect \(layer.map { NSStringFromRect($0.rect) } ?? "none") selected \(model.selectedIDs.count)")
+        if let after = exported() {
+            check("layer drawn", rgba(after, 400, 300) == green && rgba(after, 100, 100) == rgba(base, 100, 100), "centre \(rgba(after, 400, 300))")
+        }
+
+        // Image data with no file, as browsers and other apps drag it, lands the same way.
+        let redImage = NSImage(cgImage: solidImage(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), width: 40, height: 40), size: NSSize(width: 20, height: 20))
+        editor.canvas.insertImages(from: pasteboard([redImage]), atWindowPoint: editor.canvas.debugWindowPoint(forDocument: CGPoint(x: 60, y: 60)))
+        let second = await waitFor(2) { model.document.items.count == 2 ? model.document.items.last : nil }
+        check("drop image data", second?.kind == .image && second?.rect == CGRect(x: 50, y: 50, width: 20, height: 20), second.map { NSStringFromRect($0.rect) } ?? "none")
+        let empty = pasteboard([NSString(string: "not a picture")])
+        check("text is not a picture", !LayerPictures.canRead(empty) && !editor.canvas.insertImages(from: empty, atWindowPoint: .zero), "")
+
+        // A corner keeps the picture's shape, Shift stretches it, an edge stretches one way.
+        if let layer {
+            model.selectedID = layer.id
+            drag(editor, from: CGPoint(x: 230, y: 170), to: CGPoint(x: 290, y: 175))
+            let kept = model.document.items.first { $0.id == layer.id }?.rect ?? .zero
+            check("corner keeps the shape", kept.origin == layer.rect.origin && abs(kept.width / kept.height - 1.5) < 0.01 && kept.width > 100,
+                  NSStringFromRect(kept))
+            model.undo()
+            drag(editor, from: CGPoint(x: 230, y: 170), to: CGPoint(x: 290, y: 175), shift: true)
+            let free = model.document.items.first { $0.id == layer.id }?.rect ?? .zero
+            check("shift stretches", abs(free.width - 120) < 0.5 && abs(free.height - 45) < 0.5, NSStringFromRect(free))
+            model.undo()
+        }
+
+        // Undo takes both drops back off in turn.
+        model.undo()
+        let afterOneUndo = model.document.items.count
+        model.undo()
+        check("undo removes dropped layers", afterOneUndo == 1 && model.document.items.isEmpty, "after one \(afterOneUndo)")
+        model.redo()
+        model.redo()
+        check("redo brings them back", model.document.items.map(\.kind) == [.image, .image], "")
+
+        // Expanding the canvas adds filled room; transparent leaves it clear.
+        model.setCanvasPadding(CanvasPadding(all: 40))
+        model.setCanvasFill(RGBAColor(hex: 0xF2464B))
+        if let after = exported() {
+            check("expand canvas", after.width == 960 && after.height == 760 && rgba(after, 2, 2) == [0xF2, 0x46, 0x4B, 255]
+                  && rgba(after, 480, 380) == green && rgba(after, 80 + 20, 80 + 20) == rgba(base, 20, 20),
+                  "\(after.width)x\(after.height) corner \(rgba(after, 2, 2))")
+        }
+        model.setCanvasFill(nil)
+        if let after = exported() { check("transparent canvas", rgba(after, 2, 2)[3] == 0, "corner \(rgba(after, 2, 2))") }
+        model.setCanvasPadding(CanvasPadding(top: 10, left: 0, bottom: 0, right: 30), live: true)
+        model.setCanvasPadding(CanvasPadding(top: 20, left: 0, bottom: 0, right: 30), live: true)
+        model.endLiveChange()
+        model.undo()
+        check("live padding is one undo step", model.document.canvasPadding == CanvasPadding(all: 40), "\(model.document.canvasPadding)")
+
+        // Turning moves everything with the image and undoes back to the same pixels.
+        let beforeTurn = exported()
+        editor.canvas.turn(.rotateRight)
+        if let after = exported() {
+            // The red layer's centre at (60, 60) turns to (240, 60), then the 40 pt of room on each side.
+            check("rotate right", after.width == 760 && after.height == 960 && rgba(after, 560, 200) == red && rgba(after, 380, 480) == green,
+                  "\(after.width)x\(after.height) \(rgba(after, 560, 200))")
+        }
+        editor.canvas.turn(.flipHorizontal)
+        if let after = exported() {
+            check("flip horizontal", after.width == 760 && rgba(after, 200, 200) == red && rgba(after, 560, 200) != red, "\(rgba(after, 200, 200))")
+        }
+        editor.canvas.turn(.rotateLeft)
+        editor.canvas.turn(.flipVertical)
+        if let after = exported(), let beforeTurn {
+            // Right, mirror, left and a vertical mirror come back to where they started.
+            check("turns compose back to the start", after.bytes == beforeTurn.bytes && model.document.orientation == .up, "")
+        }
+        for _ in 0..<4 { model.undo() }
+        check("turns undo", exported()?.bytes == beforeTurn?.bytes && model.document.orientation == .up, "")
+        let turnedOnce = model.document.turned(.rotateLeft)
+
+        // A .pellicle package carries the layers, the turn and the canvas, and opens the same.
+        var saved = turnedOnce
+        saved.canvasFill = RGBAColor(hex: 0x22A6E8)
+        let package = scratch.appendingPathComponent("canvas.pellicle")
+        do {
+            try EditableDocuments.shared.writePackage(saved, baseImage: model.baseImage, to: package)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: package.path)) ?? []
+            let layerFiles = names.filter { PellicleDocumentPackage.isLayerName($0) }
+            switch EditableDocuments.shared.readPackage(at: package) {
+            case .success(let restoration):
+                var expected = saved
+                expected.baseImageURL = nil
+                let same = restoration.document == expected
+                let rendered = AnnotationRenderer.render(restoration.document, baseImage: restoration.baseImage).map(Bitmap.init)
+                let original = AnnotationRenderer.render(expected, baseImage: model.baseImage).map(Bitmap.init)
+                check("package round trip", layerFiles.count == 2 && same && rendered != nil && rendered?.bytes == original?.bytes,
+                      "layer files \(layerFiles.count) same \(same)")
+            case .failure(let error):
+                check("package round trip", false, "\(error)")
+            }
+        } catch {
+            check("package round trip", false, error.localizedDescription)
+        }
+
+        // A package written by a version 1 build still opens, with its annotations.
+        var plain = AnnotationDocument(image: model.baseImage, scale: 2)
+        plain.items = [AnnotationItem(kind: .rectangle, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 90, y: 60))]
+        let oldPackage = scratch.appendingPathComponent("old.pellicle")
+        if var object = (try? JSONSerialization.jsonObject(with: EditableDocument.encode(plain))) as? [String: Any],
+           var body = object["document"] as? [String: Any] {
+            for key in ["orientation", "canvasPadding", "canvasFill"] { body[key] = nil }
+            object["document"] = body
+            object["version"] = 1
+            try? FileManager.default.createDirectory(at: oldPackage, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: object).write(to: oldPackage.appendingPathComponent("document.json"))
+            try? ImageEncoder.encode(model.baseImage, as: .png, scale: 2).write(to: oldPackage.appendingPathComponent("image.png"))
+        }
+        if case .success(let restoration) = EditableDocuments.shared.readPackage(at: oldPackage) {
+            check("version 1 package opens", restoration.document.items.map(\.kind) == [.rectangle] && restoration.document.orientation == .up, "")
+        } else {
+            check("version 1 package opens", false, "")
+        }
+
+        // Saved colours persist and come off again.
+        let teal = RGBAColor(hex: 0x1A7F86)
+        let before = SettingsStore.shared.savedAnnotationColors
+        model.saveColor(teal.withAlpha(0.5))
+        model.saveColor(teal)
+        let stored = SettingsStore.shared.savedAnnotationColors
+        model.removeSavedColor(teal)
+        check("saved colours", stored == before + [teal] && SettingsStore.shared.savedAnnotationColors == before, "stored \(stored.count)")
+
+        // A crafted pasteboard can't point a layer at a file outside Pellicle's layer folder.
+        let crafted = [
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: URL(fileURLWithPath: "/etc/hosts")),
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: LayerPictures.directory.appendingPathComponent("../../x.png")),
+            AnnotationItem(kind: .rectangle, end: CGPoint(x: 40, y: 40)),
+        ]
+        let craftedBoard = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+        craftedBoard.clearContents()
+        if let data = try? JSONEncoder().encode(crafted) { craftedBoard.setData(data, forType: EditorModel.pasteboardType) }
+        let ownBoard = model.pasteboard
+        model.pasteboard = craftedBoard
+        let countBefore = model.document.items.count
+        let pasted = model.paste()
+        let added = model.document.items.suffix(model.document.items.count - countBefore)
+        check("crafted paste drops outside layers", pasted && added.map(\.kind) == [.rectangle], "added \(added.map(\.kind))")
+        model.pasteboard = ownBoard
+        craftedBoard.releaseGlobally()
+
+        editor.window?.close()
+    }
+
     // MARK: Editor tools
 
     private static func editorTools() async {
@@ -1556,6 +1752,11 @@ enum DebugSelfTest {
         ]
         let drift = enums.filter { choices($0.0) != Set($0.1) }.map(\.0)
         check("backup schema matches the app's choices", drift.isEmpty, drift.isEmpty ? "\(enums.count) lists" : "out of step: \(drift)")
+        // Write every setting once, so the check below sees the whole set and not only the ones changed so far.
+        for child in Mirror(reflecting: settings).children {
+            guard let name = child.label?.trimmingCharacters(in: CharacterSet(charactersIn: "_")), !name.hasPrefix("$") else { continue }
+            if settings.storage.object(forKey: name) == nil, let flag = child.value as? Bool { settings.storage.set(flag, forKey: name) }
+        }
         let excluded: Set<String> = ["allowURLAutomation", "historyTextSearch", "lastArea", "hasCompletedOnboarding", "saveFolder"]
         let stored = Set(settings.storage.dictionaryRepresentation().keys).subtracting(UserDefaults(suiteName: "pellicle-empty-\(UUID().uuidString)")?.dictionaryRepresentation().keys.map { $0 } ?? [])
         let unlisted = stored.filter { !$0.hasPrefix(SettingsBackup.shortcutPrefix) && schema.rules[$0] == nil && !excluded.contains($0) }
@@ -1955,6 +2156,7 @@ enum DebugSelfTest {
     private static func selection() async {
         let settings = SettingsStore.shared
         settings.confirmSelectionOnRelease = false
+        settings.snapToWindowEdges = false
         settings.freezeScreen = true
         info("screen recording", Permissions.hasScreenRecording ? "granted" : "missing, freeze not tested")
         let task = Task { await AreaSelectionOverlay.select(purpose: .screenshot, activating: false) }
@@ -2522,6 +2724,604 @@ enum DebugSelfTest {
         var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
         saved["version"] = EditableDocument.currentVersion + 1
         try JSONSerialization.data(withJSONObject: saved).write(to: url, options: .atomic)
+    }
+
+    // MARK: Annotate tools
+
+    /// An image with lines of dark text on white and an optional grey panel, at two pixels per point; returns the
+    /// line boxes in points.
+    private static func textImage(lines: [String], size: CGSize = CGSize(width: 800, height: 500), fontSize: CGFloat = 22, panel: CGRect? = nil) -> (image: CGImage, lines: [CGRect]) {
+        let scale: CGFloat = 2
+        let width = Int(size.width * scale), height = Int(size.height * scale)
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let panel {
+            context.setFillColor(CGColor(gray: 0.86, alpha: 1))
+            context.fill(CGRect(x: panel.minX * scale, y: CGFloat(height) - panel.maxY * scale, width: panel.width * scale, height: panel.height * scale))
+        }
+        let font = AnnotationRenderer.textFont(size: fontSize * scale, weight: .regular)
+        var boxes: [CGRect] = []
+        for (index, text) in lines.enumerated() {
+            let top = 60 + CGFloat(index) * fontSize * 1.6
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black.cgColor]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+            let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+            let baseline = top + fontSize * 0.8
+            context.textPosition = CGPoint(x: 40 * scale, y: CGFloat(height) - baseline * scale)
+            CTLineDraw(line, context)
+            boxes.append(CGRect(x: 40, y: top, width: lineWidth / scale, height: fontSize))
+        }
+        return (context.makeImage()!, boxes)
+    }
+
+    private static func openEditor(with image: CGImage) async -> EditorWindowController? {
+        let capture = Capture(kind: .image(image, scale: 2))
+        guard let editor = EditorWindowController.open(capture: capture, focus: false), let window = editor.window else { return nil }
+        let visible = NSScreen.screens[0].visibleFrame
+        window.setFrame(NSRect(x: visible.maxX - 300, y: visible.minY + 300 - 760, width: 1100, height: 760), display: true)
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        await pause(0.4)
+        return editor
+    }
+
+    private static func annotateTools() async {
+        let panel = CGRect(x: 520, y: 60, width: 240, height: 380)
+        let source = textImage(lines: ["Highlight this sentence please", "A second line of words", "And a third"], panel: panel)
+        guard let editor = await openEditor(with: source.image) else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        await model.debugFinishAnalysis()
+        let found = model.textLines ?? []
+        check("text lines found", found.count >= 3, "\(found.count): " + found.map { NSStringFromRect($0) }.joined(separator: " "))
+        let edges = model.imageEdges ?? ImageEdges()
+        check("panel edges found", edges.vertical.contains { abs($0 - 520) <= 1 } && edges.vertical.contains { abs($0 - 760) <= 1 }
+              && edges.horizontal.contains { abs($0 - 60) <= 1 } && edges.horizontal.contains { abs($0 - 440) <= 1 },
+              "x \(edges.vertical.prefix(12)) y \(edges.horizontal.prefix(12))")
+
+        // A quarter turn carries the found edges and lines round with the picture.
+        model.turn(.rotateRight)
+        let turnedEdges = model.imageEdges ?? ImageEdges()
+        let height = model.document.size.height
+        check("edges turn with the picture", turnedEdges.horizontal.contains { abs($0 - 520) <= 1 } && turnedEdges.vertical.contains { abs($0 - (height - 60)) <= 1 },
+              "x \(turnedEdges.vertical.prefix(8)) y \(turnedEdges.horizontal.prefix(8))")
+        let turnedLine = model.textLines?.first { $0.height > $0.width }
+        check("text lines turn with the picture", turnedLine != nil, turnedLine.map(NSStringFromRect) ?? "none")
+        model.undo()
+
+        // Smart highlighter: a rough level stroke over the first line takes its height and centre.
+        let target = source.lines[0]
+        let detected = found.min { abs($0.midY - target.midY) < abs($1.midY - target.midY) } ?? target
+        reset(editor)
+        model.tool = .highlighter
+        model.fitsHighlighterToText = true
+        drag(editor, from: CGPoint(x: target.minX + 6, y: target.midY + 5), to: CGPoint(x: target.maxX - 4, y: target.midY + 4))
+        if let item = model.document.items.first, let band = item.bandHeight, let y = item.points.first?.y {
+            check("highlighter fits the line", abs(y - detected.midY) < 1 && band > target.height * 0.8 && band < target.height * 2,
+                  "band \(String(format: "%.1f", band)) y \(String(format: "%.1f", y)) line \(NSStringFromRect(detected))")
+        } else {
+            check("highlighter fits the line", false, "no band: \(model.document.items.map(\.bandHeight))")
+        }
+        reset(editor)
+        model.tool = .highlighter
+        model.fitsHighlighterToText = false
+        drag(editor, from: CGPoint(x: target.minX + 6, y: target.midY + 5), to: CGPoint(x: target.maxX - 4, y: target.midY + 4))
+        check("fit to text off leaves the band alone", model.document.items.first.map { $0.bandHeight == nil } ?? false, "")
+        model.fitsHighlighterToText = true
+
+        // Secure pixelate and blur: a seed of their own, stable, and unlike the smooth filter.
+        for tool in [EditorTool.pixelate, .blur] {
+            reset(editor)
+            model.tool = tool
+            model.setFilterMode(.secure)
+            drag(editor, from: CGPoint(x: 30, y: 50), to: CGPoint(x: 360, y: 140))
+            guard let item = model.document.items.first, let first = model.exportImage(), let second = model.exportImage() else {
+                check("\(tool.rawValue) secure", false, "no item")
+                continue
+            }
+            let secureMode = item.filterMode == .secure && item.noiseSeed != nil
+            model.selectedID = item.id
+            model.setFilterMode(.smooth)
+            let smooth = model.exportImage().map(Bitmap.init)
+            let box = CGRect(x: 60, y: 100, width: 660, height: 180)
+            let differs = smooth.map { Bitmap(first).changed(from: $0, in: box) } ?? 0
+            check("\(tool.rawValue) secure", secureMode && Bitmap(first).bytes == Bitmap(second).bytes && differs > 0.3 && model.document.items.first?.filterMode == .smooth,
+                  "secure \(secureMode) differs from smooth \(String(format: "%.2f", differs))")
+        }
+        model.setFilterMode(.secure)
+
+        // Seven text styles, each drawn differently, on the grey panel so a white outline shows.
+        var renders: [AnnotationItem.TextStyle: [UInt8]] = [:]
+        for style in AnnotationItem.TextStyle.allCases {
+            reset(editor)
+            var document = model.document
+            document.items = [AnnotationItem(kind: .text, start: CGPoint(x: 560, y: 300), color: PaletteColor.presets[4].color, text: "Style", fontSize: 34, textStyle: style)]
+            model.document = document
+            renders[style] = model.exportImage().map { Bitmap($0).bytes }
+        }
+        let styles = AnnotationItem.TextStyle.allCases
+        var same: [String] = []
+        for (index, a) in styles.enumerated() {
+            for b in styles.dropFirst(index + 1) where renders[a] == renders[b] { same.append("\(a.rawValue)=\(b.rawValue)") }
+        }
+        check("seven text styles render apart", renders.count == 7 && same.isEmpty, "\(renders.count) styles, same: \(same)")
+
+        // Crop edges snap to the panel, and Command drags freely.
+        reset(editor)
+        model.tool = .crop
+        await pause(0.2)
+        editor.canvas.debugDragCrop(from: CGPoint(x: 800, y: 250), to: CGPoint(x: 763, y: 250))
+        let snapped = editor.canvas.debugCrop
+        editor.canvas.debugEndCropDrag(at: CGPoint(x: 763, y: 250))
+        check("crop edge snaps to the panel", snapped.draft.map { abs($0.maxX - 760) < 0.6 } == true && snapped.snapX.map { abs($0 - 760) < 0.6 } == true,
+              "draft \(snapped.draft.map(NSStringFromRect) ?? "nil") guide \(snapped.snapX.map { "\($0)" } ?? "nil")")
+        check("guide clears on release", editor.canvas.debugCrop.snapX == nil, "")
+        let edge = editor.canvas.debugCrop.draft?.maxX ?? 760
+        editor.canvas.debugDragCrop(from: CGPoint(x: edge, y: 250), to: CGPoint(x: 703, y: 250), free: true)
+        let free = editor.canvas.debugCrop
+        editor.canvas.debugEndCropDrag(at: CGPoint(x: 703, y: 250))
+        check("command drags the crop freely", free.draft.map { abs($0.maxX - 703) < 0.6 } == true && free.snapX == nil,
+              free.draft.map(NSStringFromRect) ?? "nil")
+        editor.canvas.cancelCrop()
+
+        // Resize: the export comes out at the picked size, and undo brings it back.
+        reset(editor)
+        let base = model.framedPixelSize
+        model.setOutputScale(ImageResize.scale(percent: 50))
+        let half = model.exportImage()
+        let capture = model.exportCapture()
+        let expected = CGSize(width: (base.width / 2).rounded(), height: (base.height / 2).rounded())
+        check("resize halves the export", half.map { CGSize(width: $0.width, height: $0.height) == expected } == true && model.pixelSize == expected,
+              "\(half.map { "\($0.width)x\($0.height)" } ?? "nil") from \(base)")
+        check("half-size Retina exports at 1x", capture?.scale == 1, "\(capture?.scale ?? 0)")
+        model.setOutputScale(ImageResize.scale(width: 1000, base: base, current: model.document.outputScale, keepsAspect: true))
+        check("typed width keeps the aspect", model.pixelSize.width == 1000 && abs(model.pixelSize.height - (base.height * 1000 / base.width).rounded()) < 1, "\(model.pixelSize)")
+        model.undo()
+        model.undo()
+        check("undo restores the size", model.document.isNativeSize && model.pixelSize == base, "\(model.pixelSize)")
+        check("symbols exist", NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil) != nil
+              && NSImage(systemSymbolName: "arrow.up.and.down.text.horizontal", accessibilityDescription: nil) != nil, "")
+        editor.window?.close()
+    }
+
+    // MARK: Capture text
+
+    private static func captureText() async {
+        let paragraph = textImage(lines: ["The quick brown fox jumps", "over the lazy dog and keeps", "running"], size: CGSize(width: 600, height: 260), fontSize: 26)
+        func read(_ lineBreaks: ReadingOrder.LineBreaks) -> TextRecognizer.Outcome? {
+            do {
+                return try TextRecognizer.run(on: paragraph.image, lineBreaks: lineBreaks)
+            } catch {
+                info("text recognition error", error.localizedDescription)
+                return nil
+            }
+        }
+        let keep = read(.keep)
+        let join = read(.join)
+        if case .text(let kept) = keep, case .text(let joined) = join {
+            check("keep shows three lines", kept.split(separator: "\n").count == 3, kept.replacingOccurrences(of: "\n", with: "⏎"))
+            check("join runs them into one", !joined.contains("\n") && joined.lowercased().contains("jumps over") && joined.lowercased().contains("keeps running"), joined)
+        } else {
+            check("recognised the paragraph", false, "\(String(describing: keep)) \(String(describing: join))")
+        }
+
+        let controller = TextCaptureController.shared
+        let original = (controller.pasteboard, controller.openURL)
+        let board = NSPasteboard(name: NSPasteboard.Name("pellicle.selftest.\(UUID().uuidString)"))
+        var opened: [URL] = []
+        controller.pasteboard = board
+        controller.openURL = { opened.append($0) }
+        defer {
+            controller.pasteboard = original.0
+            controller.openURL = original.1
+            board.releaseGlobally()
+        }
+        let settings = SettingsStore.shared
+        settings.textCaptureDetectsLinks = true
+        settings.playSound = true
+        let plays = OutputService.shared.textCaptureSoundPlays
+
+        controller.deliver(.text("See https://example.com/docs for more"), announce: true)
+        let types = board.types ?? []
+        check("links paste as rich text", types.contains(.rtf) && board.string(forType: .string) == "See https://example.com/docs for more" && !types.contains(.URL),
+              types.map(\.rawValue).joined(separator: ","))
+        check("text with a link says so", HUD.debugMessages.last == "Copied text with a link", HUD.debugMessages.last ?? "")
+        check("text capture sound plays", OutputService.shared.textCaptureSoundPlays == plays + 1, "")
+
+        controller.deliver(.text("https://example.com/pricing"), announce: false)
+        check("a lone link copies as a URL", board.string(forType: .URL) == "https://example.com/pricing", board.types?.map(\.rawValue).joined(separator: ",") ?? "")
+        check("a lone link offers Open", HUD.debugMessages.last == "Copied link", HUD.debugMessages.last ?? "")
+        HUD.debugPerformAction()
+        check("Open opens the link", opened == [URL(string: "https://example.com/pricing")!], opened.map(\.absoluteString).joined(separator: " "))
+        check("only announced captures play", OutputService.shared.textCaptureSoundPlays == plays + 1, "")
+
+        settings.textCaptureDetectsLinks = false
+        controller.deliver(.text("See https://example.com/docs"), announce: false)
+        check("detect links off copies plain text", !(board.types ?? []).contains(.rtf) && HUD.debugMessages.last == "Copied text", HUD.debugMessages.last ?? "")
+        settings.textCaptureDetectsLinks = true
+
+        let wav = TextCaptureSound.wav()
+        check("text capture sound", wav.prefix(4) == Data("RIFF".utf8) && abs(OutputService.shared.debugTextCaptureSoundDuration - TextCaptureSound.duration) < 0.02,
+              String(format: "%.2fs, %d bytes", OutputService.shared.debugTextCaptureSoundDuration, wav.count))
+        check("second shortcut", Hotkeys.bindings.contains { $0.name == .captureTextWithoutLineBreaks && $0.title == "Capture Text Without Line Breaks" }, "")
+    }
+
+}
+
+// MARK: Capture overlay extras
+
+private extension Capture {
+    var freshCopy: Capture {
+        var copy = self
+        copy.isFresh = true
+        return copy
+    }
+}
+
+extension DebugSelfTest {
+    /// Snapping, Shift skipping the preset, menus and popovers, the notch crop, desktop widgets, the pointer and
+    /// self-timer lengths. `fixture` is the PID of a helper app showing a fake menu and a popover; without it those checks are skipped.
+    static func captureExtras(fixture: pid_t?, out: URL?) async {
+        let settings = SettingsStore.shared
+        settings.confirmSelectionOnRelease = false
+        settings.freezeScreen = false
+        settings.snapToWindowEdges = true
+        settings.beautifyAutoApply = .never
+
+        func open(_ purpose: SelectionPurpose = .screenshot) async -> (Task<AreaSelection?, Never>, OverlayPanel, AreaSelectionOverlay)? {
+            let task = Task { await AreaSelectionOverlay.select(purpose: purpose, activating: false) }
+            guard let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }),
+                  let overlay = AreaSelectionOverlay.active else {
+                check("overlay opens", false, "no overlay panel")
+                task.cancel()
+                return nil
+            }
+            return (task, panel, overlay)
+        }
+        func event(_ panel: OverlayPanel, _ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: panel.convertPoint(fromScreen: NSPoint(x: point.x, y: panel.frame.maxY - point.y)), modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+        }
+        /// Presses at `from`, drags to `to` and reports the guides in use just before letting go.
+        @discardableResult
+        func drag(_ panel: OverlayPanel, _ overlay: AreaSelectionOverlay, _ from: CGPoint, _ to: CGPoint, _ flags: NSEvent.ModifierFlags = []) -> Int {
+            let view = panel.overlayView
+            view.mouseDown(with: event(panel, .leftMouseDown, from, flags))
+            for step in 1...6 {
+                let t = CGFloat(step) / 6
+                view.mouseDragged(with: event(panel, .leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), flags))
+            }
+            let guides = overlay.activeGuides.count
+            view.mouseUp(with: event(panel, .leftMouseUp, to, flags))
+            return guides
+        }
+        func key(_ panel: OverlayPanel, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            panel.overlayView.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: code == 36 ? "\r" : "", charactersIgnoringModifiers: code == 36 ? "\r" : "",
+                isARepeat: false, keyCode: code
+            )!)
+        }
+        func shiftDown(_ panel: OverlayPanel, _ flags: NSEvent.ModifierFlags) {
+            panel.overlayView.flagsChanged(with: NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56
+            )!)
+        }
+        func current(_ overlay: AreaSelectionOverlay) -> CGRect? { overlay.selection.map(Displays.globalRect(fromAppKit:)) }
+        func show(_ rect: CGRect?) -> String { rect.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none" }
+
+        // Snapping, against one window at a known place rather than whatever is on screen. Each case gets its own
+        // overlay, since a press on the last area's corner would resize it rather than draw afresh.
+        let window = CGRect(x: 300, y: 200, width: 400, height: 300)
+        let unsnapped = CGRect(x: 304, y: 203, width: 393, height: 303)
+        func scenario(_ body: (OverlayPanel, AreaSelectionOverlay) -> Void) async {
+            guard let (task, panel, overlay) = await open() else { return }
+            overlay.debugSnap(to: [window])
+            body(panel, overlay)
+            key(panel, 53)
+            _ = await task.value
+            await pause(0.25)
+        }
+        await scenario { panel, overlay in
+            let guides = drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506))
+            check("a drawn area snaps both corners onto the window", current(overlay) == window, show(current(overlay)))
+            check("two guides show while snapped", guides == 2, "\(guides)")
+            check("the guides go once the drag ends", overlay.activeGuides.isEmpty, "\(overlay.activeGuides.count)")
+        }
+        await scenario { panel, overlay in
+            let free = drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506), [.command])
+            check("control: Command draws without snapping", current(overlay) == unsnapped && free == 0, show(current(overlay)))
+            drag(panel, overlay, CGPoint(x: 697, y: 350), CGPoint(x: 703, y: 352))
+            check("dragging the right edge snaps it", current(overlay)?.maxX == 700 && current(overlay)?.minX == 304, show(current(overlay)))
+        }
+        await scenario { panel, overlay in
+            drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506), [.command])
+            drag(panel, overlay, CGPoint(x: 450, y: 350), CGPoint(x: 452, y: 345))
+            let moved = current(overlay)
+            check("a moved area lines up its nearest sides", moved?.maxX == 700 && moved?.maxY == 500 && moved?.size == unsnapped.size, show(moved))
+        }
+        await scenario { panel, overlay in
+            let square = drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 560), [.shift])
+            check("a square isn't pulled out of shape", current(overlay).map { $0.width == $0.height && $0.width != 400 } == true && square == 0, show(current(overlay)))
+        }
+        settings.snapToWindowEdges = false
+        await scenario { panel, overlay in
+            drag(panel, overlay, CGPoint(x: 304, y: 203), CGPoint(x: 697, y: 506))
+            check("control: snapping off in Settings draws freely", current(overlay) == unsnapped, show(current(overlay)))
+        }
+        settings.snapToWindowEdges = true
+
+        // Shift leaves the default preset off.
+        if settings.beautifyPresets.defaultPreset == nil, let first = settings.beautifyPresets.presets.first {
+            settings.beautifyPresets.setDefault(first.id)
+        }
+        settings.beautifyAutoApply = .all
+        if let (task, panel, overlay) = await open() {
+            check("the hint offers Shift", overlay.offersPresetSkip, "")
+            drag(panel, overlay, CGPoint(x: 300, y: 200), CGPoint(x: 500, y: 350))
+            shiftDown(panel, [.shift])
+            check("Shift changes the button", overlay.confirmTitle == "Capture Without Preset", overlay.confirmTitle)
+            key(panel, 36, [.shift])
+            let result = await task.value
+            check("Return with Shift skips the preset", result?.skipsPreset == true, "\(String(describing: result?.skipsPreset))")
+            await pause(0.3)
+        }
+        if let (task, panel, overlay) = await open() {
+            drag(panel, overlay, CGPoint(x: 300, y: 200), CGPoint(x: 500, y: 350))
+            key(panel, 36)
+            let result = await task.value
+            check("control: Return alone keeps the preset", result?.skipsPreset == false, "\(String(describing: result?.skipsPreset))")
+            await pause(0.3)
+        }
+        settings.confirmSelectionOnRelease = true
+        if let (task, panel, overlay) = await open() {
+            drag(panel, overlay, CGPoint(x: 300, y: 200), CGPoint(x: 500, y: 350), [.shift])
+            let result = await task.value
+            check("letting go of a Shift square keeps the preset", result?.skipsPreset == false && result.map { $0.rect.width == $0.rect.height } == true, show(result?.rect))
+            await pause(0.3)
+        }
+        settings.confirmSelectionOnRelease = false
+        let swatch = solidImage(width: 80, height: 60, gray: 0.5)
+        var plain = AreaSelection(rect: CGRect(x: 0, y: 0, width: 40, height: 30), screen: NSScreen.screens[0])
+        plain.frozenCapture = Capture(kind: .image(swatch, scale: 2), sourceRect: plain.rect)
+        var skipping = plain
+        skipping.skipsPreset = true
+        settings.beautifyAutoApplyOutside = true
+        if let kept = await AppCoordinator.shared.debugStill(plain), let skipped = await AppCoordinator.shared.debugStill(skipping) {
+            let styled = AppCoordinator.shared.fresh(kept), unstyled = AppCoordinator.shared.fresh(skipped)
+            check("control: a capture taken without Shift gets the preset", styled.unstyled != nil && settings.autoBeautifyStyle(for: kept.freshCopy) != nil, "")
+            check("a capture taken with Shift stays plain, in copies and the editor", unstyled.unstyled == nil && settings.autoBeautifyStyle(for: skipped.freshCopy) == nil, "")
+        } else {
+            check("stills from a selection", false, "no capture")
+        }
+        settings.beautifyAutoApplyOutside = false
+        settings.beautifyAutoApply = .never
+        if let (task, panel, overlay) = await open() {
+            check("with no preset in use, Shift isn't offered", !overlay.offersPresetSkip, "")
+            key(panel, 53)
+            _ = await task.value
+            await pause(0.3)
+        }
+
+        await captureMenus(fixture: fixture)
+        await notchCrop()
+        await desktopWidgets()
+        pointer(out: out)
+
+        // Self-timer lengths.
+        settings.selfTimerSeconds = 150
+        check("a typed length past 99 is held at 99", SelfTimer.clamped(settings.selfTimerSeconds) == 99, "")
+        settings.selfTimerSeconds = 42
+        settings.allInOneMode = .area
+        settings.allInOneTimer = 0
+        let aio = Task { await AreaSelectionOverlay.selectAllInOne(activating: false) }
+        if let panel = await waitFor(3, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }), let overlay = AreaSelectionOverlay.active {
+            var seen: [Int] = []
+            for _ in 0..<5 {
+                overlay.cycleTimer()
+                seen.append(overlay.timer)
+            }
+            check("the timer button steps through the Settings length", seen == [3, 5, 10, 42, 0], "\(seen)")
+            overlay.cycleTimer(); overlay.cycleTimer(); overlay.cycleTimer(); overlay.cycleTimer()
+            check("the button reads the custom length", overlay.confirmTitle == "Capture in 42s", overlay.confirmTitle)
+            key(panel, 53)
+            _ = await aio.value
+        } else {
+            check("All-In-One opens", false, "")
+        }
+        let menu = StatusMenu().describe()
+        check("the menu lists the Settings length and Other Length", menu.contains("42 Seconds") && menu.contains("Other Length"),
+              menu.split(separator: "\n").filter { $0.contains("Second") || $0.contains("Other") }.joined(separator: " | "))
+    }
+
+    private static func solidImage(width: Int, height: Int, gray: CGFloat, band: Int = 0, bandGray: CGFloat = 0) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(red: gray, green: gray, blue: gray, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(red: bandGray, green: bandGray, blue: bandGray, alpha: 1)
+        context.fill(CGRect(x: 0, y: height - band, width: width, height: band))
+        return context.makeImage()!
+    }
+
+    /// Share of pixels that differ by more than a little between two images of the same size.
+    private static func changedShare(_ a: CGImage, _ b: CGImage) -> Double {
+        let width = a.width, height = a.height
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            bytes.withUnsafeMutableBytes { buffer in
+                let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+                context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            return bytes
+        }
+        let one = pixels(a), two = pixels(b)
+        var changed = 0
+        for index in stride(from: 0, to: one.count, by: 4) where (0..<3).contains(where: { abs(Int(one[index + $0]) - Int(two[index + $0])) > 16 }) {
+            changed += 1
+        }
+        return Double(changed) / Double(max(width * height, 1))
+    }
+
+    private static func captureMenus(fixture: pid_t?) async {
+        guard let fixture else { return info("menus", "skipped: no fixture PID") }
+        let settings = SettingsStore.shared
+        let all = WindowPicker.windowsOnScreen(includingMenus: true).filter { $0.pid == fixture }
+        let menus = all.filter { $0.kind == .menu }
+        check("the fixture's windows are listed", all.count == 3, all.map { "\($0.kind) \(Int($0.frame.width))x\(Int($0.frame.height)) '\($0.title)'" }.joined(separator: ", "))
+        guard let menu = menus.first, let popover = all.first(where: { $0.kind == .window && $0.title.isEmpty }) else {
+            return check("a menu and a popover", false, "menus \(menus.count)")
+        }
+        check("the menu counts as a menu", menus.count == 1 && menu.frame.size == CGSize(width: 180, height: 140), "\(menu.frame)")
+        check("control: menus stay out of the list unless asked for", !WindowPicker.windowsOnScreen().contains { $0.id == menu.id }, "")
+        let transient = WindowPicker.transient(in: all, frontmost: fixture).map(\.id)
+        check("the menu and the popover are taken early, the titled window isn't", Set(transient) == [menu.id, popover.id], "\(transient.count) of \(all.count)")
+        check("control: a popover of an app in the background isn't", WindowPicker.transient(in: all, frontmost: nil).map(\.id) == [menu.id], "")
+
+        guard Permissions.hasScreenRecording else { return info("menu capture", "skipped without screen recording") }
+        settings.freezeScreen = true
+        AreaSelectionOverlay.debugFrontmostPID = fixture
+        defer { AreaSelectionOverlay.debugFrontmostPID = nil }
+        let task = Task { await AreaSelectionOverlay.select(purpose: .window, activating: false) }
+        guard let panel = await waitFor(4, { NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isVisible } }),
+              let overlay = AreaSelectionOverlay.active else {
+            task.cancel()
+            return check("window overlay opens", false, "")
+        }
+        check("window capture freezes the screen", overlay.isFrozen, "")
+        let early = overlay.debugTransientCaptures
+        let scale = panel.screen?.backingScaleFactor ?? 2
+        check("the menu was captured as the overlay opened", early[menu.id]?.image.map { abs(CGFloat($0.width) - menu.frame.width * scale) <= 2 * scale } == true,
+              early.map { "\($0.key): \($0.value.image?.width ?? 0)x\($0.value.image?.height ?? 0)" }.joined(separator: ", "))
+        check("so was the popover", early[popover.id] != nil, "")
+        let center = Displays.globalPoint(fromAppKit: NSPoint(x: menu.frame.midX, y: menu.frame.midY))
+        let move = NSEvent.mouseEvent(
+            with: .mouseMoved, location: panel.convertPoint(fromScreen: NSPoint(x: menu.frame.midX, y: menu.frame.midY)), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        )!
+        panel.overlayView.mouseMoved(with: move)
+        check("hovering the menu highlights it", overlay.hoveredWindow?.id == menu.id, "hovered \(overlay.hoveredWindow.map { "\($0.id) \($0.kind)" } ?? "none") at \(center)")
+        overlay.confirm()
+        let result = await task.value
+        check("clicking it hands back the early capture", result?.windowID == menu.id && result?.windowCapture != nil, "\(String(describing: result?.windowID))")
+        guard let result else { return }
+
+        let gone = await waitFor(15) { CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID).map { ($0 as? [[String: Any]] ?? []).allSatisfy { $0[kCGWindowOwnerPID as String] as? pid_t != fixture } } == true ? true : nil }
+        check("the fixture's menu has closed", gone == true, "")
+        do {
+            _ = try await CaptureService.shared.captureWindow(menu.id)
+            check("control: the closed menu can't be captured live", false, "it still could")
+        } catch {
+            check("control: the closed menu can't be captured live", true, error.localizedDescription)
+        }
+        let delivered = await AppCoordinator.shared.debugStill(result)
+        check("the menu is still delivered after it closed", delivered?.isWindow == true && delivered?.image?.width == result.windowCapture?.image?.width, "\(delivered?.image?.width ?? 0) px wide")
+        var stale = result
+        stale.windowCapture = nil
+        let fallback = await AppCoordinator.shared.debugStill(stale)
+        check("a closed window falls back to the frozen frame", fallback?.isWindow == true && fallback?.image != nil && fallback?.image?.width == result.frozenCapture?.image?.width,
+              "\(fallback?.image?.width ?? 0) vs \(result.frozenCapture?.image?.width ?? 0)")
+        settings.freezeScreen = false
+    }
+
+    private static func notchCrop() async {
+        let settings = SettingsStore.shared
+        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) else { return info("notch", "no display with a notch") }
+        let inset = screen.safeAreaInsets.top, scale = screen.backingScaleFactor
+        let width = Int(screen.frame.width * scale), height = Int(screen.frame.height * scale), band = Int((inset * scale).rounded())
+        let source = Displays.globalRect(fromAppKit: screen.frame)
+        let fullScreenApp = Capture(kind: .image(solidImage(width: width, height: height, gray: 0.6, band: band, bandGray: 0), scale: scale), sourceRect: source)
+        let cropped = CaptureService.shared.croppingNotch(fullScreenApp, on: screen)
+        check("the black band beside the notch is cropped", cropped.image?.height == height - band && cropped.sourceRect?.minY == source.minY + inset,
+              "\(cropped.image?.height ?? 0) of \(height) rows, band \(band)")
+        let menuBar = Capture(kind: .image(solidImage(width: width, height: height, gray: 0.6, band: band, bandGray: 0.9), scale: scale), sourceRect: source)
+        check("control: the menu bar is kept", CaptureService.shared.croppingNotch(menuBar, on: screen).image?.height == height, "")
+        settings.cropNotch = false
+        check("control: the setting off keeps the band", CaptureService.shared.croppingNotch(fullScreenApp, on: screen).image?.height == height, "")
+        settings.cropNotch = true
+        guard Permissions.hasScreenRecording, let live = try? await CaptureService.shared.captureDisplay(screen) else { return }
+        let kept = CaptureService.shared.croppingNotch(live, on: screen)
+        info("this display now", kept.image?.height == live.image?.height ? "menu bar on show, kept whole" : "full-screen app, band cropped")
+    }
+
+    private static func desktopWidgets() async {
+        let settings = SettingsStore.shared
+        guard Permissions.hasScreenRecording, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
+            return info("widgets", "skipped without screen recording")
+        }
+        let widgets = content.windows.filter { $0.owningApplication?.bundleIdentifier == "com.apple.notificationcenterui" && $0.windowLayer < 0 && $0.frame.width >= 40 }
+        guard let widget = widgets.first, let display = content.displays.first(where: { $0.frame.intersects(widget.frame) }) else {
+            return info("widgets", "no desktop widget on screen")
+        }
+        func shot() async -> CGImage? {
+            let filter = CaptureService.shared.displayFilter(display, content: content)
+            let configuration = SCStreamConfiguration()
+            configuration.sourceRect = widget.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+            configuration.width = Int(widget.frame.width * 2)
+            configuration.height = Int(widget.frame.height * 2)
+            configuration.showsCursor = false
+            return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        }
+        let center = widget.owningApplication?.processID ?? 0
+        settings.hideDesktopIcons = true
+        let hiding = CaptureService.shared.desktopExclusion(content)
+        settings.hideDesktopIcons = false
+        let showing = CaptureService.shared.desktopExclusion(content)
+        let finderWindows = content.windows.filter { $0.owningApplication?.bundleIdentifier == "com.apple.finder" && $0.windowLayer >= 0 }.map(\.windowID)
+        check("control: with the desktop shown nothing is left out", showing.apps.isEmpty && showing.keptWindows.isEmpty, "\(showing.apps.count) apps")
+        check("hiding the desktop leaves out the widget's app and doesn't add the widget back", hiding.apps.contains(center) && !hiding.keptWindows.contains(widget.windowID),
+              "\(hiding.apps.count) apps left out, \(hiding.keptWindows.count) windows kept, \(widgets.count) widgets")
+        check("Finder windows stay in", Set(finderWindows).isSubset(of: hiding.keptWindows), "\(finderWindows.count) Finder windows")
+        if #available(macOS 15.2, *) {
+            settings.hideDesktopIcons = true
+            let kept = CaptureService.shared.displayFilter(display, content: content).includedWindows.map(\.windowID)
+            settings.hideDesktopIcons = false
+            check("the built filter keeps no widget", !widgets.contains { kept.contains($0.windowID) } && !kept.isEmpty, "\(kept.count) windows kept")
+        }
+        settings.hideDesktopIcons = false
+        let shown = await shot(), again = await shot()
+        settings.hideDesktopIcons = true
+        let hidden = await shot()
+        settings.hideDesktopIcons = false
+        guard let shown, let again, let hidden else { return check("widget shots", false, "capture failed") }
+        let control = changedShare(shown, again), change = changedShare(shown, hidden)
+        check("control: two shots with the desktop shown match", control < 0.01, String(format: "%.3f changed", control))
+        let covered = !CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], CGWindowID(widget.windowID)).map { ($0 as? [[String: Any]] ?? []).filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.isEmpty }!
+        if change > 0.05 {
+            check("hiding the desktop takes the widget out", true, String(format: "%.0f%% of the widget's area changed", change * 100))
+        } else {
+            info("hiding the desktop takes the widget out", String(format: "%.3f changed; windows over it: %@", change, covered ? "yes" : "no"))
+        }
+    }
+
+    private static func pointer(out: URL?) {
+        guard let pointer = CursorSnapshot.current() else { return check("the system pointer can be read", false, "") }
+        check("the system pointer can be read", pointer.size.width > 0 && pointer.image.width > 0, "\(pointer.size) hot spot \(pointer.hotSpot)")
+        let base = solidImage(width: 400, height: 300, gray: 0.55)
+        let around = CGRect(x: pointer.location.x - 50, y: pointer.location.y - 40, width: 200, height: 150)
+        let drawn = Capture(kind: .image(base, scale: 2), sourceRect: around).drawingPointer(pointer)
+        guard let image = drawn.image else { return }
+        check("the pointer is drawn in where it was", changedShare(base, image) > 0.001, String(format: "%.2f%% changed", changedShare(base, image) * 100))
+        let elsewhere = Capture(kind: .image(base, scale: 2), sourceRect: around.offsetBy(dx: 5000, dy: 0)).drawingPointer(pointer)
+        check("control: a capture away from the pointer is untouched", elsewhere.image === base, "")
+        var window = Capture(kind: .image(base, scale: 2), sourceRect: around)
+        window.isWindow = true
+        check("window captures leave it out", window.drawingPointer(pointer).image === base, "")
+        if let out, let data = try? ImageEncoder.encode(image, as: .png, scale: 2) {
+            try? data.write(to: out.deletingLastPathComponent().appendingPathComponent("pointer.png"), options: .atomic)
+        }
     }
 }
 

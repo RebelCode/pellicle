@@ -9,6 +9,8 @@ enum AppAction {
     case capturePreviousArea
     case captureScrolling
     case captureText
+    /// Capture Text with the lines of each paragraph run together.
+    case captureTextWithoutLineBreaks
     case allInOne
     /// nil uses the self-timer length from Settings.
     case selfTimer(seconds: Int?)
@@ -44,7 +46,7 @@ struct AutomatedCapture {
         case previousArea
         case selfTimer(seconds: Int?)
         case allInOne
-        case text(keepLineBreaks: Bool?)
+        case text(lineBreaks: ReadingOrder.LineBreaks)
         case scrolling(start: Bool, autoScroll: Bool)
         case recording(gif: Bool)
     }

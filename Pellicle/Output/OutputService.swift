@@ -12,6 +12,8 @@ final class OutputService {
         return NSSound(contentsOf: systemSound, byReference: true) ?? NSSound(named: "Pop")
     }()
 
+    private lazy var textCaptureSound: NSSound? = TextCaptureSound.make()
+
     var cacheDirectory: URL {
         QuietMode.directory("Caches") ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Pellicle", isDirectory: true)
     }
@@ -95,6 +97,22 @@ final class OutputService {
         shutter?.stop()
         shutter?.play()
     }
+
+    /// Text capture's own sound, when sounds are on.
+    func playTextCapture() {
+        guard settings.playSound else { return }
+        #if DEBUG
+        textCaptureSoundPlays += 1
+        if QuietMode.isOn { return }
+        #endif
+        textCaptureSound?.stop()
+        textCaptureSound?.play()
+    }
+
+    #if DEBUG
+    private(set) var textCaptureSoundPlays = 0
+    var debugTextCaptureSoundDuration: TimeInterval { textCaptureSound?.duration ?? 0 }
+    #endif
 
     private func uniqueURL(in folder: URL, base: String, fileExtension: String) -> URL {
         let name = FilenameTemplate.uniqueFileName(base: base, fileExtension: fileExtension) {
