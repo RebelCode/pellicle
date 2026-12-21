@@ -98,6 +98,7 @@ enum URLRouter {
             if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
             if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+            if value("scroll") == "end" { SettingsWindowController.debugScrollToEnd() }
         case "debug/menu":
             let seed = fileURL("seed")
             seedHistory(directory: seed, show: false)

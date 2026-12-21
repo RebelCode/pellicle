@@ -140,18 +140,23 @@ final class CaptureService {
     func displayFilter(_ display: SCDisplay, content: SCShareableContent, keeping windowIDs: Set<CGWindowID> = [],
                        hidingNotifications notifications: SCRunningApplication? = nil) -> SCContentFilter {
         let pid = ProcessInfo.processInfo.processIdentifier
+        let exclusion = desktopExclusion(content, hidingNotifications: notifications)
+        let excludedApps = content.applications.filter { $0.processID == pid || exclusion.apps.contains($0.processID) }
+        let exceptedWindows = content.windows.filter { windowIDs.contains($0.windowID) || exclusion.keptWindows.contains($0.windowID) }
+        return SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
+    }
+
+    /// The apps and windows the desktop settings leave out of a capture of `content`.
+    func desktopExclusion(_ content: SCShareableContent, hidingNotifications notifications: SCRunningApplication? = nil) -> CapturableWindows.Exclusion {
         let finder = content.applications.first { $0.bundleIdentifier == "com.apple.finder" }
         let center = notifications ?? content.applications.first { $0.bundleIdentifier == "com.apple.notificationcenterui" }
-        let exclusion = CapturableWindows.exclusion(
+        return CapturableWindows.exclusion(
             windows: content.windows.compactMap { window in
                 window.owningApplication.map { CapturableWindows.Window(id: window.windowID, owner: $0.processID, layer: window.windowLayer) }
             },
             finder: finder?.processID, notificationCenter: center?.processID,
             hideDesktop: settings.hideDesktopIcons, hideNotifications: notifications != nil
         )
-        let excludedApps = content.applications.filter { $0.processID == pid || exclusion.apps.contains($0.processID) }
-        let exceptedWindows = content.windows.filter { windowIDs.contains($0.windowID) || exclusion.keptWindows.contains($0.windowID) }
-        return SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
     }
 
     private func outputScale(for filter: SCContentFilter) -> CGFloat {
