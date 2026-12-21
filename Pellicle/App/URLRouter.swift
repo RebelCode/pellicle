@@ -111,11 +111,13 @@ enum URLRouter {
             if value("scroll") == "end" {
                 // Long panes run past the window; this shows their last rows for screenshots.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    func scrollViews(in view: NSView) -> [NSScrollView] {
-                        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews(in:))
-                    }
                     for window in NSApp.windows where window.isVisible {
-                        for scroll in scrollViews(in: window.contentView ?? NSView()) {
+                        var pending = window.contentView.map { [$0] } ?? []
+                        var scrolls: [NSScrollView] = []
+                        while let view = pending.popLast() {
+                            if let scroll = view as? NSScrollView { scrolls.append(scroll) } else { pending += view.subviews }
+                        }
+                        for scroll in scrolls {
                             guard let document = scroll.documentView else { continue }
                             let bottom = document.isFlipped ? max(0, document.bounds.height - scroll.contentView.bounds.height) : 0
                             scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
