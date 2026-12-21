@@ -192,7 +192,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             item.view = NSHostingView(rootView: EditorToolsBar(model: model))
             item.label = "Tools"
         case Self.trailingItem:
-            item.view = NSHostingView(rootView: EditorTrailingBar(model: model) { [weak self] in self?.pinImage() })
+            item.view = NSHostingView(rootView: EditorTrailingBar(model: model))
             item.label = "Edit"
         default:
             return nil

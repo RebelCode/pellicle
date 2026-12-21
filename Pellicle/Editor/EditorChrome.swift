@@ -201,15 +201,9 @@ struct EditorToolsBar: View {
 
 struct EditorTrailingBar: View {
     @Bindable var model: EditorModel
-    let pin: () -> Void
 
     var body: some View {
         HStack(spacing: Design.Bar.itemSpacing) {
-            Button(action: pin) { Image(systemName: Design.Symbol.pin) }
-                .buttonStyle(BarButtonStyle())
-                .help("Pin to Screen (\u{2325}\u{2318}P). The pin follows your edits.")
-                .accessibilityLabel("Pin to Screen")
-            GroupDivider()
             Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .buttonStyle(BarButtonStyle())
                 .help("Undo (⌘Z)")
@@ -1223,6 +1217,11 @@ private struct BottomBar: View {
             Divider().frame(height: Design.Bar.dividerHeight)
             ZoomMenu(model: model, zoom: actions.zoom)
         } trailing: {
+            Button(action: actions.pin) {
+                Label("Pin", systemImage: Design.Symbol.pin)
+            }
+            .controlSize(.large)
+            .help("Pin to Screen (\u{2325}\u{2318}P). The pin follows your edits.")
             ExportButtons(
                 copyHelp: "Copy the image (⇧⌘C)",
                 saveHelp: model.documentURL == nil ? "Save to the capture folder (⌘S)" : "Save \u{201C}\(model.name)\u{201D} (⌘S)",
