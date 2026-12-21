@@ -232,11 +232,37 @@ struct CapturePane: View {
                     get: { settings.captureScale == .oneX },
                     set: { settings.captureScale = $0 ? .oneX : .native }
                 ))
-                Picker("Self-timer", selection: $settings.selfTimerSeconds) {
-                    ForEach(withCurrent(SelfTimer.choices, settings.selfTimerSeconds), id: \.self) { Text("\($0) seconds").tag($0) }
+                LabeledContent {
+                    HStack(spacing: Design.Space.xs) {
+                        TextField("Seconds", value: selfTimerSeconds, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .labelsHidden()
+                            .frame(width: 44)
+                        Stepper("Seconds", value: selfTimerSeconds, in: SelfTimer.range)
+                            .labelsHidden()
+                        Text(settings.selfTimerSeconds == 1 ? "second" : "seconds")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 52, alignment: .leading)
+                    }
+                } label: {
+                    Text("Self-timer")
+                    Text("Any length from 1 to 99 seconds.")
                 }
                 Toggle("Include window shadow", isOn: $settings.includeWindowShadow)
-                Toggle("Hide desktop icons", isOn: $settings.hideDesktopIcons)
+                Toggle("Show the pointer in screenshots", isOn: $settings.captureCursor)
+                Toggle("Hide desktop icons and widgets", isOn: $settings.hideDesktopIcons)
+                Toggle(isOn: $settings.snapToWindowEdges) {
+                    Text("Snap to window edges")
+                    Text("Hold Command while dragging to place an edge anywhere.")
+                }
+                if NSScreen.screens.contains(where: { $0.safeAreaInsets.top > 0 }) {
+                    Toggle(isOn: $settings.cropNotch) {
+                        Text("Crop the notch from full-screen apps")
+                        Text("Leaves out the black bar beside the camera.")
+                    }
+                }
                 Toggle("Freeze the screen while selecting", isOn: $settings.freezeScreen)
                 Toggle(isOn: $settings.confirmSelectionOnRelease) {
                     Text("Confirm selection on release")
@@ -245,6 +271,11 @@ struct CapturePane: View {
             }
         }
         .scrollingPaneStyle()
+    }
+
+    /// Typed or stepped, the length stays within what the timer offers.
+    private var selfTimerSeconds: Binding<Int> {
+        Binding { settings.selfTimerSeconds } set: { settings.selfTimerSeconds = SelfTimer.clamped($0) }
     }
 
     /// "No frame" turns auto-apply off but keeps the default preset; picking a preset makes it the default.
