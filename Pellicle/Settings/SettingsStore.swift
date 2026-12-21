@@ -94,6 +94,13 @@ final class SettingsStore {
     // Recording options
     var recordingCodec: RecordingCodec { didSet { defaults.set(recordingCodec.rawValue, forKey: "recordingCodec") } }
     var recordingFPS: Int { didSet { defaults.set(recordingFPS, forKey: "recordingFPS") } }
+    var recordingResolution: RecordingResolution { didSet { defaults.set(recordingResolution.rawValue, forKey: "recordingResolution") } }
+    /// Mixes the microphone and system audio down to one channel each, so a mic on one input plays in both ears.
+    var recordingMonoAudio: Bool { didSet { defaults.set(recordingMonoAudio, forKey: "recordingMonoAudio") } }
+    /// Points out a microphone that hears nothing a few seconds into a recording.
+    var recordingSilenceWarning: Bool { didSet { defaults.set(recordingSilenceWarning, forKey: "recordingSilenceWarning") } }
+    /// Dims the screen around the area while a recording is paused.
+    var recordingDimWhilePaused: Bool { didSet { defaults.set(recordingDimWhilePaused, forKey: "recordingDimWhilePaused") } }
     var recordingShowCursor: Bool { didSet { defaults.set(recordingShowCursor, forKey: "recordingShowCursor") } }
     var recordingHighlightClicks: Bool { didSet { defaults.set(recordingHighlightClicks, forKey: "recordingHighlightClicks") } }
     var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
@@ -120,6 +127,9 @@ final class SettingsStore {
     }
     var recordingKeystrokes: Bool { didSet { defaults.set(recordingKeystrokes, forKey: "recordingKeystrokes") } }
     var recordingKeystrokeMode: KeystrokeFeed.Mode { didSet { defaults.set(recordingKeystrokeMode.rawValue, forKey: "recordingKeystrokeMode") } }
+    var recordingKeystrokePosition: KeystrokePosition { didSet { defaults.set(recordingKeystrokePosition.rawValue, forKey: "recordingKeystrokePosition") } }
+    var recordingKeystrokeSize: KeystrokeSize { didSet { defaults.set(recordingKeystrokeSize.rawValue, forKey: "recordingKeystrokeSize") } }
+    var recordingKeystrokeStyle: KeystrokeStyle { didSet { defaults.set(recordingKeystrokeStyle.rawValue, forKey: "recordingKeystrokeStyle") } }
     /// Leaves notification banners out of recordings.
     var recordingHideNotifications: Bool { didSet { defaults.set(recordingHideNotifications, forKey: "recordingHideNotifications") } }
     var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
@@ -182,6 +192,10 @@ final class SettingsStore {
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
         recordingFPS = defaults.object(forKey: "recordingFPS") as? Int ?? 30
+        recordingResolution = defaults.string(forKey: "recordingResolution").flatMap(RecordingResolution.init) ?? .native
+        recordingMonoAudio = bool("recordingMonoAudio", false)
+        recordingSilenceWarning = bool("recordingSilenceWarning", true)
+        recordingDimWhilePaused = bool("recordingDimWhilePaused", true)
         recordingShowCursor = bool("recordingShowCursor", true)
         recordingHighlightClicks = bool("recordingHighlightClicks", false)
         recordingSystemAudio = bool("recordingSystemAudio", false)
@@ -200,6 +214,9 @@ final class SettingsStore {
         }
         recordingKeystrokes = bool("recordingKeystrokes", false)
         recordingKeystrokeMode = defaults.string(forKey: "recordingKeystrokeMode").flatMap(KeystrokeFeed.Mode.init) ?? .shortcuts
+        recordingKeystrokePosition = defaults.string(forKey: "recordingKeystrokePosition").flatMap(KeystrokePosition.init) ?? .bottom
+        recordingKeystrokeSize = defaults.string(forKey: "recordingKeystrokeSize").flatMap(KeystrokeSize.init) ?? .medium
+        recordingKeystrokeStyle = defaults.string(forKey: "recordingKeystrokeStyle").flatMap(KeystrokeStyle.init) ?? .dark
         recordingHideNotifications = bool("recordingHideNotifications", true)
         gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
         gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
