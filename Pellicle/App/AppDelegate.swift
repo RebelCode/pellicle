@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ScreenAccess.shared.refresh()
         HistoryStore.shared.load()
         OnboardingWindowController.showIfNeeded()
+        Updater.shared.start()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

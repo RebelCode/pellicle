@@ -78,8 +78,11 @@ public enum AnnotationRenderer {
     }
 
     public static func layout(for document: AnnotationDocument) -> Layout {
-        let visible = document.visibleRect.size
-        let style = document.style
+        layout(contentSize: document.visibleRect.size, style: document.style, scale: document.scale)
+    }
+
+    /// Where content of a size sits once framed by style, in points; scale is pixels per point, for whole-pixel edges.
+    public static func layout(contentSize visible: CGSize, style: BeautifyStyle, scale: CGFloat) -> Layout {
         guard style.enabled else {
             let rect = CGRect(origin: .zero, size: visible)
             return Layout(canvasSize: visible, imageRect: rect, frameRect: rect)
@@ -96,7 +99,7 @@ public enum AnnotationRenderer {
                 height = width / ratio
             }
         }
-        let scale = max(document.scale, 1)
+        let scale = max(scale, 1)
         width = (width * scale).rounded(.up) / scale
         height = (height * scale).rounded(.up) / scale
         func place(free: CGFloat, side: Int) -> CGFloat {
@@ -716,7 +719,7 @@ public enum AnnotationRenderer {
         return context.makeImage()
     }
 
-    private static func drawBackground(_ background: BeautifyStyle.Background, edgeColor: RGBAColor?, in context: CGContext, canvas: CGRect) {
+    static func drawBackground(_ background: BeautifyStyle.Background, edgeColor: RGBAColor?, in context: CGContext, canvas: CGRect) {
         switch background {
         case .none:
             break
@@ -746,7 +749,7 @@ public enum AnnotationRenderer {
 
     /// The frame's shadow on its own, drawn from a reduced copy of the frame since a blur this soft loses nothing at lower
     /// resolution and costs a fraction of a full-size shadow.
-    private static func dropShadow(depth: CGFloat, canvas: CGRect, scale: CGFloat, colorSpace: CGColorSpace, content: (CGContext) -> Void) -> CGImage? {
+    static func dropShadow(depth: CGFloat, canvas: CGRect, scale: CGFloat, colorSpace: CGColorSpace, content: (CGContext) -> Void) -> CGImage? {
         let blur = depth * 0.9 * scale
         let reduction = min(4, max(1, blur / 6))
         let width = max(1, Int((canvas.width * scale / reduction).rounded(.up)))
@@ -767,7 +770,7 @@ public enum AnnotationRenderer {
     }
 
     /// Draws an image the right way up in the flipped space beautify draws in.
-    private static func drawUpright(_ image: CGImage, in rect: CGRect, clippedTo clip: CGRect, context: CGContext) {
+    static func drawUpright(_ image: CGImage, in rect: CGRect, clippedTo clip: CGRect, context: CGContext) {
         context.saveGState()
         context.clip(to: clip)
         context.translateBy(x: rect.minX, y: rect.maxY)
@@ -839,7 +842,7 @@ public enum AnnotationRenderer {
         return CGColorSpace(name: CGColorSpace.sRGB)!
     }
 
-    private static func makeContext(width: Int, height: Int, colorSpace: CGColorSpace) -> CGContext? {
+    static func makeContext(width: Int, height: Int, colorSpace: CGColorSpace) -> CGContext? {
         guard width > 0, height > 0 else { return nil }
         return CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
