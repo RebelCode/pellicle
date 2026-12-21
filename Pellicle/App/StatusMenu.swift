@@ -11,6 +11,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let pinsMenu = NSMenu()
     private let pinsItem = NSMenuItem(title: "Pinned Screenshots", action: nil, keyEquivalent: "")
     private let timerMenu = NSMenu()
+    private var clipboardItem: NSMenuItem?
+    private var desktopItem: NSMenuItem?
     private let previews = RecentPreviews()
     /// The items showing each recent capture, which take its picture once it has loaded.
     private var previewItems: [UUID: [NSMenuItem]] = [:]
@@ -62,6 +64,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             AppCoordinator.shared.perform(.openFile(nil), userInitiated: true)
         }
         menu.addItem(openItem)
+        let clipboardItem = menuItem(title: "Open from Clipboard") {
+            AppCoordinator.shared.perform(.openClipboard, userInitiated: true)
+        }
+        menu.addItem(clipboardItem)
+        self.clipboardItem = clipboardItem
         for binding in Hotkeys.bindings(in: .quickAccess) {
             let item = menuItem(title: binding.title) {
                 AppCoordinator.shared.perform(binding.action, userInitiated: true)
@@ -71,6 +78,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         pinsItem.submenu = pinsMenu
         menu.addItem(pinsItem)
+        menu.addItem(.separator())
+        let desktopItem = menuItem(title: "Hide Desktop Icons") { DesktopCover.shared.toggle() }
+        desktopItem.toolTip = "Covers the icons and widgets on the desktop with its picture until you turn this off"
+        menu.addItem(desktopItem)
+        self.desktopItem = desktopItem
         menu.addItem(.separator())
         menu.addItem(menuItem(title: "About Pellicle") {
             NSApp.activate()
@@ -105,6 +117,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func refresh() {
+        clipboardItem?.isEnabled = ClipboardImage.isAvailable()
+        desktopItem?.state = DesktopCover.shared.isOn ? .on : .off
         rebuildTimer()
         rebuildRecent()
         rebuildPins()
@@ -240,6 +254,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 line += "  \(item.keyEquivalentModifierMask.symbols)\(item.keyEquivalent.uppercased())"
             }
             if item.isAlternate { line += "  (option)" }
+            if item.state == .on { line += "  (on)" }
             if !item.isEnabled { line += "  (disabled)" }
             if item.image != nil { line += "  [image]" }
             if let submenu = item.submenu { line += "\n" + describe(submenu, depth: depth + 1) }

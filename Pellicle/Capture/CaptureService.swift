@@ -112,7 +112,8 @@ final class CaptureService {
                        hidingNotifications notifications: SCRunningApplication? = nil) -> SCContentFilter {
         let pid = ProcessInfo.processInfo.processIdentifier
         var excludedApps = content.applications.filter { $0.processID == pid }
-        var exceptedWindows = content.windows.filter { windowIDs.contains($0.windowID) }
+        let kept = windowIDs.union(DesktopCover.shared.windowIDs)
+        var exceptedWindows = content.windows.filter { kept.contains($0.windowID) }
         if settings.hideDesktopIcons, let finder = content.applications.first(where: { $0.bundleIdentifier == "com.apple.finder" }) {
             excludedApps.append(finder)
             exceptedWindows += content.windows.filter { $0.owningApplication?.processID == finder.processID && $0.windowLayer >= 0 }
