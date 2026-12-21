@@ -129,6 +129,10 @@ final class SettingsStore {
     var recentAnnotationColors: [RGBAColor] {
         didSet { defaults.set(try? JSONEncoder().encode(recentAnnotationColors), forKey: "recentAnnotationColors") }
     }
+    /// Colours saved in the colour popover, in the order they were saved.
+    var savedAnnotationColors: [RGBAColor] {
+        didSet { defaults.set(try? JSONEncoder().encode(savedAnnotationColors), forKey: "savedAnnotationColors") }
+    }
 
     // Video editor export
     var videoExportFormat: String { didSet { defaults.set(videoExportFormat, forKey: "videoExportFormat") } }
@@ -210,6 +214,7 @@ final class SettingsStore {
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
+        savedAnnotationColors = defaults.data(forKey: "savedAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
         beautifyPresets = defaults.data(forKey: "beautifyPresets").flatMap { try? JSONDecoder().decode(BeautifyPresetLibrary.self, from: $0) } ?? .starter
         beautifyAutoApply = defaults.string(forKey: "beautifyAutoApply").flatMap(BeautifyAutoApply.init) ?? .never
         beautifyAutoApplyOutside = bool("beautifyAutoApplyOutside", false)

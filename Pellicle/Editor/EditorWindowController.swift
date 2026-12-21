@@ -189,7 +189,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             item.view = NSHostingView(rootView: EditorToolsBar(model: model))
             item.label = "Tools"
         case Self.trailingItem:
-            item.view = NSHostingView(rootView: EditorTrailingBar(model: model))
+            item.view = NSHostingView(rootView: EditorTrailingBar(model: model) { [weak self] turn in self?.canvas.turn(turn) })
             item.label = "Edit"
         default:
             return nil
@@ -262,6 +262,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             canvas.perform(.zoomIn)
         case ([.command], "-"):
             canvas.perform(.zoomOut)
+        case ([.command], "l"):
+            canvas.turn(.rotateLeft)
+        case ([.command], "r"):
+            canvas.turn(.rotateRight)
         case ([.command], "0"):
             canvas.perform(.fit)
         case ([.command], "1"):

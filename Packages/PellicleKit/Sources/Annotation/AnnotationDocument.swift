@@ -43,17 +43,19 @@ public struct RGBAColor: Codable, Sendable, Hashable {
 public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
         case arrow, line, rectangle, ellipse, text, highlighter, pen, counter, pixelate, blur, spotlight, blackout
+        /// A picture laid on the canvas, drawn from imageURL.
+        case image
 
         /// Kinds whose geometry is the rectangle spanned by start and end.
         public var isBox: Bool {
             switch self {
-            case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout: true
+            case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout, .image: true
             default: false
             }
         }
 
         /// Box kinds drawn with rounded corners.
-        public var hasCorners: Bool { isBox && self != .ellipse }
+        public var hasCorners: Bool { isBox && self != .ellipse && self != .image }
         /// Kinds whose outline can be dashed.
         public var hasDash: Bool { self == .arrow || self == .line || self == .rectangle || self == .ellipse }
 
@@ -154,6 +156,10 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public var textAlignment: TextAlignment
     public var counterStyle: CounterStyle
     public var counterFormat: CounterFormat
+    /// The picture an image layer shows, stretched over the rect spanned by start and end.
+    public var imageURL: URL?
+    /// How an image layer's picture is turned from its pixels as stored.
+    public var imageOrientation: ImageOrientation
 
     public init(
         id: UUID = UUID(), kind: Kind, start: CGPoint = .zero, end: CGPoint = .zero, points: [CGPoint] = [],
@@ -161,7 +167,8 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         cornerRadius: CGFloat = 0, text: String = "", fontSize: CGFloat = 24,
         arrowStyle: ArrowStyle = .standard, control: CGPoint? = nil, dash: LineDash = .solid,
         textStyle: TextStyle = .shadowed, fontWeight: TextWeight = .bold, textAlignment: TextAlignment = .left,
-        counterStyle: CounterStyle = .filled, counterFormat: CounterFormat = .numbers
+        counterStyle: CounterStyle = .filled, counterFormat: CounterFormat = .numbers,
+        imageURL: URL? = nil, imageOrientation: ImageOrientation = .up
     ) {
         self.id = id
         self.kind = kind
@@ -182,11 +189,14 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         self.textAlignment = textAlignment
         self.counterStyle = counterStyle
         self.counterFormat = counterFormat
+        self.imageURL = imageURL
+        self.imageOrientation = imageOrientation
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, start, end, points, color, lineWidth, filled, cornerRadius, text, fontSize
         case arrowStyle, control, dash, textStyle, fontWeight, textAlignment, counterStyle, counterFormat
+        case imageURL, imageOrientation
     }
 
     private enum LegacyKeys: String, CodingKey {
@@ -222,6 +232,8 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         textAlignment = try container.decodeIfPresent(TextAlignment.self, forKey: .textAlignment) ?? .left
         counterStyle = try container.decodeIfPresent(CounterStyle.self, forKey: .counterStyle) ?? .filled
         counterFormat = try container.decodeIfPresent(CounterFormat.self, forKey: .counterFormat) ?? .numbers
+        imageURL = try? container.decodeIfPresent(URL.self, forKey: .imageURL)
+        imageOrientation = try container.decodeIfPresent(ImageOrientation.self, forKey: .imageOrientation) ?? .up
     }
 
     public var rect: CGRect {
@@ -239,7 +251,7 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
 public struct AnnotationDocument: Codable, Sendable, Equatable {
     /// Where the base image lives on disk, when it came from a file. The pixels are passed to the renderer separately.
     public var baseImageURL: URL?
-    /// Size of the base image in points.
+    /// Size of the base image in points, as its pixels are stored, before orientation turns it.
     public var size: CGSize
     /// Pixels per point of the base image; the export keeps it.
     public var scale: CGFloat
@@ -249,10 +261,17 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
     public var style: BeautifyStyle
     /// The value the first counter of each format shows; later ones count on from it.
     public var counterStart: Int
+    /// How the base image is turned. Items, crop and canvas are all in the turned image's space.
+    public var orientation: ImageOrientation
+    /// Room added around the image.
+    public var canvasPadding: CanvasPadding
+    /// What fills the added room; nil leaves it transparent.
+    public var canvasFill: RGBAColor?
 
     public init(
         size: CGSize, scale: CGFloat = 1, baseImageURL: URL? = nil, items: [AnnotationItem] = [], crop: CGRect? = nil,
-        style: BeautifyStyle = BeautifyStyle(), counterStart: Int = 1
+        style: BeautifyStyle = BeautifyStyle(), counterStart: Int = 1, orientation: ImageOrientation = .up,
+        canvasPadding: CanvasPadding = .zero, canvasFill: RGBAColor? = nil
     ) {
         self.size = size
         self.scale = scale
@@ -261,10 +280,13 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         self.crop = crop
         self.style = style
         self.counterStart = counterStart
+        self.orientation = orientation
+        self.canvasPadding = canvasPadding
+        self.canvasFill = canvasFill
     }
 
     private enum CodingKeys: String, CodingKey {
-        case baseImageURL, size, scale, items, crop, style, counterStart
+        case baseImageURL, size, scale, items, crop, style, counterStart, orientation, canvasPadding, canvasFill
     }
 
     public init(from decoder: Decoder) throws {
@@ -277,6 +299,9 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         crop = try container.decodeIfPresent(CGRect.self, forKey: .crop)
         style = try container.decodeIfPresent(BeautifyStyle.self, forKey: .style) ?? BeautifyStyle()
         counterStart = try container.decodeIfPresent(Int.self, forKey: .counterStart) ?? 1
+        orientation = try container.decodeIfPresent(ImageOrientation.self, forKey: .orientation) ?? .up
+        canvasPadding = try container.decodeIfPresent(CanvasPadding.self, forKey: .canvasPadding) ?? .zero
+        canvasFill = try container.decodeIfPresent(RGBAColor.self, forKey: .canvasFill)
     }
 
     private struct LossyItem: Decodable {
@@ -291,13 +316,25 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         self.init(size: CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale), scale: scale, baseImageURL: baseImageURL)
     }
 
-    public var bounds: CGRect { CGRect(origin: .zero, size: size) }
+    /// The image as it shows, turned, in document space.
+    public var bounds: CGRect { CGRect(origin: .zero, size: orientation.size(for: size)) }
 
-    /// The visible part of the image: the crop clamped to the image, or the whole image.
+    /// The image with the added room around it; reaches into negative coordinates on the top and left.
+    public var canvasRect: CGRect {
+        let padding = canvasPadding
+        let image = bounds
+        return CGRect(
+            x: -padding.left, y: -padding.top,
+            width: image.width + padding.left + padding.right, height: image.height + padding.top + padding.bottom
+        )
+    }
+
+    /// The visible part of the canvas: the crop clamped to the canvas, or the whole canvas.
     public var visibleRect: CGRect {
-        guard let crop else { return bounds }
-        let clamped = crop.standardized.intersection(bounds)
-        return clamped.width >= 1 && clamped.height >= 1 ? clamped : bounds
+        let canvas = canvasRect
+        guard let crop else { return canvas }
+        let clamped = crop.standardized.intersection(canvas)
+        return clamped.width >= 1 && clamped.height >= 1 ? clamped : canvas
     }
 
     /// Counters count on in stacking order from counterStart, numbers and letters each in their own sequence.
@@ -320,8 +357,8 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         return try encoder.encode(self)
     }
 
-    /// True when nothing sits on top of the image: no items, no crop and no background.
-    public var isPlain: Bool { items.isEmpty && crop == nil && !style.enabled }
+    /// True when the image shows as taken: no items, no crop, no background, not turned and no added canvas.
+    public var isPlain: Bool { items.isEmpty && crop == nil && !style.enabled && orientation == .up && canvasPadding.isZero }
 
     /// True when the document describes an image of this many pixels, so it can be laid back on top of it.
     public func fits(pixelWidth: Int, pixelHeight: Int) -> Bool {
@@ -354,11 +391,27 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
             item.cornerRadius = item.cornerRadius.clamped(to: 0...1000, orElse: defaults.cornerRadius)
             item.fontSize = item.fontSize.clamped(to: 1...1000, orElse: defaults.fontSize)
             return item
-        }
+        }.filter { $0.kind != .image || $0.imageURL != nil }
         if let crop, ![crop.minX, crop.minY, crop.width, crop.height].allSatisfy(\.isFinite) { document.crop = nil }
         document.style = style.sanitized()
         document.counterStart = min(max(counterStart, 1), 999)
+        document.canvasPadding = canvasPadding.sanitized()
         return document
+    }
+
+    /// An image layer shows only a picture from inside directory; a layer pointing anywhere else is dropped.
+    public func keepingLayerImages(inside directory: URL) -> AnnotationDocument {
+        var document = self
+        document.items.removeAll { item in
+            item.kind == .image && !(item.imageURL.map { BeautifyBackdrop.isPicture($0, inside: directory) } ?? false)
+        }
+        return document
+    }
+
+    /// The pictures the image layers show, each once, in stacking order.
+    public var layerImageURLs: [URL] {
+        var seen = Set<URL>()
+        return items.compactMap { $0.kind == .image ? $0.imageURL : nil }.filter { seen.insert($0).inserted }
     }
 
     /// A background picture loads only from inside directory; one from anywhere else, or off the web, gives way

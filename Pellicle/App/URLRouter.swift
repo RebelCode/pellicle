@@ -456,6 +456,38 @@ enum URLRouter {
             let pan = value("pan")?.split(separator: ",").compactMap { Double($0) } ?? []
             editor.canvas.debugSetViewport(zoom: zoom, offset: pan.count == 2 ? CGPoint(x: pan[0], y: pan[1]) : .zero)
         }
+        configureCanvas(editor, value: value)
+    }
+
+    /// layer=<png>,<png>&layerAt=x,y adds image layers, pad=<pt>&padSides=top,left&fill=<hex>|clear expands the canvas,
+    /// turn=rotateRight,flipHorizontal turns it, saved=<hex>,<hex> sets the saved colours, popover=canvas|color opens one.
+    private static func configureCanvas(_ editor: EditorWindowController, value: (String) -> String?) {
+        let model = editor.model
+        if let saved = value("saved") {
+            model.savedColors = saved.split(separator: ",").compactMap { UInt32($0, radix: 16).map { RGBAColor(hex: $0) } }
+        }
+        if let files = value("layer") {
+            let at = value("layerAt")?.split(separator: ",").compactMap { Double($0) } ?? []
+            let pictures = files.split(separator: ",").compactMap { LayerPictures.importImage(from: URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath)) }
+            model.insertImageLayers(pictures, at: at.count == 2 ? CGPoint(x: at[0], y: at[1]) : nil)
+            if value("deselect") == "1" { model.selectedIDs = [] }
+        }
+        for turn in (value("turn") ?? "").split(separator: ",").compactMap({ CanvasTurn(rawValue: String($0)) }) {
+            editor.canvas.turn(turn)
+        }
+        if let pad = value("pad").flatMap(Double.init) {
+            let sides = Set((value("padSides") ?? "top,left,bottom,right").split(separator: ",").map(String.init))
+            func side(_ name: String) -> CGFloat { sides.contains(name) ? pad : 0 }
+            model.setCanvasPadding(CanvasPadding(top: side("top"), left: side("left"), bottom: side("bottom"), right: side("right")))
+        }
+        if let fill = value("fill") {
+            model.setCanvasFill(fill == "clear" ? nil : UInt32(fill, radix: 16).map { RGBAColor(hex: $0) })
+        }
+        switch value("popover") {
+        case "canvas": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { model.showsCanvasPopover = true }
+        case "color": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { model.showsColorPopover = true }
+        default: break
+        }
     }
 
     /// Renders a document straight to a PNG without opening a window; writes the document JSON next to it.
