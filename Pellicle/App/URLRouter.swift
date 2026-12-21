@@ -257,6 +257,9 @@ enum URLRouter {
                 files: (value("file") ?? "").split(separator: ",").map { URL(fileURLWithPath: (String($0) as NSString).expandingTildeInPath) },
                 show: value("show") ?? "history", size: size(value), out: fileURL("out")
             )
+        case "debug/upload-prompt":
+            applyAppearance(value("appearance"))
+            UploadConfirmation.shared.ask(name: value("name") ?? "Pellicle 2026-12-21 at 15.40.png", host: value("host") ?? "shots.example.com") {}
         case "debug/open-history":
             applyAppearance(value("appearance"))
             DocumentsDebug.openRecord(index: value("index").flatMap(Int.init) ?? 0, size: size(value))
@@ -657,7 +660,7 @@ enum URLRouter {
                     try await GIFConverter.convert(video: url, to: target, fps: 10, maxWidth: 480) { _ in }
                     QuickAccessController.shared.show(Capture(kind: .video(url, gifURL: target), sourceRect: sourceRect), forceHover: true)
                 } else if gif {
-                    QuickAccessController.shared.deliverRecordedGIF(capture)
+                    QuickAccessController.shared.deliverRecordedGIF(capture, userInitiated: false)
                 } else {
                     QuickAccessController.shared.show(capture, forceHover: hover, previewProgress: progress)
                 }

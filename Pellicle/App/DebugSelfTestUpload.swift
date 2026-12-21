@@ -165,30 +165,62 @@ extension DebugSelfTest {
         check("a PNG goes up as image/png and an SVG as plain bytes", pngType == "image/png" && svgType == "application/octet-stream", "\(pngType ?? "nil") \(svgType ?? "nil")")
         try? FileManager.default.removeItem(at: svg)
 
-        // After a capture a link started, with no card: the toast asks first, then the link reaches History
-        // through the entry being written.
-        let delivered = Capture(kind: .image(pattern(width: 120, height: 90), scale: 2))
-        let deliveredBefore = mock.objects.count
-        let askedBefore = HUD.debugMessages.count
-        await AppCoordinator.shared.deliver(delivered, then: .upload)
-        try? await Task.sleep(for: .milliseconds(600))
-        let asked = HUD.debugMessages.dropFirst(askedBefore).last ?? ""
-        check("control: a capture a link started doesn't upload until confirmed", mock.objects.count == deliveredBefore && asked.hasSuffix("to 127.0.0.1:\(port)?"), asked)
-        HUD.debugPerformAction()
-        let landed = await waitFor(10) { HistoryStore.shared.record(for: delivered.id)?.upload != nil ? true : nil } ?? false
-        check("confirmed, the after-capture upload lands and History remembers the link", landed && mock.objects.count == deliveredBefore + 1, "")
+        // A capture a link started is still being delivered when the person does something themselves: it still
+        // asks, because where it started travels with it.
+        let confirmation = UploadConfirmation.shared
+        let automated = Capture(kind: .image(pattern(width: 120, height: 90), scale: 2))
+        let automatedBefore = mock.objects.count
+        let automatedDelivery = Task { await AppCoordinator.shared.deliver(automated, then: .upload, userInitiated: false) }
+        AppCoordinator.shared.perform(.togglePins, userInitiated: true)
+        await automatedDelivery.value
+        try? await Task.sleep(for: .milliseconds(300))
+        let prompt = confirmation.pending
+        check("control: a link's capture asks even when the person acts while it's under way",
+              prompt != nil && mock.objects.count == automatedBefore && prompt?.host == "127.0.0.1:\(port)", "\(prompt?.name ?? "no prompt")")
+        check("the prompt names the file and the storage, with Upload off at first",
+              confirmation.debugPanel?.isVisible == true && !confirmation.debugUploadEnabled && prompt?.name.isEmpty == false, "")
+
+        // A second request can't take the open prompt's place.
+        if case .run(let work) = URLRouter.automation(for: "upload", value: { $0 == "file" ? file.path : nil }, activate: false) { work() }
+        check("a second request is dropped, not swapped in", confirmation.pending?.id == prompt?.id && confirmation.pending?.name == prompt?.name,
+              confirmation.pending?.name ?? "nil")
+
+        // Clicks too soon, or for a prompt that's gone, do nothing.
+        confirmation.debugPress(upload: true)
+        let early = prompt.map { confirmation.answer($0.id, upload: true, at: $0.shownAt + .milliseconds(200)) } ?? true
+        let stale = prompt.map { confirmation.answer(UUID(), upload: true, at: $0.shownAt + .seconds(2)) } ?? true
+        check("Upload ignores clicks in its first moment and for other prompts", !early && !stale && confirmation.pending != nil && mock.objects.count == automatedBefore, "")
+        let enabled = await waitFor(2) { confirmation.debugUploadEnabled ? true : nil } ?? false
+        confirmation.debugPress(upload: true)
+        let landed = await waitFor(10) { HistoryStore.shared.record(for: automated.id)?.upload != nil ? true : nil } ?? false
+        check("after the pause, Upload uploads it and History remembers the link",
+              enabled && confirmation.pending == nil && landed && mock.objects.count == automatedBefore + 1, "")
+
+        // And the other way round: the person's own capture doesn't ask when a link fires during it.
+        let own = Capture(kind: .image(pattern(width: 100, height: 80), scale: 2))
+        let ownBefore = mock.objects.count
+        let ownDelivery = Task { await AppCoordinator.shared.deliver(own, then: .upload, userInitiated: true) }
+        AppCoordinator.shared.perform(.togglePins, userInitiated: false)
+        await ownDelivery.value
+        let ownLanded = await waitFor(10) { HistoryStore.shared.record(for: own.id)?.upload != nil ? true : nil } ?? false
+        check("the person's own capture uploads straight away even when a link fires during it",
+              ownLanded && confirmation.pending == nil && mock.objects.count == ownBefore + 1, "")
 
         // The URL route, behind the automation gate.
         let blocked = AutomationLink.evaluate(route: "upload", allowed: false) { true }
         check("the upload link is blocked with automation off", { if case .blocked = blocked { true } else { false } }(), "")
         let countBefore = mock.objects.count
         if case .run(let work) = URLRouter.automation(for: "upload", value: { $0 == "file" ? file.path : nil }, activate: false) {
-            let routeAskedBefore = HUD.debugMessages.count
             work()
-            try? await Task.sleep(for: .milliseconds(600))
-            let routeAsked = HUD.debugMessages.dropFirst(routeAskedBefore).last ?? ""
-            check("control: pellicle://upload asks before anything goes out", mock.objects.count == countBefore && routeAsked == "Upload \u{201C}\(file.lastPathComponent)\u{201D} to 127.0.0.1:\(port)?", routeAsked)
-            HUD.debugPerformAction()
+            let routePrompt = confirmation.pending
+            check("control: pellicle://upload asks before anything goes out",
+                  routePrompt?.name == file.lastPathComponent && mock.objects.count == countBefore, routePrompt?.name ?? "no prompt")
+            confirmation.debugPress(upload: false)
+            try? await Task.sleep(for: .milliseconds(300))
+            check("Don\u{2019}t Upload sends nothing", confirmation.pending == nil && mock.objects.count == countBefore, "")
+            work()
+            _ = await waitFor(2) { confirmation.debugUploadEnabled ? true : nil }
+            confirmation.debugPress(upload: true)
             let routed = await waitFor(5) { mock.objects.count > countBefore ? true : nil } ?? false
             check("pellicle://upload?file= uploads the file once confirmed", routed, "")
         } else {
