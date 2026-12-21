@@ -15,7 +15,7 @@ fi
 
 dmg=$1 notes=${2:-}
 app=build/Pellicle.app
-repo=https://github.com/jgalea/pellicle
+repo=https://github.com/RebelCode/pellicle
 sign_update=${SIGN_UPDATE:-build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update}
 [[ -f $dmg ]] || { echo "No DMG at $dmg" >&2; exit 1; }
 [[ -x $sign_update ]] || { echo "No sign_update at $sign_update; build once so Xcode fetches Sparkle" >&2; exit 1; }
