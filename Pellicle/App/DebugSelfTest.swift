@@ -45,6 +45,14 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "motion": await motion()
+            case "canvas": await canvas()
+            case "record-options": await recordOptions()
+            case "record-mic-warning": await recordMicWarning()
+            case "record-camera-full": await recordCameraFullFrame()
+            case "record-recover": await recordRecover()
+            case "record-recover-dir": await recordRecoverFolder(options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
+            case "qao-pins": await quickAccessAndPins()
+            case "extras": await extras()
             case "video-backdrop": await videoBackdrop()
             case "recent": await recentMenu()
             case "settings": updateSettings()
@@ -76,7 +84,7 @@ enum DebugSelfTest {
         return body()
     }
 
-    private static func pause(_ seconds: Double) async {
+    static func pause(_ seconds: Double) async {
         try? await Task.sleep(for: .seconds(seconds))
     }
 
@@ -103,7 +111,7 @@ enum DebugSelfTest {
         }
     }
 
-    private static func strayRecordingWindows() -> [String] {
+    static func strayRecordingWindows() -> [String] {
         NSApp.windows.filter { ($0 is CountdownWindow || $0 is RecordingFrameWindow || $0 is RecordingBarPanel) && $0.isVisible }.map { "\(type(of: $0))" }
     }
 
@@ -116,7 +124,7 @@ enum DebugSelfTest {
         }
     }
 
-    private static func videoSize(_ url: URL) async -> CGSize? {
+    static func videoSize(_ url: URL) async -> CGSize? {
         guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
         return size
@@ -248,11 +256,11 @@ enum DebugSelfTest {
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }
 
-    private static func waitUntilRecording() async -> Bool {
+    static func waitUntilRecording() async -> Bool {
         await waitFor(15) { RecordingController.shared.state == .recording ? true : nil } ?? false
     }
 
-    private static func recordedVideo(within seconds: Double) async -> URL? {
+    static func recordedVideo(within seconds: Double) async -> URL? {
         let panel = await waitFor(seconds) { quickAccessPanels.first { $0.capture.isVideo } }
         guard let panel, case .video(let video, _) = panel.capture.kind else { return nil }
         panel.dismiss(animated: false)
@@ -679,14 +687,14 @@ enum DebugSelfTest {
         info("cleanup", saves.path)
     }
 
-    private static func buttons(in view: NSView?) -> [NSButton] {
+    static func buttons(in view: NSView?) -> [NSButton] {
         guard let view else { return [] }
         return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
     }
 
     // MARK: Editor helpers
 
-    private static func pattern(width: Int, height: Int) -> CGImage {
+    static func pattern(width: Int, height: Int) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -701,7 +709,7 @@ enum DebugSelfTest {
         return context.makeImage()!
     }
 
-    private struct Bitmap {
+    struct Bitmap {
         let width: Int
         let height: Int
         let bytes: [UInt8]
@@ -824,6 +832,198 @@ enum DebugSelfTest {
         model.tool = .select
         model.document = AnnotationDocument(image: model.baseImage, scale: model.capture.scale)
         model.selectedID = nil
+    }
+
+    // MARK: Canvas: image layers, turning, expanding, saved colours
+
+    private static func solidImage(_ color: CGColor, width: Int, height: Int) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(color)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    private static func canvas() async {
+        guard let editor = await openEditor() else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        let base = Bitmap(model.baseImage)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-canvas-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        func rgba(_ bitmap: Bitmap, _ x: Int, _ y: Int) -> [UInt8] {
+            let start = (y * bitmap.width + x) * 4
+            return Array(bitmap.bytes[start..<start + 4])
+        }
+        func exported() -> Bitmap? { model.exportImage().map(Bitmap.init) }
+        func pasteboard(_ objects: [NSPasteboardWriting]) -> NSPasteboard {
+            let board = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+            board.clearContents()
+            board.writeObjects(objects)
+            return board
+        }
+        let green: [UInt8] = [0, 255, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+
+        // A picture file dropped on the canvas lands as a layer at its own size, centred where it was dropped.
+        let file = scratch.appendingPathComponent("green.png")
+        try? ImageEncoder.encode(solidImage(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1), width: 120, height: 80), as: .png, scale: 2).write(to: file)
+        let fileBoard = pasteboard([file as NSURL])
+        let accepted = editor.canvas.insertImages(from: fileBoard, atWindowPoint: editor.canvas.debugWindowPoint(forDocument: CGPoint(x: 200, y: 150)))
+        let layer = await waitFor(2) { model.document.items.first { $0.kind == .image } }
+        check("drop a picture file", accepted && layer?.rect == CGRect(x: 170, y: 130, width: 60, height: 40)
+              && layer.flatMap(\.imageURL).map { BeautifyBackdrop.isPicture($0, inside: LayerPictures.directory) } == true
+              && model.selectedIDs == Set(layer.map { [$0.id] } ?? []) && model.tool == .select,
+              "rect \(layer.map { NSStringFromRect($0.rect) } ?? "none") selected \(model.selectedIDs.count)")
+        if let after = exported() {
+            check("layer drawn", rgba(after, 400, 300) == green && rgba(after, 100, 100) == rgba(base, 100, 100), "centre \(rgba(after, 400, 300))")
+        }
+
+        // Image data with no file, as browsers and other apps drag it, lands the same way.
+        let redImage = NSImage(cgImage: solidImage(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), width: 40, height: 40), size: NSSize(width: 20, height: 20))
+        editor.canvas.insertImages(from: pasteboard([redImage]), atWindowPoint: editor.canvas.debugWindowPoint(forDocument: CGPoint(x: 60, y: 60)))
+        let second = await waitFor(2) { model.document.items.count == 2 ? model.document.items.last : nil }
+        check("drop image data", second?.kind == .image && second?.rect == CGRect(x: 50, y: 50, width: 20, height: 20), second.map { NSStringFromRect($0.rect) } ?? "none")
+        let empty = pasteboard([NSString(string: "not a picture")])
+        check("text is not a picture", !LayerPictures.canRead(empty) && !editor.canvas.insertImages(from: empty, atWindowPoint: .zero), "")
+
+        // A corner keeps the picture's shape, Shift stretches it, an edge stretches one way.
+        if let layer {
+            model.selectedID = layer.id
+            drag(editor, from: CGPoint(x: 230, y: 170), to: CGPoint(x: 290, y: 175))
+            let kept = model.document.items.first { $0.id == layer.id }?.rect ?? .zero
+            check("corner keeps the shape", kept.origin == layer.rect.origin && abs(kept.width / kept.height - 1.5) < 0.01 && kept.width > 100,
+                  NSStringFromRect(kept))
+            model.undo()
+            drag(editor, from: CGPoint(x: 230, y: 170), to: CGPoint(x: 290, y: 175), shift: true)
+            let free = model.document.items.first { $0.id == layer.id }?.rect ?? .zero
+            check("shift stretches", abs(free.width - 120) < 0.5 && abs(free.height - 45) < 0.5, NSStringFromRect(free))
+            model.undo()
+        }
+
+        // Undo takes both drops back off in turn.
+        model.undo()
+        let afterOneUndo = model.document.items.count
+        model.undo()
+        check("undo removes dropped layers", afterOneUndo == 1 && model.document.items.isEmpty, "after one \(afterOneUndo)")
+        model.redo()
+        model.redo()
+        check("redo brings them back", model.document.items.map(\.kind) == [.image, .image], "")
+
+        // Expanding the canvas adds filled room; transparent leaves it clear.
+        model.setCanvasPadding(CanvasPadding(all: 40))
+        model.setCanvasFill(RGBAColor(hex: 0xF2464B))
+        if let after = exported() {
+            check("expand canvas", after.width == 960 && after.height == 760 && rgba(after, 2, 2) == [0xF2, 0x46, 0x4B, 255]
+                  && rgba(after, 480, 380) == green && rgba(after, 80 + 20, 80 + 20) == rgba(base, 20, 20),
+                  "\(after.width)x\(after.height) corner \(rgba(after, 2, 2))")
+        }
+        model.setCanvasFill(nil)
+        if let after = exported() { check("transparent canvas", rgba(after, 2, 2)[3] == 0, "corner \(rgba(after, 2, 2))") }
+        model.setCanvasPadding(CanvasPadding(top: 10, left: 0, bottom: 0, right: 30), live: true)
+        model.setCanvasPadding(CanvasPadding(top: 20, left: 0, bottom: 0, right: 30), live: true)
+        model.endLiveChange()
+        model.undo()
+        check("live padding is one undo step", model.document.canvasPadding == CanvasPadding(all: 40), "\(model.document.canvasPadding)")
+
+        // Turning moves everything with the image and undoes back to the same pixels.
+        let beforeTurn = exported()
+        editor.canvas.turn(.rotateRight)
+        if let after = exported() {
+            // The red layer's centre at (60, 60) turns to (240, 60), then the 40 pt of room on each side.
+            check("rotate right", after.width == 760 && after.height == 960 && rgba(after, 560, 200) == red && rgba(after, 380, 480) == green,
+                  "\(after.width)x\(after.height) \(rgba(after, 560, 200))")
+        }
+        editor.canvas.turn(.flipHorizontal)
+        if let after = exported() {
+            check("flip horizontal", after.width == 760 && rgba(after, 200, 200) == red && rgba(after, 560, 200) != red, "\(rgba(after, 200, 200))")
+        }
+        editor.canvas.turn(.rotateLeft)
+        editor.canvas.turn(.flipVertical)
+        if let after = exported(), let beforeTurn {
+            // Right, mirror, left and a vertical mirror come back to where they started.
+            check("turns compose back to the start", after.bytes == beforeTurn.bytes && model.document.orientation == .up, "")
+        }
+        for _ in 0..<4 { model.undo() }
+        check("turns undo", exported()?.bytes == beforeTurn?.bytes && model.document.orientation == .up, "")
+        let turnedOnce = model.document.turned(.rotateLeft)
+
+        // A .pellicle package carries the layers, the turn and the canvas, and opens the same.
+        var saved = turnedOnce
+        saved.canvasFill = RGBAColor(hex: 0x22A6E8)
+        let package = scratch.appendingPathComponent("canvas.pellicle")
+        do {
+            try EditableDocuments.shared.writePackage(saved, baseImage: model.baseImage, to: package)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: package.path)) ?? []
+            let layerFiles = names.filter { PellicleDocumentPackage.isLayerName($0) }
+            switch EditableDocuments.shared.readPackage(at: package) {
+            case .success(let restoration):
+                var expected = saved
+                expected.baseImageURL = nil
+                let same = restoration.document == expected
+                let rendered = AnnotationRenderer.render(restoration.document, baseImage: restoration.baseImage).map(Bitmap.init)
+                let original = AnnotationRenderer.render(expected, baseImage: model.baseImage).map(Bitmap.init)
+                check("package round trip", layerFiles.count == 2 && same && rendered != nil && rendered?.bytes == original?.bytes,
+                      "layer files \(layerFiles.count) same \(same)")
+            case .failure(let error):
+                check("package round trip", false, "\(error)")
+            }
+        } catch {
+            check("package round trip", false, error.localizedDescription)
+        }
+
+        // A package written by a version 1 build still opens, with its annotations.
+        var plain = AnnotationDocument(image: model.baseImage, scale: 2)
+        plain.items = [AnnotationItem(kind: .rectangle, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 90, y: 60))]
+        let oldPackage = scratch.appendingPathComponent("old.pellicle")
+        if var object = (try? JSONSerialization.jsonObject(with: EditableDocument.encode(plain))) as? [String: Any],
+           var body = object["document"] as? [String: Any] {
+            for key in ["orientation", "canvasPadding", "canvasFill"] { body[key] = nil }
+            object["document"] = body
+            object["version"] = 1
+            try? FileManager.default.createDirectory(at: oldPackage, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: object).write(to: oldPackage.appendingPathComponent("document.json"))
+            try? ImageEncoder.encode(model.baseImage, as: .png, scale: 2).write(to: oldPackage.appendingPathComponent("image.png"))
+        }
+        if case .success(let restoration) = EditableDocuments.shared.readPackage(at: oldPackage) {
+            check("version 1 package opens", restoration.document.items.map(\.kind) == [.rectangle] && restoration.document.orientation == .up, "")
+        } else {
+            check("version 1 package opens", false, "")
+        }
+
+        // Saved colours persist and come off again.
+        let teal = RGBAColor(hex: 0x1A7F86)
+        let before = SettingsStore.shared.savedAnnotationColors
+        model.saveColor(teal.withAlpha(0.5))
+        model.saveColor(teal)
+        let stored = SettingsStore.shared.savedAnnotationColors
+        model.removeSavedColor(teal)
+        check("saved colours", stored == before + [teal] && SettingsStore.shared.savedAnnotationColors == before, "stored \(stored.count)")
+
+        // A crafted pasteboard can't point a layer at a file outside Pellicle's layer folder.
+        let crafted = [
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: URL(fileURLWithPath: "/etc/hosts")),
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: LayerPictures.directory.appendingPathComponent("../../x.png")),
+            AnnotationItem(kind: .rectangle, end: CGPoint(x: 40, y: 40)),
+        ]
+        let craftedBoard = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+        craftedBoard.clearContents()
+        if let data = try? JSONEncoder().encode(crafted) { craftedBoard.setData(data, forType: EditorModel.pasteboardType) }
+        let ownBoard = model.pasteboard
+        model.pasteboard = craftedBoard
+        let countBefore = model.document.items.count
+        let pasted = model.paste()
+        let added = model.document.items.suffix(model.document.items.count - countBefore)
+        check("crafted paste drops outside layers", pasted && added.map(\.kind) == [.rectangle], "added \(added.map(\.kind))")
+        model.pasteboard = ownBoard
+        craftedBoard.releaseGlobally()
+
+        editor.window?.close()
     }
 
     // MARK: Editor tools
@@ -1216,7 +1416,7 @@ enum DebugSelfTest {
 
     // MARK: Pin
 
-    private static func pinWindows() -> [NSWindow] {
+    static func pinWindows() -> [NSWindow] {
         NSApp.windows.filter { "\(type(of: $0))" == "PinWindow" && $0.isVisible }
     }
 
@@ -2222,6 +2422,181 @@ enum DebugSelfTest {
         var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
         saved["version"] = EditableDocument.currentVersion + 1
         try JSONSerialization.data(withJSONObject: saved).write(to: url, options: .atomic)
+    }
+}
+
+extension DebugSelfTest {
+    /// Quick Access corners, display choice, hide and show, Save All, the newest dot, the card menu, 1x scaling and
+    /// restoring several; pins' border, drag button and following their capture, including a pin from the editor.
+    fileprivate static func quickAccessAndPins() async {
+        let settings = SettingsStore.shared
+        let saves = QuietMode.directory("Saves") ?? FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-qao-pins")
+        try? FileManager.default.createDirectory(at: saves, withIntermediateDirectories: true)
+        settings.saveFolder = saves
+        settings.quickAccessSize = .small
+        settings.quickAccessAutoClose = 0
+        settings.quickAccessDisplay = .pointer
+        let controller = QuickAccessController.shared
+        let padding = QuickAccessPanel.shadowPadding
+        let margin = Design.Space.lg
+        func card(_ panel: QuickAccessPanel) -> NSRect { panel.frame.insetBy(dx: padding, dy: padding) }
+        func shot(_ width: Int, _ height: Int, scale: CGFloat = 2) -> Capture {
+            Capture(kind: .image(pattern(width: width, height: height), scale: scale))
+        }
+        func clear() async {
+            controller.debugPanels.forEach { $0.dismiss(animated: false) }
+            await pause(0.2)
+        }
+        func run(_ panel: QuickAccessPanel, _ title: String) -> Bool {
+            guard let item = panel.debugMenuItem(title), let action = item.action else { return false }
+            return NSApp.sendAction(action, to: item.target, from: item)
+        }
+
+        for corner in QuickAccessCorner.allCases {
+            settings.quickAccessCorner = corner
+            controller.show(shot(640, 400))
+            controller.show(shot(400, 640))
+            await pause(0.8)
+            let panels = controller.debugPanels
+            guard panels.count == 2, let visible = panels[0].screen?.visibleFrame else {
+                check("\(corner.rawValue): two cards", false, "\(panels.count)")
+                await clear()
+                continue
+            }
+            let oldest = card(panels[0])
+            let newest = card(panels[1])
+            let horizontal = corner.isLeft ? abs(oldest.minX - (visible.minX + margin)) < 0.5 : abs(oldest.maxX - (visible.maxX - margin)) < 0.5
+            let vertical = corner.isTop ? abs(oldest.maxY - (visible.maxY - margin)) < 0.5 : abs(oldest.minY - (visible.minY + margin)) < 0.5
+            check("\(corner.rawValue): oldest card in the corner", horizontal && vertical, "card \(NSStringFromRect(oldest)) visible \(NSStringFromRect(visible))")
+            let away = corner.isTop ? newest.maxY < oldest.minY : newest.minY > oldest.maxY
+            check("\(corner.rawValue): newer card stacks away from it", away, "newest \(NSStringFromRect(newest))")
+            check("\(corner.rawValue): both inside the visible frame", visible.contains(oldest) && visible.contains(newest), "")
+            check("\(corner.rawValue): dot on the newest only", panels[1].debugIsNewest && !panels[0].debugIsNewest, "")
+            await clear()
+        }
+        settings.quickAccessCorner = .bottomLeft
+
+        controller.show(shot(640, 400))
+        await pause(0.5)
+        guard let single = controller.debugPanels.first else { return check("single card", false, "none") }
+        check("one card wears no dot", !single.debugIsNewest, "")
+        let singleMenu = single.debugMenuTitles
+        info("card menu", singleMenu.joined(separator: " | "))
+        check("menu has Copy Text and Scale Down to 1x", singleMenu.contains("Copy Text") && singleMenu.contains("Scale Down to 1x"), "")
+        check("one card offers Hide, not Save All", singleMenu.contains("Hide") && !singleMenu.contains("Save All"), "")
+        let originalID = single.capture.id
+        let cardSize = single.cardSize
+        check("scale down runs", run(single, "Scale Down to 1x"), "")
+        let scaled = single.capture
+        check("scaled to one pixel per point", scaled.scale == 1 && scaled.image?.width == 320 && scaled.image?.height == 200,
+              "scale \(scaled.scale) \(scaled.image?.width ?? 0)x\(scaled.image?.height ?? 0)")
+        check("scaled card keeps its size", single.cardSize == cardSize, "\(single.cardSize)")
+        check("scaled image is a capture of its own", scaled.id != originalID && scaled.fileURL == nil, "")
+        check("a 1x card has no Scale Down", !single.debugMenuTitles.contains("Scale Down to 1x"), "")
+        controller.show(shot(400, 300, scale: 1))
+        await pause(0.5)
+        let stackedMenu = controller.debugPanels.last?.debugMenuTitles ?? []
+        check("two cards offer Save All and Hide All", stackedMenu.contains("Save All") && stackedMenu.contains("Hide All"), stackedMenu.joined(separator: " | "))
+
+        controller.toggleHidden()
+        await pause(0.3)
+        check("hide takes every card off screen", controller.isHidden && controller.debugPanels.allSatisfy { !$0.isVisible && $0.isConcealed },
+              "hidden \(controller.isHidden) visible \(controller.debugPanels.filter(\.isVisible).count)")
+        check("hidden cards stay in the stack", controller.count == 2, "\(controller.count)")
+        controller.show(shot(500, 320))
+        await pause(0.7)
+        check("a new capture brings them back", !controller.isHidden && controller.debugPanels.allSatisfy { $0.isVisible && !$0.isConcealed } && controller.count == 3,
+              "visible \(controller.debugPanels.filter(\.isVisible).count) of \(controller.count)")
+
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? [])
+        let toSave = controller.debugPanels
+        controller.saveAll()
+        let urls = toSave.compactMap { $0.capture.fileURL }
+        check("save all writes every card", urls.count == 3 && urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, urls.map(\.lastPathComponent).joined(separator: ", "))
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? [])
+        check("three new files in the folder", after.subtracting(before).count == 3, "\(after.subtracting(before).count)")
+        let closed = await waitFor(3) { controller.count == 0 ? true : nil } ?? false
+        check("save all closes the cards", closed, "\(controller.count) left")
+        await clear()
+
+        let restored = (0..<7).map { shot(320 + $0 * 20, 240) }
+        let shown = controller.show(newestFirst: restored)
+        await pause(1.4)
+        check("restoring seven shows the newest five", shown == 5 && controller.count == 5, "shown \(shown) count \(controller.count)")
+        check("newest restored lands on top", controller.debugPanels.last?.capture.id == restored[0].id && controller.debugPanels.first?.capture.id == restored[4].id, "")
+        await clear()
+
+        settings.quickAccessDisplay = .main
+        controller.show(shot(400, 300))
+        await pause(0.5)
+        check("main display preference", controller.debugPanels.first?.screen == NSScreen.screens.first, controller.debugPanels.first?.screen?.localizedName ?? "nil")
+        await clear()
+        if let last = NSScreen.screens.last, let id = last.persistentID {
+            settings.quickAccessDisplay = .display(id)
+            controller.show(shot(400, 300))
+            await pause(0.5)
+            check("chosen display preference", controller.debugPanels.first?.screen == last, last.localizedName)
+            await clear()
+        }
+        settings.quickAccessDisplay = .pointer
+
+        await pinChecks()
+    }
+
+    private static func pinChecks() async {
+        let settings = SettingsStore.shared
+        let pins = PinController.shared
+        let pinned = Capture(kind: .image(pattern(width: 400, height: 300), scale: 2))
+        pins.pin(capture: pinned, sendToBack: true)
+        await pause(0.3)
+        guard let window = pins.debugWindows.last, let layer = window.contentView?.layer else { return check("pin window", false, "none") }
+        check("pin border on by default", layer.borderWidth > 0, "\(layer.borderWidth)")
+        settings.pinShowsBorder = false
+        pins.refreshBorders()
+        check("border turns off", layer.borderWidth == 0, "\(layer.borderWidth)")
+        settings.pinShowsBorder = true
+        pins.refreshBorders()
+        check("border turns back on", layer.borderWidth > 0, "\(layer.borderWidth)")
+        let menuEvent = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let border = window.contentView?.menu(for: menuEvent)?.items.first { $0.title == "Show Border" }
+        check("pin menu toggles the border", border?.state == .on, "")
+
+        pins.applyDebug(scale: nil, opacity: nil, locked: false, hover: true, label: false)
+        await pause(0.4)
+        func tips(_ view: NSView) -> [String] { [view.toolTip].compactMap { $0 } + view.subviews.flatMap(tips) }
+        let bar = window.childWindows?.flatMap { $0.contentView.map(tips) ?? [] } ?? []
+        info("pin bar", bar.joined(separator: " | "))
+        check("pin bar has the drag button", bar.contains { $0.hasPrefix("Drag to Another App") }, "")
+
+        let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+        pins.updatePins(for: pinned.id, image: pattern(width: 200, height: 360), scale: 2)
+        check("pin takes the edited image's size", window.frame.size == NSSize(width: 100, height: 180), NSStringFromSize(window.frame.size))
+        check("pin keeps its top-left corner", NSPoint(x: window.frame.minX, y: window.frame.maxY) == topLeft, NSStringFromRect(window.frame))
+        pins.updatePins(for: UUID(), image: pattern(width: 40, height: 40), scale: 2)
+        check("other captures leave it alone", window.frame.size == NSSize(width: 100, height: 180), "")
+
+        let source = Capture(kind: .image(pattern(width: 600, height: 400), scale: 2))
+        guard let editor = EditorWindowController.open(capture: source, focus: false) else { return check("editor", false, "") }
+        editor.pinImage()
+        await pause(0.3)
+        func editorPins() -> [NSPanel] { pins.debugWindows.filter { pins.debugCapture(of: $0)?.id == source.id } }
+        check("editor pins its image", editorPins().count == 1 && editorPins().first?.frame.size == NSSize(width: 300, height: 200),
+              editorPins().map { NSStringFromSize($0.frame.size) }.joined(separator: ", "))
+        editor.model.document.crop = CGRect(x: 0, y: 0, width: 150, height: 100)
+        let followed = await waitFor(2) { editorPins().first?.frame.size == NSSize(width: 150, height: 100) ? true : nil } ?? false
+        check("pin follows a crop in the editor", followed, editorPins().map { NSStringFromSize($0.frame.size) }.joined(separator: ", "))
+        editor.pinImage()
+        await pause(0.2)
+        check("pinning again updates the same pin", editorPins().count == 1, "\(editorPins().count)")
+        editor.model.document.crop = CGRect(x: 0, y: 0, width: 200, height: 120)
+        _ = await waitFor(2) { editorPins().first?.frame.size == NSSize(width: 200, height: 120) ? true : nil }
+        editor.window?.close()
+        await pause(0.3)
+        check("closing without saving puts back the last pinned image", editorPins().first?.frame.size == NSSize(width: 150, height: 100),
+              editorPins().map { NSStringFromSize($0.frame.size) }.joined(separator: ", "))
+        pins.closeAll()
+        await pause(0.4)
     }
 }
 #endif

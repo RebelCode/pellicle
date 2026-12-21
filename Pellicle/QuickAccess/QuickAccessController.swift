@@ -2,7 +2,7 @@ import AppKit
 import OSLog
 import Utilities
 
-/// Stack of floating capture thumbnails in a screen corner. Oldest sits in the corner, newest on top.
+/// Stack of floating capture thumbnails in a screen corner. Oldest sits in the corner, newest furthest from it.
 final class QuickAccessController {
     static let shared = QuickAccessController()
 
@@ -18,11 +18,15 @@ final class QuickAccessController {
     private let maxRecentlyClosed = 10
     private let margin = Design.Space.lg
     private let spacing = Design.Space.md
+    /// Hidden for now with Show or Hide Thumbnails; the cards wait, their timers paused, until shown again.
+    private(set) var isHidden = false
 
     var canRestore: Bool { !recentlyClosed.isEmpty }
+    var count: Int { panels.count }
 
     func show(_ capture: Capture, forceHover: Bool = false, previewProgress: Double? = nil) {
-        if panels.isEmpty { screen = Displays.screenUnderMouse() }
+        if panels.isEmpty { screen = Self.screen(for: capture, preference: settings.quickAccessDisplay) }
+        if isHidden { reveal() }
         recentlyClosed.removeAll { $0.id == capture.id }
         let panel = QuickAccessPanel(capture: capture, size: settings.quickAccessSize, forceHover: forceHover, previewProgress: previewProgress)
         panel.onDismiss = { [weak self, weak panel] restorable in
@@ -41,6 +45,7 @@ final class QuickAccessController {
             converting[panel.capture.id]?.cancel()
         }
         panel.onCloseAll = { [weak self] in self?.closeAll() }
+        panel.onSaveAll = { [weak self] in self?.saveAll() }
         panels.append(panel)
         panel.prepare(displayScale: screen?.backingScaleFactor ?? 2) { [weak self, weak panel] in
             guard let self, let panel, panels.contains(where: { $0 === panel }) else { return }
@@ -50,15 +55,88 @@ final class QuickAccessController {
         }
     }
 
-    func closeAll() {
-        for panel in panels.reversed() {
-            panel.dismiss(animated: true)
+    /// Brings back several captures at once, such as a selection in History. Only the newest that fit are
+    /// shown, oldest first so the newest lands on top; returns how many were shown.
+    @discardableResult
+    func show(newestFirst captures: [Capture]) -> Int {
+        let shown = QuickAccessStack.restoreOrder(newestFirst: captures, limit: maxVisible)
+        Task {
+            for capture in shown {
+                show(capture)
+                // A beat between cards so each slides in on its own instead of the stack arriving as a block.
+                try? await Task.sleep(for: .milliseconds(70))
+            }
         }
+        return shown.count
+    }
+
+    func closeAll() {
+        if isHidden { isHidden = false }
+        for panel in panels.reversed() {
+            panel.dismiss(animated: !panel.isConcealed)
+        }
+    }
+
+    /// Saves every card to the capture folder, then closes them. Cards still converting stay.
+    func saveAll() {
+        var saved: [URL] = []
+        var failed = 0
+        for panel in panels where !panel.isConverting {
+            if let url = panel.saveForSaveAll() { saved.append(url) } else { failed += 1 }
+        }
+        if failed > 0 {
+            HUD.show(failed == 1 ? "Couldn't save one capture" : "Couldn't save \(failed) captures", symbol: "exclamationmark.triangle")
+        } else if let folder = saved.first?.deletingLastPathComponent().lastPathComponent {
+            HUD.show(saved.count == 1 ? "Saved to \(folder)" : "Saved \(saved.count) captures to \(folder)", symbol: "checkmark.circle")
+        } else {
+            HUD.show("No thumbnails to save", symbol: "square.stack")
+            return
+        }
+        if isHidden { isHidden = false }
+        for panel in panels.reversed() where !panel.isConverting && panel.capture.fileURL != nil {
+            panel.dismiss(animated: !panel.isConcealed)
+        }
+    }
+
+    /// Hides the cards without closing them, or shows them again.
+    func toggleHidden() {
+        if isHidden {
+            reveal()
+        } else {
+            guard !panels.isEmpty else {
+                HUD.show("No thumbnails to hide", symbol: "square.stack")
+                return
+            }
+            isHidden = true
+            panels.forEach { $0.conceal() }
+        }
+    }
+
+    private func reveal() {
+        isHidden = false
+        layout(animated: false)
+        panels.forEach { $0.reveal() }
+    }
+
+    /// The screen the stack opens on for the display preference.
+    static func screen(for capture: Capture, preference: QuickAccessDisplay) -> NSScreen {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return Displays.screenUnderMouse() }
+        let pointer = screens.firstIndex(of: Displays.screenUnderMouse()) ?? 0
+        let holder = capture.sourceRect
+            .map { Displays.appKitRect(fromGlobal: $0) }
+            .flatMap { area in Displays.screen(mostlyContaining: area).flatMap { $0.frame.intersects(area) ? $0 : nil } }
+        let index = preference.resolve(
+            displayIDs: screens.map { $0.persistentID ?? "\($0.displayID)" },
+            pointerIndex: pointer, captureIndex: holder.flatMap { screens.firstIndex(of: $0) }
+        )
+        return screens[index]
     }
 
     /// Brings back the card closed most recently.
     func restoreLast() {
         guard let capture = recentlyClosed.popLast() else {
+            if isHidden { return reveal() }
             HUD.show("No closed thumbnails", symbol: "square.stack")
             return
         }
@@ -151,17 +229,19 @@ final class QuickAccessController {
     }
 
     private func stackHeight() -> CGFloat {
-        panels.reduce(0) { $0 + $1.cardSize.height + spacing }
+        QuickAccessStack.height(cardSizes: panels.map(\.cardSize), spacing: spacing)
     }
 
     private func layout(animated: Bool) {
         guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        var y = visible.minY + margin
-        for panel in panels {
-            let cardX = settings.quickAccessCorner == .bottomLeft ? visible.minX + margin : visible.maxX - margin - panel.cardSize.width
-            let frame = panel.frame(forCardOrigin: NSPoint(x: cardX, y: y))
-            y += panel.cardSize.height + spacing
+        let origins = QuickAccessStack.origins(
+            cardSizes: panels.map(\.cardSize), in: visible, corner: settings.quickAccessCorner, margin: margin, spacing: spacing
+        )
+        for (panel, origin) in zip(panels, origins) {
+            // With two or more cards, the newest wears a dot so a fresh capture is easy to find in the stack.
+            panel.setNewest(panels.count > 1 && panel === panels.last, animated: animated && panel.isVisible)
+            let frame = panel.frame(forCardOrigin: origin)
             panel.restingFrame = frame
             if panel.isSwiping || panel.frame == frame { continue }
             if panel.isVisible && animated && !reduceMotion {

@@ -181,6 +181,13 @@ final class EditorModel {
     var recentColors: [RGBAColor] = SettingsStore.shared.recentAnnotationColors {
         didSet { SettingsStore.shared.recentAnnotationColors = recentColors }
     }
+    /// Colours kept in the colour popover, in the order they were saved, shared by every editor.
+    var savedColors: [RGBAColor] = SettingsStore.shared.savedAnnotationColors {
+        didSet { SettingsStore.shared.savedAnnotationColors = savedColors }
+    }
+    /// The colour popover and the canvas popover, open or closed.
+    var showsColorPopover = false
+    var showsCanvasPopover = false
     var selectedIDs: Set<UUID> = [] {
         didSet {
             guard selectedIDs != oldValue else { return }
@@ -369,7 +376,7 @@ final class EditorModel {
     // MARK: Clipboard
 
     var canPaste: Bool {
-        pasteboard.availableType(from: [Self.pasteboardType]) != nil
+        pasteboard.availableType(from: [Self.pasteboardType]) != nil || LayerPictures.canRead(pasteboard)
     }
 
     func copySelection() {
@@ -386,10 +393,20 @@ final class EditorModel {
         pasteCount = -1
     }
 
+    /// Annotations copied in this editor paste as items; a picture on the pasteboard lands as an image layer.
     @discardableResult
     func paste() -> Bool {
+        if pasteboard.availableType(from: [Self.pasteboardType]) == nil, LayerPictures.canRead(pasteboard) {
+            LayerPictures.importImages(from: pasteboard) { [weak self] imported in
+                guard let self, !imported.isEmpty else { return }
+                self.insertImageLayers(imported, at: nil)
+            }
+            return true
+        }
         guard let data = pasteboard.data(forType: Self.pasteboardType),
-              let items = try? JSONDecoder().decode([AnnotationItem].self, from: data), !items.isEmpty else { return false }
+              let decoded = try? JSONDecoder().decode([AnnotationItem].self, from: data) else { return false }
+        let items = document.pastable(decoded, layersInside: LayerPictures.directory)
+        guard !items.isEmpty else { return false }
         pasteCount += 1
         let step = CGFloat(pasteCount) * 12
         let offset = document.pasteOffset(for: items, step: CGVector(dx: step, dy: step))
@@ -397,6 +414,67 @@ final class EditorModel {
         if tool != .select { tool = .select }
         selectedIDs = Set(document.insertCopies(of: items, offsetBy: offset))
         return true
+    }
+
+    // MARK: Image layers and canvas
+
+    /// Lays each picture on the canvas as an image layer, centred on point (or the middle of what shows), each one a
+    /// step down from the last. One undo step, and the new layers come out selected.
+    func insertImageLayers(_ pictures: [LayerPictures.Imported], at point: CGPoint?) {
+        guard !pictures.isEmpty else { return }
+        let area = document.visibleRect
+        let center = point ?? CGPoint(x: area.midX, y: area.midY)
+        checkpoint()
+        if tool != .select { tool = .select }
+        var ids: Set<UUID> = []
+        for (index, picture) in pictures.enumerated() {
+            let step = CGFloat(index) * 16
+            let rect = LayerImages.placement(
+                pixelSize: picture.pixelSize, scale: picture.scale, at: CGPoint(x: center.x + step, y: center.y + step), within: area
+            )
+            let item = AnnotationItem(kind: .image, start: rect.origin, end: CGPoint(x: rect.maxX, y: rect.maxY), imageURL: picture.url)
+            document.items.append(item)
+            ids.insert(item.id)
+        }
+        selectedIDs = ids
+    }
+
+    /// Turns or mirrors the whole picture with everything on it.
+    func turn(_ turn: CanvasTurn) {
+        checkpoint()
+        document = document.turned(turn)
+    }
+
+    /// A run of live changes, such as dragging the padding slider, is one undo step.
+    func setCanvasPadding(_ padding: CanvasPadding, live: Bool = false) {
+        let padding = padding.sanitized()
+        guard padding != document.canvasPadding else { return }
+        if !(live && history.coalescingKey == "canvas") {
+            checkpoint()
+            if live { history.beginCoalescing("canvas") }
+        }
+        document.canvasPadding = padding
+    }
+
+    /// Ends a run of live changes, so the next one is its own undo step.
+    func endLiveChange() {
+        history.endCoalescing()
+    }
+
+    func setCanvasFill(_ fill: RGBAColor?) {
+        guard fill != document.canvasFill else { return }
+        checkpoint()
+        document.canvasFill = fill
+    }
+
+    // MARK: Saved colours
+
+    func saveColor(_ color: RGBAColor) {
+        savedColors = SavedColors.adding(color, to: savedColors)
+    }
+
+    func removeSavedColor(_ color: RGBAColor) {
+        savedColors = SavedColors.removing(color, from: savedColors)
     }
 
     // MARK: Style
@@ -408,7 +486,7 @@ final class EditorModel {
         case .pixelate, .blur:
             strokeWidth = item.lineWidth
             return
-        case .spotlight:
+        case .spotlight, .image:
             return
         case .blackout:
             blackoutColor = item.color

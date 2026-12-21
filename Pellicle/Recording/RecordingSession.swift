@@ -19,8 +19,9 @@ enum RecordingError: LocalizedError {
     }
 }
 
-/// One SCStream feeding a StreamRecorder. The file is written in a private temporary folder, where the
-/// writer's own scratch files stay, and moves to `url` once it's complete.
+/// One SCStream feeding a StreamRecorder. The file is written in its own folder under Unfinished Recordings,
+/// with a manifest beside it, and moves to `url` once it's complete. A crash leaves the folder for
+/// RecordingRecovery to find at the next launch.
 final class RecordingSession: NSObject, SCStreamDelegate {
     let url: URL
     var onUnexpectedStop: (() -> Void)?
@@ -33,11 +34,18 @@ final class RecordingSession: NSObject, SCStreamDelegate {
     private var finalTimeline: PauseTimeline?
     private var endTime: CMTime?
 
-    init(url: URL, options: StreamRecorder.Options, onLevel: (@MainActor @Sendable (Float) -> Void)?) throws {
+    init(url: URL, options: StreamRecorder.Options, gif: Bool, onLevel: (@MainActor @Sendable (Float) -> Void)?) throws {
         self.url = url
-        workFolder = FileManager.default.temporaryDirectory.appendingPathComponent("Pellicle Recording \(UUID().uuidString)", isDirectory: true)
+        workFolder = RecordingRecovery.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: workFolder, withIntermediateDirectories: true)
-        recorder = try StreamRecorder(url: workFolder.appendingPathComponent(url.lastPathComponent), options: options, onLevel: onLevel)
+        let manifest = UnfinishedRecording(fileName: url.lastPathComponent, startedAt: Date(), processID: getpid(), gif: gif)
+        try JSONEncoder().encode(manifest).write(to: workFolder.appendingPathComponent(UnfinishedRecording.manifestName), options: .atomic)
+        do {
+            recorder = try StreamRecorder(url: workFolder.appendingPathComponent(url.lastPathComponent), options: options, onLevel: onLevel)
+        } catch {
+            try? FileManager.default.removeItem(at: workFolder)
+            throw error
+        }
     }
 
     func start(filter: SCContentFilter, configuration: SCStreamConfiguration) async throws {
@@ -116,6 +124,13 @@ final class RecordingSession: NSObject, SCStreamDelegate {
 
     #if DEBUG
     var debugRecorder: StreamRecorder { recorder }
+    var debugWorkFolder: URL { workFolder }
+
+    /// Stops the stream and walks away from the writer without closing the file, as a crash would.
+    func debugAbandon() async {
+        await stopStream()
+        await recorder.debugAbandon()
+    }
     #endif
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {

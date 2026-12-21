@@ -22,27 +22,37 @@ public enum AnnotationRenderer {
     public static func render(_ document: AnnotationDocument, baseImage: CGImage) -> CGImage? {
         guard let annotated = renderAnnotated(document, baseImage: baseImage) else { return nil }
         let visible = document.visibleRect
+        let canvas = document.canvasRect
         let cropped: CGImage
-        if visible == document.bounds {
+        if visible == canvas {
             cropped = annotated
         } else {
-            guard let image = annotated.cropping(to: pixelRect(visible, scale: pixelScale(document, baseImage))) else { return nil }
+            let inCanvas = visible.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+            guard let image = annotated.cropping(to: pixelRect(inCanvas, scale: pixelScale(document, baseImage))) else { return nil }
             cropped = image
         }
         guard document.style.enabled else { return cropped }
         return beautify(cropped, document: document, colorSpace: colorSpace(for: baseImage))
     }
 
-    /// The base image with every item drawn on top, uncropped and without beautify.
+    /// The whole canvas, the turned base image on it and every item drawn on top, uncropped and without beautify.
     public static func renderAnnotated(_ document: AnnotationDocument, baseImage: CGImage) -> CGImage? {
-        let width = baseImage.width
-        let height = baseImage.height
-        guard let context = makeContext(width: width, height: height, colorSpace: colorSpace(for: baseImage)) else { return nil }
         let scale = pixelScale(document, baseImage)
+        let canvas = document.canvasRect
+        let pixels = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
+        guard pixels.width.isFinite, pixels.height.isFinite, pixels.width * pixels.height <= maxCanvasPixels else { return nil }
+        let width = Int(pixels.width)
+        let height = Int(pixels.height)
+        guard let context = makeContext(width: width, height: height, colorSpace: colorSpace(for: baseImage)) else { return nil }
         context.interpolationQuality = .high
-        context.draw(baseImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        if let fill = document.canvasFill, !document.canvasPadding.isZero {
+            context.setFillColor(fill.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: scale, y: -scale)
+        context.translateBy(x: -canvas.minX, y: -canvas.minY)
+        drawTurned(baseImage, stored: document.size, orientation: document.orientation, in: context)
 
         var spotlightDrawn = false
         for item in document.items {
@@ -55,12 +65,13 @@ public enum AnnotationRenderer {
             case .highlighter: drawHighlighter(item, in: context)
             case .pen: drawPen(item, in: context)
             case .counter: drawCounter(item, label: document.counterLabel(of: item), in: context, scale: scale)
-            case .pixelate, .blur: drawFilter(item, in: context, scale: scale, imageHeight: height)
+            case .pixelate, .blur: drawFilter(item, in: context, scale: scale, canvasOrigin: canvas.origin, imageHeight: height)
             case .blackout: drawBlackout(item, in: context)
+            case .image: drawImageLayer(item, in: context)
             case .spotlight:
                 guard !spotlightDrawn else { continue }
                 spotlightDrawn = true
-                drawSpotlights(document.items.filter { $0.kind == .spotlight }, bounds: document.bounds, in: context)
+                drawSpotlights(document.items.filter { $0.kind == .spotlight }, bounds: canvas, in: context)
             }
         }
         return context.makeImage()
@@ -118,7 +129,7 @@ public enum AnnotationRenderer {
             return box.isNull ? item.rect : box.insetBy(dx: -item.lineWidth / 2, dy: -item.lineWidth / 2)
         case .line:
             return item.rect.insetBy(dx: -item.lineWidth, dy: -item.lineWidth)
-        case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout:
+        case .rectangle, .ellipse, .pixelate, .blur, .spotlight, .blackout, .image:
             return item.rect
         case .pen, .highlighter:
             let width = item.kind == .highlighter ? highlighterWidth(item) : item.lineWidth
@@ -566,8 +577,8 @@ public enum AnnotationRenderer {
         color.luminance > 0.62 ? RGBAColor(hex: 0x1D1F24) : .white
     }
 
-    private static func drawFilter(_ item: AnnotationItem, in context: CGContext, scale: CGFloat, imageHeight: Int) {
-        let pointRect = item.rect
+    private static func drawFilter(_ item: AnnotationItem, in context: CGContext, scale: CGFloat, canvasOrigin: CGPoint, imageHeight: Int) {
+        let pointRect = item.rect.offsetBy(dx: -canvasOrigin.x, dy: -canvasOrigin.y)
         guard pointRect.width >= 1, pointRect.height >= 1, let current = context.makeImage() else { return }
         let pixels = pixelRect(pointRect, scale: scale).intersection(CGRect(x: 0, y: 0, width: current.width, height: current.height))
         guard !pixels.isEmpty else { return }
@@ -585,7 +596,9 @@ public enum AnnotationRenderer {
         }
         guard let patch else { return }
 
-        let drawRect = CGRect(x: pixels.minX / scale, y: pixels.minY / scale, width: pixels.width / scale, height: pixels.height / scale)
+        let drawRect = CGRect(
+            x: pixels.minX / scale + canvasOrigin.x, y: pixels.minY / scale + canvasOrigin.y, width: pixels.width / scale, height: pixels.height / scale
+        )
         context.saveGState()
         context.addPath(roundedRectPath(drawRect, radius: item.cornerRadius))
         context.clip()
@@ -593,6 +606,29 @@ public enum AnnotationRenderer {
         context.scaleBy(x: 1, y: -1)
         context.interpolationQuality = .none
         context.draw(patch, in: CGRect(origin: .zero, size: drawRect.size))
+        context.restoreGState()
+    }
+
+    /// Draws a stored picture turned by orientation over the turned rect at the origin, in the flipped document space.
+    private static func drawTurned(_ image: CGImage, stored: CGSize, orientation: ImageOrientation, in context: CGContext) {
+        context.saveGState()
+        context.concatenate(orientation.transform(for: stored))
+        context.translateBy(x: 0, y: stored.height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: stored))
+        context.restoreGState()
+    }
+
+    /// An image layer's picture, turned by its orientation and stretched over its rect.
+    private static func drawImageLayer(_ item: AnnotationItem, in context: CGContext) {
+        let rect = item.rect
+        guard rect.width >= 1, rect.height >= 1, let url = item.imageURL, let image = LayerImages.image(at: url) else { return }
+        let stored = CGSize(width: image.width, height: image.height)
+        let turned = item.imageOrientation.size(for: stored)
+        context.saveGState()
+        context.translateBy(x: rect.minX, y: rect.minY)
+        context.scaleBy(x: rect.width / turned.width, y: rect.height / turned.height)
+        drawTurned(image, stored: stored, orientation: item.imageOrientation, in: context)
         context.restoreGState()
     }
 

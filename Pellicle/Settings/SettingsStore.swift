@@ -34,11 +34,6 @@ enum CameraSize: String, CaseIterable {
     case large
 }
 
-enum QuickAccessCorner: String, CaseIterable {
-    case bottomLeft
-    case bottomRight
-}
-
 @Observable
 final class SettingsStore {
     static let shared = SettingsStore(defaults: QuietMode.settingsDefaults)
@@ -74,6 +69,10 @@ final class SettingsStore {
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
     var quickAccessSize: QuickAccessSize { didSet { defaults.set(quickAccessSize.rawValue, forKey: "quickAccessSize") } }
+    /// The display the thumbnails open on.
+    var quickAccessDisplay: QuickAccessDisplay { didSet { defaults.set(quickAccessDisplay.rawValue, forKey: "quickAccessDisplay") } }
+    /// Draws the thin edge around pinned screenshots that keeps them apart from what's behind.
+    var pinShowsBorder: Bool { didSet { defaults.set(pinShowsBorder, forKey: "pinShowsBorder") } }
 
 
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
@@ -95,8 +94,18 @@ final class SettingsStore {
     // Recording options
     var recordingCodec: RecordingCodec { didSet { defaults.set(recordingCodec.rawValue, forKey: "recordingCodec") } }
     var recordingFPS: Int { didSet { defaults.set(recordingFPS, forKey: "recordingFPS") } }
+    var recordingResolution: RecordingResolution { didSet { defaults.set(recordingResolution.rawValue, forKey: "recordingResolution") } }
+    /// Mixes the microphone and system audio down to one channel each, so a mic on one input plays in both ears.
+    var recordingMonoAudio: Bool { didSet { defaults.set(recordingMonoAudio, forKey: "recordingMonoAudio") } }
+    /// Points out a microphone that hears nothing a few seconds into a recording.
+    var recordingSilenceWarning: Bool { didSet { defaults.set(recordingSilenceWarning, forKey: "recordingSilenceWarning") } }
+    /// Dims the screen around the area while a recording is paused.
+    var recordingDimWhilePaused: Bool { didSet { defaults.set(recordingDimWhilePaused, forKey: "recordingDimWhilePaused") } }
     var recordingShowCursor: Bool { didSet { defaults.set(recordingShowCursor, forKey: "recordingShowCursor") } }
     var recordingHighlightClicks: Bool { didSet { defaults.set(recordingHighlightClicks, forKey: "recordingHighlightClicks") } }
+    var recordingClickStyle: ClickHighlightStyle {
+        didSet { defaults.set(try? JSONEncoder().encode(recordingClickStyle), forKey: "recordingClickStyle") }
+    }
     var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
     var recordingMicrophone: Bool { didSet { defaults.set(recordingMicrophone, forKey: "recordingMicrophone") } }
     /// Unique ID of the chosen microphone; nil follows the system default.
@@ -121,6 +130,9 @@ final class SettingsStore {
     }
     var recordingKeystrokes: Bool { didSet { defaults.set(recordingKeystrokes, forKey: "recordingKeystrokes") } }
     var recordingKeystrokeMode: KeystrokeFeed.Mode { didSet { defaults.set(recordingKeystrokeMode.rawValue, forKey: "recordingKeystrokeMode") } }
+    var recordingKeystrokePosition: KeystrokePosition { didSet { defaults.set(recordingKeystrokePosition.rawValue, forKey: "recordingKeystrokePosition") } }
+    var recordingKeystrokeSize: KeystrokeSize { didSet { defaults.set(recordingKeystrokeSize.rawValue, forKey: "recordingKeystrokeSize") } }
+    var recordingKeystrokeStyle: KeystrokeStyle { didSet { defaults.set(recordingKeystrokeStyle.rawValue, forKey: "recordingKeystrokeStyle") } }
     /// Leaves notification banners out of recordings.
     var recordingHideNotifications: Bool { didSet { defaults.set(recordingHideNotifications, forKey: "recordingHideNotifications") } }
     var gifFPS: Int { didSet { defaults.set(gifFPS, forKey: "gifFPS") } }
@@ -129,6 +141,10 @@ final class SettingsStore {
     /// Annotation colours picked outside the palette, newest first.
     var recentAnnotationColors: [RGBAColor] {
         didSet { defaults.set(try? JSONEncoder().encode(recentAnnotationColors), forKey: "recentAnnotationColors") }
+    }
+    /// Colours saved in the colour popover, in the order they were saved.
+    var savedAnnotationColors: [RGBAColor] {
+        didSet { defaults.set(try? JSONEncoder().encode(savedAnnotationColors), forKey: "savedAnnotationColors") }
     }
 
     // Video editor export
@@ -194,12 +210,19 @@ final class SettingsStore {
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         hasCompletedOnboarding = bool("hasCompletedOnboarding", false)
         quickAccessSize = defaults.string(forKey: "quickAccessSize").flatMap(QuickAccessSize.init) ?? .medium
+        quickAccessDisplay = defaults.string(forKey: "quickAccessDisplay").flatMap(QuickAccessDisplay.init(rawValue:)) ?? .pointer
+        pinShowsBorder = bool("pinShowsBorder", true)
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
         recordingFPS = defaults.object(forKey: "recordingFPS") as? Int ?? 30
+        recordingResolution = defaults.string(forKey: "recordingResolution").flatMap(RecordingResolution.init) ?? .native
+        recordingMonoAudio = bool("recordingMonoAudio", false)
+        recordingSilenceWarning = bool("recordingSilenceWarning", true)
+        recordingDimWhilePaused = bool("recordingDimWhilePaused", true)
         recordingShowCursor = bool("recordingShowCursor", true)
         recordingHighlightClicks = bool("recordingHighlightClicks", false)
+        recordingClickStyle = defaults.data(forKey: "recordingClickStyle").flatMap { try? JSONDecoder().decode(ClickHighlightStyle.self, from: $0) } ?? .standard
         recordingSystemAudio = bool("recordingSystemAudio", false)
         recordingMicrophone = bool("recordingMicrophone", false)
         recordingMicrophoneID = defaults.string(forKey: "recordingMicrophoneID")
@@ -216,6 +239,9 @@ final class SettingsStore {
         }
         recordingKeystrokes = bool("recordingKeystrokes", false)
         recordingKeystrokeMode = defaults.string(forKey: "recordingKeystrokeMode").flatMap(KeystrokeFeed.Mode.init) ?? .shortcuts
+        recordingKeystrokePosition = defaults.string(forKey: "recordingKeystrokePosition").flatMap(KeystrokePosition.init) ?? .bottom
+        recordingKeystrokeSize = defaults.string(forKey: "recordingKeystrokeSize").flatMap(KeystrokeSize.init) ?? .medium
+        recordingKeystrokeStyle = defaults.string(forKey: "recordingKeystrokeStyle").flatMap(KeystrokeStyle.init) ?? .dark
         recordingHideNotifications = bool("recordingHideNotifications", true)
         gifFPS = defaults.object(forKey: "gifFPS") as? Int ?? 15
         gifMaxWidth = defaults.object(forKey: "gifMaxWidth") as? Int ?? 800
@@ -233,6 +259,7 @@ final class SettingsStore {
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
+        savedAnnotationColors = defaults.data(forKey: "savedAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
         beautifyPresets = defaults.data(forKey: "beautifyPresets").flatMap { try? JSONDecoder().decode(BeautifyPresetLibrary.self, from: $0) } ?? .starter
         beautifyAutoApply = defaults.string(forKey: "beautifyAutoApply").flatMap(BeautifyAutoApply.init) ?? .never
         beautifyAutoApplyOutside = bool("beautifyAutoApplyOutside", false)

@@ -33,7 +33,7 @@ final class EditableDocuments {
               let image = history.record(for: capture.id).flatMap(history.capture(for:))?.image ?? capture.unstyled?.image ?? capture.image
         else { return nil }
         do {
-            let document = try EditableDocument.decode(data).keepingBackgroundPictures(inside: BeautifyImages.directory)
+            let document = try EditableDocument.decode(data).keepingOwnPictures()
             guard document.fits(pixelWidth: image.width, pixelHeight: image.height) else {
                 Logger.pellicle.error("Saved annotations don't match their capture, opening it without them")
                 return nil
@@ -57,6 +57,7 @@ final class EditableDocuments {
             guard session.removeValue(forKey: id) != nil || HistoryStore.shared.record(for: id)?.editedAt != nil else { return }
             HistoryStore.shared.storeDocument(nil, preview: baseImage, for: id)
             QuickAccessController.shared.updateClosedCard(id, image: baseImage, scale: document.scale)
+            PinController.shared.updatePins(for: id, image: baseImage, scale: document.scale)
             return
         }
         guard lastSaved[id] != document else { return }
@@ -71,20 +72,37 @@ final class EditableDocuments {
             Logger.pellicle.error("Couldn't encode annotations: \(error.localizedDescription, privacy: .public)")
         }
         QuickAccessController.shared.updateClosedCard(id, image: rendered, scale: document.scale)
+        PinController.shared.updatePins(for: id, image: rendered, scale: document.scale)
     }
 
     /// Writes a .pellicle package. The file is made to be shared, so no path on this Mac goes into it: the original
     /// file's location stays out, and a background picture travels inside the package.
     func writePackage(_ document: AnnotationDocument, baseImage: CGImage, to url: URL) throws {
-        var document = document.keepingBackgroundPictures(inside: BeautifyImages.directory)
+        var document = document.keepingOwnPictures()
         document.baseImageURL = nil
+        var layers: [String: Data] = [:]
+        var names: [URL: String] = [:]
+        for url in document.layerImageURLs {
+            guard let packaged = LayerPictures.packaged(url) else { continue }
+            layers[packaged.name] = packaged.data
+            names[url] = packaged.name
+        }
+        // A layer whose picture has gone can't travel; it's left out rather than saved pointing nowhere.
+        document.items = document.items.compactMap { item in
+            guard item.kind == .image else { return item }
+            guard let url = item.imageURL, let name = names[url] else { return nil }
+            var item = item
+            item.imageURL = URL(string: name)
+            return item
+        }
         var background: Data?
         if case .image(let picture) = document.style.background {
             background = BeautifyImages.data(of: picture)
             document.style.background = background == nil ? BeautifyStyle().background : .image(URL(string: PellicleDocumentPackage.backgroundName)!)
         }
         try PellicleDocumentPackage.write(
-            document: document, image: ImageEncoder.encode(baseImage, as: .png, scale: document.scale), background: background, to: url
+            document: document, image: ImageEncoder.encode(baseImage, as: .png, scale: document.scale), background: background,
+            layers: layers, to: url
         )
     }
 
@@ -108,7 +126,16 @@ final class EditableDocuments {
         if case .image = document.style.background, let picture = contents.background, let kept = BeautifyImages.importImage(data: picture) {
             document.style.background = .image(kept)
         }
-        return .success(Restoration(baseImage: image, document: document.keepingBackgroundPictures(inside: BeautifyImages.directory)))
+        var layerURLs: [String: URL] = [:]
+        for (name, data) in contents.layers { layerURLs[name] = LayerPictures.importImage(data: data) }
+        document.items = document.items.compactMap { item in
+            guard item.kind == .image else { return item }
+            guard let name = item.imageURL?.relativeString, let url = layerURLs[name] else { return nil }
+            var item = item
+            item.imageURL = url
+            return item
+        }
+        return .success(Restoration(baseImage: image, document: document.keepingOwnPictures()))
     }
 
     #if DEBUG

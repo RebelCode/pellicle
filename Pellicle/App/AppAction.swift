@@ -16,14 +16,20 @@ enum AppAction {
     case recordGIF
     case stopRecording
     case togglePauseRecording
+    case toggleCameraFullFrame
     case openHistory
     case openSettings
     case openFile(URL?)
+    /// Opens the image on the clipboard in the editor.
+    case openClipboard
     case annotate(Capture)
     case pin(Capture)
     case togglePins
     case closeAllPins
     case restoreQuickAccess
+    case toggleQuickAccess
+    case saveAllQuickAccess
+    case closeAllQuickAccess
     case editVideo(URL, createdAt: Date)
 }
 
