@@ -57,6 +57,7 @@ enum DebugSelfTest {
             case "qao-pins": await quickAccessAndPins()
             case "extras": await extras()
             case "video-backdrop": await videoBackdrop()
+            case "video-extras": await videoExtras()
             case "recent": await recentMenu()
             case "settings": updateSettings()
             case "output-settings": await outputSettings()
@@ -288,7 +289,9 @@ enum DebugSelfTest {
     }
 
     /// Records with the camera bubble on its test pattern and the keystroke overlay fed ⌘⇧4 twice, then reads frames
-    /// back from the file: the bubble's colour and the keycaps must be in the video, where the windows sat on screen.
+    /// back from the file: the bubble's colour and the keycaps must be in the delivered video, where the windows sat on
+    /// screen. They get there by being drawn in afterwards: the recording keeps them apart, so the original beside it
+    /// has neither, and the keystrokes, the camera movie and the bubble's spot are saved for the editor.
     private static func recordExtras(frames: URL?) async {
         let controller = RecordingController.shared
         let settings = SettingsStore.shared
@@ -406,8 +409,57 @@ enum DebugSelfTest {
               "pill \(NSStringFromRect(pillFrame)) mean \(Int(shownKeys.mean)) text share \(String(format: "%.3f", shownKeys.text))")
         check("control: no keycaps before the first press", !(beforeKeys.dark && beforeKeys.text > 0.02 && beforeKeys.text < 0.4),
               "before mean \(Int(beforeKeys.mean)) text share \(String(format: "%.3f", beforeKeys.text))")
+        await overlaysKeptApart(video, area: area, bubbleFrame: bubbleFrame, pill: pill, afterTime: min(elapsed - 0.2, keysShownAt + 0.8), recorded: elapsed)
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
         check("bubble and overlay closed", controller.debugBubble == nil && controller.debugKeystrokeOverlay == nil, "")
+    }
+
+    /// The live recording's motion folder: the original without the bubble or keycaps, and each kept on its own.
+    private static func overlaysKeptApart(_ video: URL, area: NSRect, bubbleFrame: NSRect, pill: CGRect, afterTime: Double, recorded: Double) async {
+        guard let contents = MotionSidecar.load(for: video), let clean = contents.clean else {
+            return check("recording keeps the keystrokes and camera apart", false, "no motion folder with an original")
+        }
+        let presses = contents.keystrokes?.events.filter { $0.keys != nil } ?? []
+        check("keystrokes logged beside the recording", !presses.isEmpty && (0.4...2.4).contains(presses[0].time),
+              "\(presses.count) presses, first at \(presses.first.map { String(format: "%.2fs", $0.time) } ?? "none"): \(presses.first?.keys ?? [])")
+        guard let camera = contents.camera, let movie = contents.cameraMovie else {
+            return check("camera recorded on its own", false, "camera \(contents.camera != nil) movie \(contents.cameraMovie != nil)")
+        }
+        let movieLength = (try? await AVURLAsset(url: movie).load(.duration).seconds) ?? 0
+        check("camera recorded on its own", movieLength > recorded - 1.2 && abs(camera.start) < 1.5,
+              String(format: "%.2fs movie for %.2fs recorded, starting at %.2fs", movieLength, recorded, camera.start))
+        let expected = CGRect(
+            x: (bubbleFrame.minX - area.minX) / area.width, y: (area.maxY - bubbleFrame.maxY) / area.height,
+            width: bubbleFrame.width / area.width, height: bubbleFrame.height / area.height
+        )
+        let placed = camera.placement(at: afterTime)?.frame ?? .null
+        let off = placed.isNull ? 1 : max(abs(placed.minX - expected.minX), abs(placed.minY - expected.minY), abs(placed.width - expected.width))
+        check("bubble's spot logged", off < 0.02, "logged \(placed), on screen \(expected)")
+
+        func isBubbleColour(_ colour: (r: Double, g: Double, b: Double)) -> Bool {
+            colour.r > 170 && colour.g < 130 && colour.b < 150 && colour.r - colour.g > 90
+        }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        if let picture = try? await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image {
+            let colour = Bitmap(picture).average(in: CGRect(x: picture.width / 2 - 8, y: picture.height / 2 + 10, width: 16, height: 16))
+            check("camera movie holds the camera", isBubbleColour(colour), "rgb \(colour)")
+        } else {
+            check("camera movie holds the camera", false, "unreadable")
+        }
+        let originals = AVAssetImageGenerator(asset: AVURLAsset(url: clean))
+        originals.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
+        originals.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+        guard let original = try? await originals.image(at: CMTime(seconds: afterTime, preferredTimescale: 600)).image else {
+            return check("original frame read", false, "")
+        }
+        let scale = CGFloat(original.width) / area.width
+        let centre = CGRect(x: (bubbleFrame.midX - 8 - area.minX) * scale, y: (area.maxY - bubbleFrame.midY - 8) * scale, width: 16 * scale, height: 16 * scale)
+        let bitmap = Bitmap(original)
+        let colour = bitmap.average(in: centre)
+        check("original has no bubble in its picture", !isBubbleColour(colour), "centre rgb \(colour)")
+        let keys = bitmap.keycapScore(in: pill)
+        check("original has no keycaps in its picture", !(keys.dark && keys.text > 0.02 && keys.text < 0.4),
+              "mean \(Int(keys.mean)) text share \(String(format: "%.3f", keys.text))")
     }
 
     /// Records 1.5 s, pauses 2.5 s, records 1.5 s more: the file must hold about 3 s, with no sample

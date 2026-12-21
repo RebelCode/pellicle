@@ -38,6 +38,12 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
         return controller
     }
 
+    /// An open editor plays or exports from something inside folder, such as the original in a motion folder.
+    static func isPlaying(from folder: URL) -> Bool {
+        let prefix = folder.standardizedFileURL.path + "/"
+        return openControllers.contains { $0.model.sourceURL.standardizedFileURL.path.hasPrefix(prefix) }
+    }
+
     private init(model: VideoEditorModel) {
         self.model = model
         timeline = VideoTimelineView(model: model)

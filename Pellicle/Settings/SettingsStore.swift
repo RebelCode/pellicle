@@ -177,6 +177,21 @@ final class SettingsStore {
     var videoCursorSmoothing: Bool { didSet { defaults.set(videoCursorSmoothing, forKey: "videoCursorSmoothing") } }
     var videoCursorSize: Double { didSet { defaults.set(videoCursorSize, forKey: "videoCursorSize") } }
     var videoClickRipple: Bool { didSet { defaults.set(videoClickRipple, forKey: "videoClickRipple") } }
+    var videoCursorShape: CursorStyle.Shape { didSet { defaults.set(videoCursorShape.rawValue, forKey: "videoCursorShape") } }
+    /// The ripple and highlight colour; nil follows the accent colour.
+    var videoCursorColor: CursorColor? {
+        didSet {
+            if let data = videoCursorColor.flatMap({ try? JSONEncoder().encode($0) }) {
+                defaults.set(data, forKey: "videoCursorColor")
+            } else {
+                defaults.removeObject(forKey: "videoCursorColor")
+            }
+        }
+    }
+    var videoCursorHidesIdle: Bool { didSet { defaults.set(videoCursorHidesIdle, forKey: "videoCursorHidesIdle") } }
+    /// Blur on fast zooms and cursor moves in the editor and its exports.
+    var videoMotionBlur: Bool { didSet { defaults.set(videoMotionBlur, forKey: "videoMotionBlur") } }
+    var videoMotionBlurStrength: Double { didSet { defaults.set(videoMotionBlurStrength, forKey: "videoMotionBlurStrength") } }
     /// The editor zooms in on clicks when it opens a recording that logged them.
     var videoAutoZoom: Bool { didSet { defaults.set(videoAutoZoom, forKey: "videoAutoZoom") } }
     var videoZoomDepth: Double { didSet { defaults.set(videoZoomDepth, forKey: "videoZoomDepth") } }
@@ -294,6 +309,11 @@ final class SettingsStore {
         videoCursorSmoothing = bool("videoCursorSmoothing", true)
         videoCursorSize = defaults.object(forKey: "videoCursorSize") as? Double ?? 1
         videoClickRipple = bool("videoClickRipple", false)
+        videoCursorShape = defaults.string(forKey: "videoCursorShape").flatMap(CursorStyle.Shape.init) ?? .recorded
+        videoCursorColor = defaults.data(forKey: "videoCursorColor").flatMap { try? JSONDecoder().decode(CursorColor.self, from: $0) }.flatMap { $0.isValid ? $0 : nil }
+        videoCursorHidesIdle = bool("videoCursorHidesIdle", false)
+        videoMotionBlur = bool("videoMotionBlur", false)
+        videoMotionBlurStrength = min(max(defaults.object(forKey: "videoMotionBlurStrength") as? Double ?? 0.5, 0), 1)
         videoAutoZoom = bool("videoAutoZoom", true)
         videoZoomDepth = defaults.object(forKey: "videoZoomDepth") as? Double ?? 2
         videoBackdrop = defaults.data(forKey: "videoBackdrop").flatMap { try? JSONDecoder().decode(BeautifyStyle.self, from: $0) }
@@ -317,8 +337,13 @@ final class SettingsStore {
 extension SettingsStore {
     /// The cursor a finished recording is drawn with, and the editor starts from.
     var cursorStyle: CursorStyle {
-        CursorStyle(isVisible: recordingShowCursor, smoothing: videoCursorSmoothing, size: videoCursorSize, clickRipple: videoClickRipple)
+        CursorStyle(
+            isVisible: recordingShowCursor, smoothing: videoCursorSmoothing, size: min(max(videoCursorSize, CursorStyle.sizeRange.lowerBound), CursorStyle.sizeRange.upperBound),
+            clickRipple: videoClickRipple, shape: videoCursorShape, color: videoCursorColor, hidesWhenIdle: videoCursorHidesIdle
+        )
     }
+
+    var motionBlur: MotionBlur { MotionBlur(isOn: videoMotionBlur, strength: videoMotionBlurStrength) }
 
     var screenshotChoices: AfterCaptureChoices {
         AfterCaptureChoices(

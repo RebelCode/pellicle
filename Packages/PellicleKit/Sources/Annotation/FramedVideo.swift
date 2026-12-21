@@ -21,6 +21,14 @@ public final class FramedVideo: @unchecked Sendable {
         return CGSize(width: even(canvas.width), height: even(canvas.height))
     }
 
+    /// Where the recording sits on the framed canvas, as fractions of the canvas from its top-left corner.
+    public static func contentRect(contentSize: CGSize, style: BeautifyStyle) -> CGRect {
+        let layout = layout(contentSize: contentSize, style: style)
+        let canvas = layout.canvasSize, image = layout.imageRect
+        guard canvas.width > 0, canvas.height > 0 else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        return CGRect(x: image.minX / canvas.width, y: image.minY / canvas.height, width: image.width / canvas.width, height: image.height / canvas.height)
+    }
+
     /// Nil when either size is empty. outputSize defaults to the canvas size; a smaller one scales the whole picture down.
     /// edgeColor is the recording's edge colour, needed for the balanced background and the inset band.
     public init?(style: BeautifyStyle, contentSize: CGSize, outputSize: CGSize? = nil, edgeColor: RGBAColor?) {

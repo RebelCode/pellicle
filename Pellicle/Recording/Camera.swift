@@ -72,6 +72,24 @@ nonisolated final class CameraFeed: @unchecked Sendable {
             self.session.stopRunning()
         }
     }
+
+    /// Sends the camera's frames to recorder as well as the preview; false when the session won't take another output.
+    func add(_ recorder: CameraRecorder) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                let output = AVCaptureVideoDataOutput()
+                output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+                output.alwaysDiscardsLateVideoFrames = true
+                output.setSampleBufferDelegate(recorder, queue: recorder.queue)
+                self.session.beginConfiguration()
+                let added = self.session.canAddOutput(output)
+                if added { self.session.addOutput(output) }
+                self.session.commitConfiguration()
+                recorder.use(clock: self.session.synchronizationClock)
+                continuation.resume(returning: added)
+            }
+        }
+    }
 }
 
 enum CameraError: LocalizedError {

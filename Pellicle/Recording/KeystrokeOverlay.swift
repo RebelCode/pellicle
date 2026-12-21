@@ -111,6 +111,8 @@ final class KeystrokeOverlayWindow: NSWindow {
 
     /// Screen rect the keycaps step aside from, such as the camera bubble.
     var obstacle: (() -> NSRect?)?
+    /// Told what the overlay shows each time it changes, nil once it clears, so a recording can log it.
+    var onDisplay: ((KeystrokeFeed.Display?) -> Void)?
 
     private let view: KeystrokeView
     private var feed: KeystrokeFeed
@@ -149,9 +151,11 @@ final class KeystrokeOverlayWindow: NSWindow {
             if secureInput {
                 hideTask?.cancel()
                 view.disappear()
+                onDisplay?(nil)
             }
             return
         }
+        onDisplay?(display)
         let appearing = view.alphaValue < 1
         view.show(display, avoiding: obstacle?().map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY) })
         if appearing { view.appear() }
@@ -161,6 +165,7 @@ final class KeystrokeOverlayWindow: NSWindow {
             guard !Task.isCancelled, let self else { return }
             feed.clear()
             view.disappear()
+            onDisplay?(nil)
         }
     }
 

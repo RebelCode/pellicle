@@ -83,7 +83,7 @@ extension DebugSelfTest {
             return nil
         }
         info("drawing the cursor in", String(format: "%.2fs for %.0fs at %.0fx%.0f, %.1fx real time", elapsed, motionSeconds, motionSize.width, motionSize.height, motionSeconds / elapsed))
-        check("sidecar keeps the track", contents.track == track, "\(contents.track.times.count) samples, \(contents.track.clicks.count) clicks")
+        check("sidecar keeps the track", contents.track == track, "\(contents.track?.times.count ?? 0) samples, \(contents.track?.clicks.count ?? 0) clicks")
         check("sidecar keeps the drawn style", contents.baked == CursorStyle(), "\(String(describing: contents.baked))")
         let durations = (await assetDuration(video), await assetDuration(original))
         check("drawn recording keeps its length", abs(durations.0 - durations.1) < 0.05, String(format: "%.3fs vs %.3fs", durations.0, durations.1))
@@ -348,7 +348,7 @@ extension DebugSelfTest {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? Data(fine.utf8).write(to: folder.appendingPathComponent("track.json"))
         let control = MotionSidecar.load(for: video)
-        check("damaged sidecar control: a good track beside it is read", control?.track.times.count == 2, "\(control?.track.times.count ?? -1) samples")
+        check("damaged sidecar control: a good track beside it is read", control?.track?.times.count == 2, "\(control?.track?.times.count ?? -1) samples")
     }
 
     // MARK: Live recording
@@ -374,8 +374,10 @@ extension DebugSelfTest {
         let panel = await waitFor(40) { quickAccessPanels.first { $0.capture.isVideo && $0.capture.createdAt >= started } }
         guard let panel, case .video(let video, _) = panel.capture.kind else { return check("live recording delivered", false, "no card") }
         let duration = await assetDuration(video)
-        guard let contents = MotionSidecar.load(for: video) else { return check("live recording keeps a cursor track", false, video.lastPathComponent) }
-        let track = contents.track
+        // History keeps the track once it has its own copy; the card's file finds it there.
+        guard let contents = MotionSidecar.locate(for: video).flatMap(MotionSidecar.load(folder:)), let track = contents.track else {
+            return check("live recording keeps a cursor track", false, video.lastPathComponent)
+        }
         let gaps = zip(track.times, track.times.dropFirst()).map { $1 - $0 }.max() ?? 99
         // The monitor hears every click on the screen, so a real one made elsewhere while the test runs lands outside the area.
         let inside = track.clicks.filter { (0...1).contains($0.x) && (0...1).contains($0.y) }

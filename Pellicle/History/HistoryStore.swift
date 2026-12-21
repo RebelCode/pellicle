@@ -97,9 +97,21 @@ final class HistoryStore {
         let directory = directory
         let id = capture.id
         let createdAt = capture.createdAt
+        // A recording's edit data lives with History's copy only; the files it was delivered as find it from here.
+        let copies: [String]?
+        let deliveredSidecar: URL?
+        if case .video(let video, nil) = capture.kind {
+            copies = [video, capture.fileURL].compactMap { $0?.standardizedFileURL.path }
+            let beside = MotionSidecar.folder(for: video)
+            let delivered = video.standardizedFileURL.deletingLastPathComponent() == RecordingController.recordingsDirectory.standardizedFileURL
+            deliveredSidecar = delivered && FileManager.default.fileExists(atPath: beside.path) ? beside : nil
+        } else {
+            copies = nil
+            deliveredSidecar = nil
+        }
         Task {
             do {
-                var record = try await Task.detached { try await Self.write(source, id: id, createdAt: createdAt, to: directory) }.value
+                var record = try await Task.detached { try await Self.write(source, id: id, createdAt: createdAt, copies: copies, to: directory) }.value
                 if let opened {
                     record.sourcePath = opened.path
                     record.sourceModifiedAt = opened.modifiedAt
@@ -109,6 +121,7 @@ final class HistoryStore {
                 await loading().value
                 guard !records.contains(where: { $0.id == record.id }) else { return }
                 records.insert(record, at: records.firstIndex { $0.createdAt < record.createdAt } ?? records.endIndex)
+                if let deliveredSidecar { removeDeliveredSidecar(deliveredSidecar, keptAt: fileURL(for: record)) }
                 if let (document, styled) = styledDocument { storeDocument(document, preview: styled, for: record.id) }
                 prune()
                 indexText()
@@ -165,6 +178,48 @@ final class HistoryStore {
     }
 
     func fileURL(for record: HistoryRecord) -> URL { directory.appendingPathComponent(record.fileName) }
+
+    /// The motion folder History keeps for the recording delivered as this file, while the file is still that recording.
+    func sidecarFolder(forCopy url: URL) -> URL? {
+        let path = url.standardizedFileURL.path
+        guard let record = HistoryPolicy.record(forCopy: path, fileSize: Self.fileSize(of: url), in: records, historySize: { Self.fileSize(of: self.fileURL(for: $0)) }) else {
+            return nil
+        }
+        let folder = MotionSidecar.folder(for: fileURL(for: record))
+        return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
+    }
+
+    /// Notes another file a recording was saved as unchanged, so the editor finds its edit data from that file too.
+    func registerCopy(_ copy: URL, of original: URL) {
+        let path = original.standardizedFileURL.path
+        guard let index = records.firstIndex(where: { $0.kind == .video && (($0.copies ?? []).contains(path) || fileURL(for: $0).standardizedFileURL.path == path) }) else { return }
+        var record = records[index]
+        record.copies = Array(((record.copies ?? []) + [copy.standardizedFileURL.path]).suffix(32))
+        records[index] = record
+        let directory = directory
+        Task.detached {
+            do {
+                try Self.writeRecord(record, to: directory)
+            } catch {
+                Logger.pellicle.error("Noting a saved copy failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private nonisolated static func fileSize(of url: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+    }
+
+    /// Once History holds the recording's edit data, the copy beside the delivered recording goes, so the original
+    /// isn't kept twice. An editor still playing from it keeps it until the cache is cleared.
+    private func removeDeliveredSidecar(_ folder: URL, keptAt copy: URL) {
+        guard FileManager.default.fileExists(atPath: MotionSidecar.folder(for: copy).path), !VideoEditorWindowController.isPlaying(from: folder) else { return }
+        do {
+            try FileManager.default.removeItem(at: folder)
+        } catch {
+            Logger.pellicle.error("Removing the delivered motion folder failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
     func thumbnailURL(for record: HistoryRecord) -> URL { directory.appendingPathComponent(record.thumbnailName) }
 
     func documentURL(for id: UUID) -> URL { directory.appendingPathComponent("\(id.uuidString)-document.json") }
@@ -369,7 +424,7 @@ final class HistoryStore {
         return decoder
     }
 
-    private nonisolated static func write(_ source: Source, id: UUID, createdAt: Date, to directory: URL) async throws -> HistoryRecord {
+    private nonisolated static func write(_ source: Source, id: UUID, createdAt: Date, copies: [String]? = nil, to directory: URL) async throws -> HistoryRecord {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let thumbnailName = "\(id.uuidString)-thumb.png"
@@ -409,7 +464,7 @@ final class HistoryStore {
             }
             record = HistoryRecord(
                 id: id, createdAt: createdAt, kind: .video, pixelWidth: frame.width, pixelHeight: frame.height,
-                scale: 1, duration: seconds, fileName: fileName, thumbnailName: thumbnailName
+                scale: 1, duration: seconds, fileName: fileName, thumbnailName: thumbnailName, copies: copies
             )
             try writePNG(frame, to: directory.appendingPathComponent(thumbnailName))
         }

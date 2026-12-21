@@ -115,6 +115,19 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         }
     }
 
+    /// Where a host-clock moment lands on the finished recording; nil when it wasn't recorded, or before stop().
+    func recordingTime(host: Double) -> Double? {
+        guard let timeline = finalTimeline, let end = endTime?.seconds, host <= end else { return nil }
+        return timeline.map(CMTime(seconds: host, preferredTimescale: 1_000_000_000))?.seconds
+    }
+
+    /// Like recordingTime, but a moment inside a pause lands where the pause is, one before the start at zero and
+    /// one after the end at the end.
+    func recordingPosition(host: Double) -> Double {
+        guard let timeline = finalTimeline, let end = endTime else { return 0 }
+        return timeline.duration(at: CMTimeMinimum(CMTime(seconds: host, preferredTimescale: 1_000_000_000), end)).seconds
+    }
+
     func discard() async {
         cursor?.stop()
         await stopStream()

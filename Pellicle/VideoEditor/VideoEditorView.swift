@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import MotionTrack
+import Recording
 import SwiftUI
 import Trimming
 import Utilities
@@ -52,13 +53,28 @@ private struct Stage: View {
             Color(nsColor: .editorCanvasBackground)
             PlayerRepresentable(player: model.player)
                 .aspectRatio(model.canvasSize.width / max(model.canvasSize.height, 1), contentMode: .fit)
-                .padding(24)
                 .contentShape(Rectangle())
                 .onTapGesture { if !model.isExporting { model.togglePlayback() } }
                 .accessibilityLabel("Video preview")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { model.togglePlayback() }
+                .overlay { StageHandles(model: model) }
+                .padding(24)
         }
+        .overlay(alignment: .bottom) {
+            if model.fillsLayout && !model.isPlaying && !model.isExporting {
+                Label("Drag the picture to reframe it", systemImage: "hand.draw")
+                    .font(Design.Typography.caption.font)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, Design.Space.sm)
+                    .frame(height: Design.ControlHeight.mini)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(.bottom, 6)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: model.fillsLayout && !model.isPlaying)
         .overlay(alignment: .topTrailing) {
             if model.rate != 0 && model.rate != 1 {
                 Text(speedLabel)
@@ -222,6 +238,7 @@ private struct ControlsRow: View {
                 Divider().frame(height: Design.Bar.dividerHeight)
                 BackdropButton(model: model)
                 MotionButton(model: model)
+                if model.hasOverlays { OverlaysButton(model: model) }
             }
             .disabled(model.isExporting)
         } trailing: {
@@ -272,6 +289,86 @@ private struct ControlsRow: View {
         }
         .animation(.easeOut(duration: Motion.layout), value: model.isExporting)
         .animation(.easeOut(duration: Motion.hover), value: model.trim.isFullLength())
+    }
+}
+
+/// Drag targets over the preview: the camera bubble, which moves where it's dropped, and, while an export is cropped
+/// to fill a layout, the picture itself, which slides to choose what stays in frame.
+private struct StageHandles: View {
+    @Bindable var model: VideoEditorModel
+    @State private var draggingCamera = false
+    @State private var draggingFill = false
+    @State private var hoveringCamera = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let content = model.contentRectInCanvas
+            let picture = CGRect(
+                x: content.minX * geometry.size.width, y: content.minY * geometry.size.height,
+                width: content.width * geometry.size.width, height: content.height * geometry.size.height
+            )
+            ZStack(alignment: .topLeading) {
+                if model.fillsLayout {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: picture.width, height: picture.height)
+                        .offset(x: picture.minX, y: picture.minY)
+                        .pointerStyle(draggingFill ? .grabActive : .grabIdle)
+                        .onTapGesture { if !model.isExporting { model.togglePlayback() } }
+                        .gesture(fillDrag(preview: picture.size))
+                        .accessibilityLabel("Reframe")
+                        .accessibilityHint("Drag to choose what stays in the frame")
+                }
+                if let bubble = model.cameraFrameAtPlayhead, !model.isExporting {
+                    let frame = CGRect(
+                        x: picture.minX + bubble.minX * picture.width, y: picture.minY + bubble.minY * picture.height,
+                        width: bubble.width * picture.width, height: bubble.height * picture.height
+                    )
+                    RoundedRectangle(cornerRadius: model.cameraLayout.cornerRadius(height: frame.height), style: .continuous)
+                        .strokeBorder(Color.white.opacity(hoveringCamera || draggingCamera ? 0.9 : 0), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .contentShape(Rectangle())
+                        .frame(width: frame.width, height: frame.height)
+                        .offset(x: frame.minX, y: frame.minY)
+                        .onHover { hoveringCamera = $0 }
+                        .pointerStyle(draggingCamera ? .grabActive : .grabIdle)
+                        .gesture(cameraDrag(preview: picture.size))
+                        .help("Drag to move the camera")
+                        .accessibilityLabel("Camera")
+                        .accessibilityHint("Drag to move it")
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }
+    }
+
+    private func cameraDrag(preview: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { value in
+                if !draggingCamera {
+                    draggingCamera = true
+                    model.beginCameraDrag()
+                }
+                model.dragCamera(by: value.translation, preview: preview)
+            }
+            .onEnded { _ in
+                draggingCamera = false
+                model.endCameraDrag()
+            }
+    }
+
+    private func fillDrag(preview: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { value in
+                if !draggingFill {
+                    draggingFill = true
+                    model.beginFillDrag()
+                }
+                model.dragFill(by: value.translation, preview: preview)
+            }
+            .onEnded { _ in
+                draggingFill = false
+                model.endFillDrag()
+            }
     }
 }
 
@@ -381,15 +478,52 @@ private struct MotionOptions: View {
             if model.hasTrack {
                 Section("Cursor") {
                     Toggle("Show cursor", isOn: style(\.isVisible))
-                    Toggle("Smooth movement", isOn: style(\.smoothing))
-                        .disabled(!model.cursorStyle.isVisible)
-                    Picker("Size", selection: style(\.size)) {
-                        ForEach(CursorStyle.sizes, id: \.self) { Text(ZoomLaneView.depthLabel($0)).tag($0) }
+                    Group {
+                        Picker("Style", selection: style(\.shape)) {
+                            ForEach(CursorStyle.Shape.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        LabeledContent("Size") {
+                            HStack(spacing: Design.Space.sm) {
+                                Slider(value: Binding(get: { model.cursorStyle.size }, set: { value in
+                                    var next = model.cursorStyle
+                                    next.size = (value * 4).rounded() / 4
+                                    model.setCursorStyle(next)
+                                }), in: CursorStyle.sizeRange)
+                                .controlSize(.small)
+                                .accessibilityLabel("Cursor size")
+                                Text(ZoomLaneView.depthLabel(model.cursorStyle.size))
+                                    .font(Design.Typography.labelEmphasis.font.monospacedDigit())
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                        }
+                        Toggle("Smooth movement", isOn: style(\.smoothing))
+                        Toggle("Hide when idle", isOn: style(\.hidesWhenIdle))
+                            .help("Fade the cursor out while it rests, and back in when it moves")
                     }
-                    .pickerStyle(.segmented)
                     .disabled(!model.cursorStyle.isVisible)
                     Toggle("Ripple on clicks", isOn: style(\.clickRipple))
+                    LabeledContent("Colour") {
+                        CursorColorRow(selection: style(\.color))
+                    }
+                    .disabled(!model.cursorStyle.clickRipple && !(model.cursorStyle.isVisible && model.cursorStyle.shape == .highlight))
+                    .help("The ripple and highlight colour")
                 }
+            }
+            Section("Motion blur") {
+                Toggle("Blur fast movement", isOn: blur(\.isOn))
+                    .help("Blur zooms, pans and quick cursor moves, as a camera would")
+                LabeledContent("Strength") {
+                    HStack(spacing: Design.Space.sm) {
+                        Slider(value: blur(\.strength), in: 0.1...1)
+                            .controlSize(.small)
+                            .accessibilityLabel("Blur strength")
+                        Text("\(Int((model.motionBlur.strength * 100).rounded()))%")
+                            .font(Design.Typography.labelEmphasis.font.monospacedDigit())
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                }
+                .disabled(!model.motionBlur.isOn)
             }
             Section {
                 if model.hasTrack {
@@ -428,10 +562,175 @@ private struct MotionOptions: View {
         })
     }
 
+    private func blur<Value>(_ keyPath: WritableKeyPath<MotionBlur, Value>) -> Binding<Value> {
+        Binding(get: { model.motionBlur[keyPath: keyPath] }, set: { value in
+            var blur = model.motionBlur
+            blur[keyPath: keyPath] = value
+            model.setMotionBlur(blur)
+        })
+    }
+
     private var footnote: String {
         let lane = "Click the lane under the filmstrip to add a zoom, drag it to move or resize it, right-click it to change its depth. Z adds one at the playhead."
         guard model.hasTrack else { return "Zooms centre on the picture. " + lane }
         return "Zooms on clicks centre on where you clicked; ones you add follow the cursor. " + lane
+    }
+}
+
+/// The ripple and highlight colour: the Mac's accent colour, or one of a few that read over any screen.
+private struct CursorColorRow: View {
+    @Binding var selection: CursorColor?
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 6) {
+            swatch(nil, fill: Color.accentColor, label: "Accent colour")
+            ForEach(CursorColor.swatches, id: \.self) { color in
+                swatch(color, fill: Color(.sRGB, red: color.red, green: color.green, blue: color.blue), label: Self.name(of: color))
+            }
+        }
+        .opacity(isEnabled ? 1 : 0.45)
+    }
+
+    private func swatch(_ color: CursorColor?, fill: Color, label: String) -> some View {
+        let selected = selection == color
+        return Button {
+            selection = color
+        } label: {
+            Circle()
+                .fill(fill)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
+                .frame(width: 16, height: 16)
+                .padding(2)
+                .overlay(Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 1.5))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private static func name(of color: CursorColor) -> String {
+        switch CursorColor.swatches.firstIndex(of: color) {
+        case 0: "Yellow"
+        case 1: "Red"
+        case 2: "Green"
+        case 3: "Purple"
+        default: "White"
+        }
+    }
+}
+
+/// Opens the keystroke and camera options for a recording that kept them apart from its picture.
+private struct OverlaysButton: View {
+    @Bindable var model: VideoEditorModel
+
+    var body: some View {
+        Button {
+            model.showsOverlayOptions.toggle()
+        } label: {
+            Image(systemName: model.hasCamera ? "person.crop.square" : "keyboard")
+                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+        }
+        .buttonStyle(IconButtonStyle(size: .small, isOn: model.showsOverlayOptions))
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(model.showsOverlayOptions ? .isSelected : [])
+        .popover(isPresented: $model.showsOverlayOptions, arrowEdge: .top) {
+            OverlayOptions(model: model)
+                .presentationBackground(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    private var title: String {
+        switch (model.hasKeystrokes, model.hasCamera) {
+        case (true, true): "Keystrokes and camera"
+        case (false, true): "Camera"
+        default: "Keystrokes"
+        }
+    }
+
+    private var isActive: Bool {
+        (model.hasKeystrokes && model.keystrokeLook.isVisible) || (model.hasCamera && model.cameraLayout.isVisible)
+    }
+}
+
+private struct OverlayOptions: View {
+    @Bindable var model: VideoEditorModel
+
+    var body: some View {
+        Form {
+            if model.hasKeystrokes {
+                Section("Keystrokes") {
+                    Toggle("Show keystrokes", isOn: keys(\.isVisible))
+                    Group {
+                        Picker("Position", selection: keys(\.position)) {
+                            ForEach(KeystrokePosition.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        Picker("Size", selection: keys(\.size)) {
+                            ForEach(KeystrokeSize.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        Picker("Style", selection: keys(\.style)) {
+                            ForEach(KeystrokeStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .disabled(!model.keystrokeLook.isVisible)
+                }
+            }
+            if model.hasCamera {
+                Section {
+                    Toggle("Show camera", isOn: camera(\.isVisible))
+                    Group {
+                        Picker("Shape", selection: camera(\.shape)) {
+                            ForEach(CameraLayout.Shape.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        LabeledContent("Size") {
+                            HStack(spacing: Design.Space.sm) {
+                                Slider(value: camera(\.size), in: CameraLayout.sizeRange)
+                                    .controlSize(.small)
+                                    .accessibilityLabel("Camera size")
+                                Text("\(Int((model.cameraLayout.size * 100).rounded()))%")
+                                    .font(Design.Typography.labelEmphasis.font.monospacedDigit())
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                        }
+                        Toggle("Mirror", isOn: camera(\.mirrored))
+                    }
+                    .disabled(!model.cameraLayout.isVisible)
+                } header: {
+                    Text("Camera")
+                } footer: {
+                    Text("Drag the camera in the preview to move it. Where it filled the recording, it still does.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 330)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func keys<Value>(_ keyPath: WritableKeyPath<KeystrokeLook, Value>) -> Binding<Value> {
+        Binding(get: { model.keystrokeLook[keyPath: keyPath] }, set: { value in
+            var look = model.keystrokeLook
+            look[keyPath: keyPath] = value
+            model.setKeystrokeLook(look)
+        })
+    }
+
+    private func camera<Value>(_ keyPath: WritableKeyPath<CameraLayout, Value>) -> Binding<Value> {
+        Binding(get: { model.cameraLayout[keyPath: keyPath] }, set: { value in
+            var layout = model.cameraLayout
+            layout[keyPath: keyPath] = value
+            model.setCameraLayout(layout)
+        })
     }
 }
 
@@ -480,6 +779,16 @@ private struct ExportOptions: View {
     }
 
     @ViewBuilder private var fields: some View {
+        Picker("Layout", selection: Binding(get: { model.exportLayout }, set: { model.setExportLayout($0, fill: model.fillsLayout) })) {
+            ForEach(ExportLayout.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        if model.exportLayout != .original {
+            Picker("Frame", selection: Binding(get: { model.fillsLayout }, set: { model.setExportLayout(model.exportLayout, fill: $0) })) {
+                Text("Fit on background").tag(false)
+                Text("Crop to fill").tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
         switch model.format {
         case .mp4:
             Picker("Codec", selection: $model.codec) {
@@ -511,9 +820,10 @@ private struct ExportOptions: View {
 
     private var footnote: String {
         let length = "Exports \(Timecode.duration(model.trim.length)) of \(Timecode.duration(model.duration))."
+        let reframe = model.fillsLayout ? " Drag the preview to choose what stays in frame." : ""
         switch model.format {
-        case .mp4: return length + " HEVC makes smaller files; H.264 plays everywhere."
-        case .gif: return length + " A lower frame rate or width makes a smaller GIF."
+        case .mp4: return length + reframe + " HEVC makes smaller files; H.264 plays everywhere."
+        case .gif: return length + reframe + " A lower frame rate or width makes a smaller GIF."
         }
     }
 }

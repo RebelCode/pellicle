@@ -23,11 +23,14 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
     public var sourcePath: String?
     /// That file's modification date when it was opened, so opening it again unchanged finds this entry.
     public var sourceModifiedAt: Date?
+    /// Where else this recording was delivered, such as the save folder and the copy Quick Access shows, so the
+    /// editor opening one of them finds the edit data History keeps beside its own copy.
+    public var copies: [String]?
 
     public init(
         id: UUID, createdAt: Date, kind: Kind, pixelWidth: Int, pixelHeight: Int, scale: Double,
         duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil, editedAt: Date? = nil,
-        sourcePath: String? = nil, sourceModifiedAt: Date? = nil
+        sourcePath: String? = nil, sourceModifiedAt: Date? = nil, copies: [String]? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -42,6 +45,7 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         self.editedAt = editedAt
         self.sourcePath = sourcePath
         self.sourceModifiedAt = sourceModifiedAt
+        self.copies = copies
     }
 
     /// True when the file names are the ones History writes, "<id>.<ext>" and "<id>-thumb.png", so a
@@ -115,6 +119,15 @@ public enum HistoryPolicy {
             guard let modifiedAt, let opened = record.sourceModifiedAt else { return nil }
             return abs(opened.timeIntervalSince(modifiedAt)) < 1 ? record : nil
         }
+    }
+
+    /// The newest recording delivered to path whose History copy is still the same size as the file there, so a file
+    /// replaced or edited since doesn't pick up another recording's edit data.
+    public static func record(forCopy path: String, fileSize: Int?, in records: [HistoryRecord], historySize: (HistoryRecord) -> Int?) -> HistoryRecord? {
+        guard let fileSize else { return nil }
+        return records.filter { $0.kind == .video && ($0.copies ?? []).contains(path) }
+            .sorted { $0.createdAt > $1.createdAt }
+            .first { historySize($0) == fileSize }
     }
 
     /// The next screenshot whose text hasn't been read, or nil when every one has or text search is off.

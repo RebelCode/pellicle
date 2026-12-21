@@ -1,6 +1,6 @@
 import CoreGraphics
 
-public enum KeystrokePosition: String, CaseIterable, Sendable {
+public enum KeystrokePosition: String, CaseIterable, Codable, Sendable {
     case topLeft, top, topRight, bottomLeft, bottom, bottomRight
 
     public var isTop: Bool { [.topLeft, .top, .topRight].contains(self) }
@@ -17,7 +17,7 @@ public enum KeystrokePosition: String, CaseIterable, Sendable {
     }
 }
 
-public enum KeystrokeSize: String, CaseIterable, Sendable {
+public enum KeystrokeSize: String, CaseIterable, Codable, Sendable {
     case small, medium, large
 
     /// Scales the keycaps on top of the fit to the area's width.
@@ -30,7 +30,7 @@ public enum KeystrokeSize: String, CaseIterable, Sendable {
     }
 }
 
-public enum KeystrokeStyle: String, CaseIterable, Sendable {
+public enum KeystrokeStyle: String, CaseIterable, Codable, Sendable {
     case dark, light
 }
 

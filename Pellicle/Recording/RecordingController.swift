@@ -47,6 +47,13 @@ final class RecordingController {
     @ObservationIgnored private(set) var presenterOverlayOn = false
     @ObservationIgnored private var keystrokeOverlay: KeystrokeOverlayWindow?
     @ObservationIgnored private var keystrokeMonitor: KeystrokeMonitor?
+    /// What the keystroke overlay showed, kept apart from the picture so the editor can restyle or hide it.
+    @ObservationIgnored private var keystrokeLog = KeystrokeLog()
+    @ObservationIgnored private var logsKeystrokes = false
+    /// The camera's own movie and the bubble's spot over the area, for recordings that leave the bubble out.
+    @ObservationIgnored private var cameraRecorder: CameraRecorder?
+    @ObservationIgnored private var cameraPlacements = CameraPlacementLog()
+    @ObservationIgnored private var cameraPlacementTimer: Timer?
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var countdown: CountdownWindow?
     @ObservationIgnored private var countdownWake: CheckedContinuation<Void, Never>?
@@ -128,6 +135,7 @@ final class RecordingController {
     func pause() {
         guard state == .recording, !isBusy, let session else { return }
         session.pause()
+        cameraRecorder?.pause(at: StreamRecorder.now())
         clock.pause(at: Date())
         silence.pause()
         state = .paused
@@ -137,6 +145,7 @@ final class RecordingController {
     func resume() {
         guard state == .paused, !isBusy, let session else { return }
         session.resume()
+        cameraRecorder?.resume(at: StreamRecorder.now())
         clock.run(at: Date())
         silence.start(at: Self.uptime)
         state = .recording
@@ -163,6 +172,9 @@ final class RecordingController {
             }
             isBusy = false
             guard attempt == id, self.session === session else { return }
+            cameraRecorder?.restart()
+            cameraPlacements.reset()
+            keystrokeLog.reset()
             clock = RecordingClock()
             elapsedSeconds = 0
             controls?.orderOut(nil)
@@ -174,6 +186,7 @@ final class RecordingController {
             }
             guard attempt == id, state == .countdown, self.session === session else { return }
             session.beginAfterRestart()
+            cameraRecorder?.begin(at: StreamRecorder.now())
             clock.run(at: Date())
             silence.start(at: Self.uptime)
             state = .recording
@@ -408,7 +421,18 @@ final class RecordingController {
             highlight = window
             keptWindows.insert(CGWindowID(window.windowNumber))
         }
-        if let bubble, bubble.windowNumber > 0 { keptWindows.insert(CGWindowID(bubble.windowNumber)) }
+        // A video keeps the camera in a movie of its own, so the editor can move or hide it; a GIF, which skips the
+        // editor, keeps the bubble in its picture, as it does when the camera can't be recorded on its own.
+        var camera: CameraRecorder?
+        if !job.gif, let bubble {
+            let recorder = CameraRecorder(url: CameraRecorder.temporaryURL())
+            if await bubble.record(to: recorder) {
+                camera = recorder
+            } else {
+                recorder.cancel()
+            }
+        }
+        if camera == nil, let bubble, bubble.windowNumber > 0 { keptWindows.insert(CGWindowID(bubble.windowNumber)) }
         var keys: KeystrokeOverlayWindow?
         #if DEBUG
         let keystrokesAllowed = KeystrokeAccess.isGranted || debugKeystrokesWithoutAccess
@@ -422,13 +446,15 @@ final class RecordingController {
             )
             window.start()
             keys = window
-            if window.windowNumber > 0 { keptWindows.insert(CGWindowID(window.windowNumber)) }
+            // A video logs the keystrokes for the editor to draw; a GIF keeps them in its picture.
+            if job.gif, window.windowNumber > 0 { keptWindows.insert(CGWindowID(window.windowNumber)) }
         }
         var committed = false
         defer {
             if !committed {
                 highlight?.stop()
                 keys?.stop()
+                camera?.cancel()
             }
         }
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -543,7 +569,12 @@ final class RecordingController {
         cursor.start()
         session.cursor = cursor
         clickHighlight = highlight
+        keystrokeLog = KeystrokeLog()
+        logsKeystrokes = !job.gif
         startKeystrokes(keys)
+        cameraRecorder = camera
+        cameraPlacements = CameraPlacementLog()
+        if camera != nil { startCameraPlacements() }
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Recording the screen")
         self.session = session
         var job = job
@@ -585,6 +616,11 @@ final class RecordingController {
             guard let bubble = self?.bubble, !bubble.isFullFrame else { return nil }
             return bubble.frame
         }
+        if logsKeystrokes {
+            overlay.onDisplay = { [weak self] display in
+                self?.keystrokeLog.record(display, hostTime: CursorRecorder.now())
+            }
+        }
         #if DEBUG
         if debugKeystrokesWithoutAccess {
             keystrokeOverlay = overlay
@@ -600,6 +636,57 @@ final class RecordingController {
             overlay.stop()
             HUD.show("Keystrokes need Input Monitoring", symbol: "keyboard")
         }
+    }
+
+    /// Logs the bubble's spot as it moves, fills the area or steps aside, so the editor can follow it.
+    private func startCameraPlacements() {
+        logCameraPlacement()
+        let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.logCameraPlacement() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cameraPlacementTimer = timer
+    }
+
+    private func logCameraPlacement() {
+        guard let bubble else { return }
+        cameraPlacements.record(
+            frame: bubble.placementInArea, fullFrame: bubble.isFullFrame, hidden: bubble.isStandingAsideForPresenterOverlay,
+            hostTime: CursorRecorder.now()
+        )
+    }
+
+    /// The keystrokes as the recording logged them; nil when nothing was shown.
+    private func keystrokeTrack(_ log: KeystrokeLog, on session: RecordingSession, area: CGSize) -> KeystrokeTrack? {
+        let events = log.events { session.recordingTime(host: $0) }
+        guard !events.isEmpty else { return nil }
+        return KeystrokeTrack(
+            position: settings.recordingKeystrokePosition, size: settings.recordingKeystrokeSize, style: settings.recordingKeystrokeStyle,
+            areaWidth: area.width, areaHeight: area.height, events: events
+        )
+    }
+
+    /// The camera's movie and where the bubble sat; nil when the camera wasn't recorded on its own.
+    private func cameraExtras(_ recorder: CameraRecorder?, placements: CameraPlacementLog, on session: RecordingSession, area: CGSize) async -> (track: CameraTrack, movie: URL)? {
+        guard let recorder else { return nil }
+        guard let movie = await recorder.finish() else {
+            Logger.pellicle.error("The camera movie came out empty")
+            return nil
+        }
+        guard let start = recorder.start(on: { session.recordingTime(host: $0) }) else {
+            try? FileManager.default.removeItem(at: movie)
+            return nil
+        }
+        let track = CameraTrack(
+            shape: settings.recordingCameraShape == .circle ? .circle : .roundedRect, mirrored: settings.recordingCameraMirror,
+            areaWidth: area.width, areaHeight: area.height, start: start,
+            placements: placements.placements { session.recordingPosition(host: $0) }
+        )
+        guard track.isConsistent, !track.placements.isEmpty else {
+            try? FileManager.default.removeItem(at: movie)
+            return nil
+        }
+        return (track, movie)
     }
 
     /// The process that shows notification banners, so recordings can leave them out.
@@ -650,6 +737,11 @@ final class RecordingController {
     private func finish() async {
         let job = self.job
         let session = self.session
+        let camera = cameraRecorder
+        camera?.pause(at: StreamRecorder.now())
+        cameraRecorder = nil
+        let placements = cameraPlacements
+        let keystrokes = logsKeystrokes ? keystrokeLog : nil
         teardown()
         defer { state = .idle }
         guard let session, let job else { return }
@@ -659,12 +751,16 @@ final class RecordingController {
             HUD.show("The recording failed", symbol: "exclamationmark.triangle")
             return
         }
-        if let track = session.cursorTrack(cursorShown: settings.recordingShowCursor) {
-            await MotionSidecar.attach(
-                track, to: url, drawing: settings.recordingShowCursor ? settings.cursorStyle : nil,
-                codec: settings.recordingCodec.avCodec, frameRate: Double(settings.recordingFPS)
-            )
-        }
+        let area = job.rect.size
+        var extras = MotionSidecar.Extras()
+        extras.track = session.cursorTrack(cursorShown: settings.recordingShowCursor)
+        extras.keystrokes = keystrokes.flatMap { keystrokeTrack($0, on: session, area: area) }
+        extras.camera = await cameraExtras(camera, placements: placements, on: session, area: area)
+        await MotionSidecar.attach(
+            extras, to: url, drawing: settings.recordingShowCursor ? settings.cursorStyle : nil,
+            codec: settings.recordingCodec.avCodec, frameRate: Double(settings.recordingFPS)
+        )
+        if let movie = extras.camera?.movie { try? FileManager.default.removeItem(at: movie) }
         let capture = Capture(kind: .video(url, gifURL: nil), sourceRect: job.rect)
         if let deliver = job.deliver {
             deliver(capture)
@@ -689,6 +785,13 @@ final class RecordingController {
         keystrokeMonitor = nil
         keystrokeOverlay?.stop()
         keystrokeOverlay = nil
+        keystrokeLog = KeystrokeLog()
+        logsKeystrokes = false
+        cameraPlacementTimer?.invalidate()
+        cameraPlacementTimer = nil
+        cameraRecorder?.cancel()
+        cameraRecorder = nil
+        cameraPlacements = CameraPlacementLog()
         closeCamera()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil

@@ -79,6 +79,28 @@ final class CameraBubbleWindow: NSPanel {
         }
     }
 
+    /// Sends the camera to recorder, so the recording can leave the bubble out of its picture; false when there's
+    /// nothing to send.
+    func record(to recorder: CameraRecorder) async -> Bool {
+        guard deviceID != nil else {
+            #if DEBUG
+            recorder.startTestPattern()
+            return true
+            #else
+            return false
+            #endif
+        }
+        guard let feed else { return false }
+        return await feed.add(recorder)
+    }
+
+    /// Where the bubble shows, as a fraction of the area from its top-left corner.
+    var placementInArea: CGRect {
+        CGRect(x: (frame.minX - area.minX) / area.width, y: (area.maxY - frame.maxY) / area.height, width: frame.width / area.width, height: frame.height / area.height)
+    }
+
+    var areaSize: CGSize { area.size }
+
     func dismiss() {
         hideBar(animated: false)
         feed?.stop()

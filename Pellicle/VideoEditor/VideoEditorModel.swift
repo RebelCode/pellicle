@@ -3,6 +3,7 @@ import AVFoundation
 import MotionTrack
 import Observation
 import OSLog
+import Recording
 import Trimming
 import Utilities
 
@@ -73,12 +74,41 @@ final class VideoEditorModel {
     let track: CursorTrack?
     /// How the cursor in the file at url was drawn; nil when that file has none.
     let bakedStyle: CursorStyle?
+    /// What the keystroke overlay showed while recording; nil for a recording without one of its own.
+    let keystrokes: KeystrokeTrack?
+    /// Where the camera bubble sat while recording; nil for a recording without a camera movie of its own.
+    let camera: CameraTrack?
+    /// How the keystrokes and camera in the file at url were drawn; nil when it shows neither.
+    let bakedOverlays: MotionSidecar.BakedOverlays?
 
     private(set) var trim: TrimRange
     private(set) var zooms: [ZoomSegment] = [] { didSet { refreshMotion() } }
     var selectedZoomID: UUID?
     private(set) var cursorStyle: CursorStyle { didSet { refreshMotion() } }
     var showsMotionOptions = false
+    private(set) var motionBlur: MotionBlur { didSet { refreshMotion() } }
+    private(set) var keystrokeLook: KeystrokeLook { didSet { refreshOverlays() } }
+    private(set) var cameraLayout: CameraLayout { didSet { refreshOverlays() } }
+    /// The camera sits where it sat while recording until it's moved or resized here.
+    private(set) var cameraFollowsRecording = true { didSet { refreshOverlays() } }
+    var showsOverlayOptions = false
+    /// Landscape, square or vertical, cropped to fill around fillFocus; nil when the export keeps the whole picture.
+    private(set) var fillLayout: ExportLayout? {
+        didSet {
+            guard fillLayout != oldValue else { return }
+            fillBox.value = fill
+            keepExportSizesAvailable()
+            refreshPreview()
+        }
+    }
+    /// The middle of the crop, as a fraction of the picture from its top-left corner.
+    private(set) var fillFocus = CGPoint(x: 0.5, y: 0.5) {
+        didSet {
+            guard fillFocus != oldValue else { return }
+            fillBox.value = fill
+            redrawComposition()
+        }
+    }
     private var history = UndoHistory<Edits>()
     private(set) var currentTime: Double = 0
     private(set) var rate: Float = 0
@@ -119,11 +149,27 @@ final class VideoEditorModel {
     @ObservationIgnored private var pendingSeek: Double?
     @ObservationIgnored private let settings = SettingsStore.shared
     @ObservationIgnored let motionBox = MotionRenderer.Box()
+    @ObservationIgnored let overlayBox = OverlayRenderer.Box()
+    @ObservationIgnored private let fillBox = VideoFramePipeline.FillBox()
+    /// The keystrokes and camera with the movie opened, which every look is drawn from.
+    @ObservationIgnored private var overlayBase: OverlayRenderer?
+    @ObservationIgnored private var dragStartLayout: CameraLayout?
+    @ObservationIgnored private var dragStartFocus: CGPoint?
     @ObservationIgnored private var scene: MotionRenderer.Scene?
     @ObservationIgnored private var playbackComposition: AVMutableVideoComposition?
 
     static func load(url: URL, createdAt: Date) async throws -> VideoEditorModel {
-        var sidecar = MotionSidecar.load(for: url)
+        var sidecar = MotionSidecar.locate(for: url).flatMap(MotionSidecar.load(folder:))
+        if let movie = sidecar?.cameraMovie {
+            if let clip = await CameraClip.load(movie) {
+                cameraClips[movie] = clip
+            } else {
+                Logger.pellicle.error("Video editor couldn't read the camera movie")
+                sidecar?.camera = nil
+                sidecar?.cameraMovie = nil
+            }
+        }
+        defer { if let movie = sidecar?.cameraMovie { cameraClips[movie] = nil } }
         if let clean = sidecar?.clean {
             do {
                 return try await load(url: url, source: clean, sidecar: sidecar, createdAt: createdAt)
@@ -142,9 +188,9 @@ final class VideoEditorModel {
         guard let track = try await asset.loadTracks(withMediaType: .video).first, duration.isFinite, duration > 0 else {
             throw VideoExporter.ExportError.noVideo
         }
-        if let sidecar, !sidecar.track.fits(duration: duration) {
-            // A track from another recording, or an edited one: open the recording as it is, with no cursor of our own.
-            Logger.pellicle.error("Video editor ignored a cursor track that runs past the recording")
+        if let sidecar, !(sidecar.track?.fits(duration: duration) ?? true) || !(sidecar.keystrokes?.fits(duration: duration) ?? true) {
+            // A track from another recording, or an edited one: open the recording as it is, with nothing of our own.
+            Logger.pellicle.error("Video editor ignored a track that runs past the recording")
             return try await load(url: url, source: url, sidecar: nil, createdAt: createdAt)
         }
         let (size, transform, nominal, minFrame, formats) = try await track.load(
@@ -173,6 +219,13 @@ final class VideoEditorModel {
         self.sourceURL = sourceURL
         track = sidecar?.track
         bakedStyle = sidecar?.baked
+        keystrokes = sidecar?.keystrokes
+        let clip = sidecar?.cameraMovie.flatMap { Self.cameraClips[$0] }
+        camera = clip == nil ? nil : sidecar?.camera
+        bakedOverlays = sidecar?.bakedOverlays
+        keystrokeLook = sidecar?.bakedOverlays?.keystrokes ?? sidecar?.keystrokes?.recordedLook ?? KeystrokeLook(isVisible: false)
+        cameraLayout = sidecar?.bakedOverlays?.camera ?? sidecar?.camera?.initialLayout ?? CameraLayout(isVisible: false)
+        motionBlur = SettingsStore.shared.motionBlur
         self.createdAt = createdAt
         self.asset = asset
         self.duration = duration
@@ -192,7 +245,7 @@ final class VideoEditorModel {
             cursorStyle = baked
         } else {
             var style = settings.cursorStyle
-            style.isVisible = sidecar?.track.cursorShown ?? false
+            style.isVisible = sidecar?.track?.cursorShown ?? false
             cursorStyle = style
         }
         backdrop = settings.videoBackdrop
@@ -204,11 +257,22 @@ final class VideoEditorModel {
         observe(item)
         edgeTask = Task { [sourceURL] in await Self.readEdgeColor(of: sourceURL) }
         scene = MotionRenderer.Scene(track: track, sourceSize: pixelSize, arrow: MotionRenderer.systemArrow, rippleColor: MotionRenderer.accentColor)
+        if keystrokes != nil || camera != nil {
+            overlayBase = OverlayRenderer(
+                keystrokes: keystrokes, keystrokeLook: keystrokeLook, camera: camera.flatMap { track in clip.map { (track, $0) } },
+                cameraLayout: cameraLayout, sourceSize: pixelSize
+            )
+        }
         if settings.videoAutoZoom, let track {
             zooms = AutoZoomPlanner.segments(clicks: track.clicks, duration: duration, options: .init(depth: settings.videoZoomDepth))
         }
-        refreshMotion()
+        motionBox.renderer = motion
+        overlayBox.renderer = overlays
+        refreshPreview()
     }
+
+    /// Camera movies opened while loading, handed to the model being made; nothing stays here after load returns.
+    private static var cameraClips: [URL: CameraClip] = [:]
 
     func tearDown() {
         exportTask?.cancel()
@@ -363,11 +427,154 @@ final class VideoEditorModel {
     func setCursorStyle(_ style: CursorStyle) {
         guard style != cursorStyle else { return }
         cursorStyle = style
-        // Size, smoothing and ripples carry over to the next recording; showing the cursor is the recording's own setting.
+        // The look carries over to the next recording; showing the cursor is the recording's own setting.
         settings.videoCursorSmoothing = style.smoothing
         settings.videoCursorSize = style.size
         settings.videoClickRipple = style.clickRipple
+        settings.videoCursorShape = style.shape
+        settings.videoCursorColor = style.color
+        settings.videoCursorHidesIdle = style.hidesWhenIdle
     }
+
+    func setMotionBlur(_ blur: MotionBlur) {
+        guard blur != motionBlur else { return }
+        motionBlur = blur
+        settings.videoMotionBlur = blur.isOn
+        settings.videoMotionBlurStrength = blur.strength
+    }
+
+    // MARK: Keystrokes and camera
+
+    /// Something was typed or pressed while recording and the overlay logged it.
+    var hasKeystrokes: Bool { !(keystrokes?.isEmpty ?? true) }
+    var hasCamera: Bool { camera != nil }
+    var hasOverlays: Bool { hasKeystrokes || hasCamera }
+
+    func setKeystrokeLook(_ look: KeystrokeLook) {
+        guard look != keystrokeLook else { return }
+        keystrokeLook = look
+    }
+
+    /// Shape, mirroring and showing keep the bubble where it was recorded; a new size places it from the layout.
+    func setCameraLayout(_ layout: CameraLayout) {
+        guard layout != cameraLayout else { return }
+        var layout = layout
+        if layout.size != cameraLayout.size {
+            // Resizing starts from where the bubble shows now.
+            adoptRecordedPlacement()
+            layout.centerX = cameraLayout.centerX
+            layout.centerY = cameraLayout.centerY
+        }
+        cameraLayout = layout
+    }
+
+    /// The bubble at the playhead as a fraction of the picture from its top-left corner; nil while hidden or filling it.
+    var cameraFrameAtPlayhead: CGRect? {
+        guard let camera, cameraLayout.isVisible, let placement = camera.placement(at: currentTime), !placement.hidden, !placement.fullFrame else { return nil }
+        if cameraFollowsRecording && cameraLayout.shape == camera.shape { return placement.frame }
+        let size = contentSize
+        let frame = cameraLayout.frame(in: size)
+        return CGRect(x: frame.minX / size.width, y: frame.minY / size.height, width: frame.width / size.width, height: frame.height / size.height)
+    }
+
+    /// Starts moving the bubble by hand; from here on it stays where it's put.
+    func beginCameraDrag() {
+        adoptRecordedPlacement()
+        dragStartLayout = cameraLayout
+    }
+
+    /// translation is how far the pointer moved, over a picture of previewSize, both in view points.
+    func dragCamera(by translation: CGSize, preview previewSize: CGSize) {
+        guard let start = dragStartLayout else { return }
+        cameraLayout = start.moved(by: translation, in: previewSize)
+    }
+
+    func endCameraDrag() {
+        dragStartLayout = nil
+    }
+
+    /// Takes the bubble's recorded spot as the layout, so moving or resizing it starts from where it shows.
+    private func adoptRecordedPlacement() {
+        guard cameraFollowsRecording else { return }
+        if let frame = cameraFrameAtPlayhead, camera?.shape == cameraLayout.shape {
+            let size = contentSize
+            var layout = cameraLayout
+            layout.centerX = frame.midX
+            layout.centerY = frame.midY
+            layout.size = min(max(frame.height * size.height / min(size.width, size.height), CameraLayout.sizeRange.lowerBound), CameraLayout.sizeRange.upperBound)
+            cameraLayout = layout
+        }
+        cameraFollowsRecording = false
+    }
+
+    /// The renderer for the current keystroke and camera looks; nil when neither shows.
+    var overlays: OverlayRenderer? {
+        guard let renderer = overlayBase?.with(keystrokeLook: keystrokeLook, cameraLayout: cameraLayout, followsRecording: cameraFollowsRecording) else { return nil }
+        return renderer.isIdle ? nil : renderer
+    }
+
+    private func refreshOverlays() {
+        overlayBox.renderer = overlays
+        redrawComposition()
+    }
+
+    // MARK: Export layout
+
+    /// Landscape, square or vertical: from the crop when filling, else from the backdrop's aspect ratio.
+    var exportLayout: ExportLayout {
+        fillLayout ?? ExportLayout.matching(ratio: backdrop.enabled ? backdrop.aspect.ratio : nil)
+    }
+
+    var fillsLayout: Bool { fillLayout != nil }
+
+    /// Fits the whole recording on a background of the layout's shape, or crops it to fill that shape.
+    func setExportLayout(_ layout: ExportLayout, fill: Bool) {
+        var style = backdrop
+        if let aspect = Self.aspect(for: layout), !fill {
+            fillLayout = nil
+            style.enabled = true
+            style.aspect = aspect
+        } else {
+            // Cropping fills the shape with the picture, so the background a fit put behind it goes.
+            fillLayout = layout == .original ? nil : layout
+            if layout != .original { style.enabled = false }
+            if Self.layoutAspects.contains(style.aspect) { style.aspect = .auto }
+        }
+        if style != backdrop { backdrop = style }
+    }
+
+    private static let layoutAspects: [BeautifyStyle.Aspect] = [.wide, .square, .story]
+
+    private static func aspect(for layout: ExportLayout) -> BeautifyStyle.Aspect? {
+        switch layout {
+        case .original: nil
+        case .landscape: .wide
+        case .square: .square
+        case .vertical: .story
+        }
+    }
+
+    func beginFillDrag() {
+        dragStartFocus = fillFocus
+    }
+
+    /// translation is how far the pointer moved over a preview of the picture of previewSize, in view points.
+    func dragFill(by translation: CGSize, preview previewSize: CGSize) {
+        guard let start = dragStartFocus, let ratio = fillLayout?.ratio else { return }
+        fillFocus = FillCrop.focus(start, draggedBy: translation, preview: previewSize, content: pixelSize, ratio: ratio)
+    }
+
+    func endFillDrag() {
+        dragStartFocus = nil
+    }
+
+    private var fill: VideoFramePipeline.Fill? {
+        guard let ratio = fillLayout?.ratio else { return nil }
+        return VideoFramePipeline.Fill(crop: FillCrop.rect(content: pixelSize, ratio: ratio, focus: fillFocus), size: FillCrop.outputSize(content: pixelSize, ratio: ratio))
+    }
+
+    /// The picture the backdrop frames: the crop when filling a layout, else the recording.
+    var contentSize: CGSize { fill?.size ?? pixelSize }
 
     /// Turns zooming in on clicks on or off, keeping zooms added or edited by hand either way.
     func setAutoZoom(_ on: Bool) {
@@ -429,7 +636,7 @@ final class VideoEditorModel {
     /// The renderer for the current cursor style and zooms; nil when there's nothing to draw.
     var motion: MotionRenderer? {
         guard let scene else { return nil }
-        let renderer = MotionRenderer(scene: scene, style: cursorStyle, zooms: zooms)
+        let renderer = MotionRenderer(scene: scene, style: cursorStyle, zooms: zooms, frameRate: frameRate, blur: motionBlur)
         return renderer.isIdle ? nil : renderer
     }
 
@@ -439,10 +646,18 @@ final class VideoEditorModel {
     /// Hands playback the current renderer. Playing frames pick it up as they go, so only a change between having
     /// something to draw and having nothing rebuilds the composition.
     private func refreshMotion() {
-        let renderer = motion
-        motionBox.renderer = renderer
+        motionBox.renderer = motion
+        redrawComposition()
+    }
+
+    /// Whether playback needs Core Image at all.
+    private var needsComposition: Bool {
+        backdrop.enabled || motionBox.renderer != nil || overlayBox.renderer != nil || fillLayout != nil
+    }
+
+    private func redrawComposition() {
         guard let item = player.currentItem else { return }
-        if (backdrop.enabled || renderer != nil) != (playbackComposition != nil) { return refreshPreview() }
+        if needsComposition != (playbackComposition != nil) { return refreshPreview() }
         // A paused player needs a fresh copy of the composition to draw its frame again.
         guard let playbackComposition, !isPlaying else { return }
         item.videoComposition = playbackComposition.mutableCopy() as? AVVideoComposition
@@ -484,19 +699,29 @@ final class VideoEditorModel {
 
     /// The picture's pixel size before export scaling: the framed canvas with a backdrop, else the recording.
     var canvasSize: CGSize {
-        backdrop.enabled ? FramedVideo.canvasSize(contentSize: pixelSize, style: backdrop) : pixelSize
+        backdrop.enabled ? FramedVideo.canvasSize(contentSize: contentSize, style: backdrop) : contentSize
+    }
+
+    /// Where the picture sits on the canvas, as fractions of it from the top-left corner.
+    var contentRectInCanvas: CGRect {
+        backdrop.enabled ? FramedVideo.contentRect(contentSize: contentSize, style: backdrop) : CGRect(x: 0, y: 0, width: 1, height: 1)
     }
 
     /// Nil with no backdrop and no cursor or zoom to draw, so the export keeps its plain scaling path.
     private func pipeline(outputSize: CGSize) async -> VideoFramePipeline? {
         let renderer = motion
+        let overlay = overlays.map { $0.with(keystrokeLook: keystrokeLook, cameraLayout: cameraLayout, followsRecording: cameraFollowsRecording, ownCameraReader: true) }
+        let fill = fill
         var framed: FramedVideo?
         if backdrop.enabled {
             let edge = await edgeTask?.value
-            framed = FramedVideo(style: backdrop, contentSize: pixelSize, outputSize: outputSize, edgeColor: edge)
+            framed = FramedVideo(style: backdrop, contentSize: contentSize, outputSize: outputSize, edgeColor: edge)
         }
-        guard framed != nil || renderer != nil else { return nil }
-        return VideoFramePipeline(outputSize: framed?.outputSize ?? outputSize, motion: renderer.map { MotionRenderer.Box($0) }, backdrop: framed)
+        guard framed != nil || renderer != nil || overlay != nil || fill != nil else { return nil }
+        return VideoFramePipeline(
+            outputSize: framed?.outputSize ?? outputSize, motion: renderer.map { MotionRenderer.Box($0) }, overlays: overlay.map { OverlayRenderer.Box($0) },
+            fill: fill.map { VideoFramePipeline.FillBox($0) }, backdrop: framed
+        )
     }
 
     /// Puts the backdrop, cursor and zooms on the player, drawn small enough to keep playback smooth; slider drags
@@ -504,15 +729,17 @@ final class VideoEditorModel {
     private func refreshPreview() {
         previewTask?.cancel()
         guard let item = player.currentItem else { return }
-        guard backdrop.enabled || motionBox.renderer != nil else {
+        guard needsComposition else {
             playbackComposition = nil
             item.videoComposition = nil
             redrawIfPaused()
             return
         }
         let box = motionBox
+        let overlays = overlayBox
+        let fills = fillBox
         let style = backdrop
-        let content = pixelSize
+        let content = contentSize
         let canvas = canvasSize
         let factor = min(1, 2048 / max(canvas.width, canvas.height, 1))
         let output = CGSize(width: (canvas.width * factor).rounded(), height: (canvas.height * factor).rounded())
@@ -526,7 +753,7 @@ final class VideoEditorModel {
                 guard framed != nil else { return }
             }
             guard !Task.isCancelled else { return }
-            let pipeline = VideoFramePipeline(outputSize: framed?.outputSize ?? output, motion: box, backdrop: framed)
+            let pipeline = VideoFramePipeline(outputSize: framed?.outputSize ?? output, motion: box, overlays: overlays, fill: fills, backdrop: framed)
             do {
                 let composition = try await pipeline.composition(for: asset, frameRate: frameRate)
                 guard !Task.isCancelled else { return }
@@ -604,15 +831,21 @@ final class VideoEditorModel {
 
     /// Nothing to change: Save and Copy can hand over the recording itself.
     private var isUnchanged: Bool {
-        !backdrop.enabled && format == .mp4 && trim.isFullLength() && mp4Size == (Int(pixelSize.width), Int(pixelSize.height)) && codec == sourceCodec
+        !backdrop.enabled && fillLayout == nil && format == .mp4 && trim.isFullLength() && mp4Size == (Int(pixelSize.width), Int(pixelSize.height)) && codec == sourceCodec
             && quality == .high && (!hasAudio || (!isMuted && volume == 1)) && matchesRecording
     }
 
-    /// The recording at url already looks like this: same cursor, no zooms.
+    /// The recording at url already looks like this: same cursor, keystrokes and camera, no zooms.
     private var matchesRecording: Bool {
         guard zooms.isEmpty else { return false }
-        if let bakedStyle { return cursorStyle == bakedStyle }
-        return motion == nil
+        let renderer = motion
+        if renderer?.drawsCursor == true && motionBlur.isOn { return false }
+        let cursorMatches = bakedStyle.map { cursorStyle == $0 && cursorStyle.hidesWhenIdle == $0.hidesWhenIdle } ?? (renderer == nil)
+        let overlay = overlays
+        let keys = overlay?.drawsKeystrokes == true ? keystrokeLook : nil
+        let camera = overlay?.drawsCamera == true ? cameraLayout : nil
+        let overlaysMatch = keys == bakedOverlays?.keystrokes && camera == bakedOverlays?.camera && (camera == nil || cameraFollowsRecording)
+        return cursorMatches && overlaysMatch
     }
 
     /// Runs `finished` once the file has been delivered; a failed or cancelled export skips it.
@@ -695,11 +928,13 @@ final class VideoEditorModel {
         switch delivery {
         case .save:
             let saved = try OutputService.shared.save(exported)
+            if file == url { HistoryStore.shared.registerCopy(saved, of: url) }
             removeRender(file)
             HUD.show("Saved to \(saved.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
         case .saveAs(let destination):
             try? FileManager.default.removeItem(at: destination)
             try OutputService.shared.save(exported, to: destination)
+            if file == url { HistoryStore.shared.registerCopy(destination, of: url) }
             removeRender(file)
             HUD.show("Saved", symbol: "checkmark.circle")
         case .copy:
@@ -710,6 +945,15 @@ final class VideoEditorModel {
     }
 
     #if DEBUG
+    /// Which of the things Save checks before handing over the recording itself hold.
+    var debugUnchangedParts: String {
+        let overlay = overlays
+        return "backdrop \(!backdrop.enabled) fill \(fillLayout == nil) mp4 \(format == .mp4) trim \(trim.isFullLength()) size \(mp4Size == (Int(pixelSize.width), Int(pixelSize.height))) "
+            + "codec \(codec == sourceCodec) quality \(quality == .high) audio \(!hasAudio || (!isMuted && volume == 1)) zooms \(zooms.isEmpty) "
+            + "cursor \(cursorStyle == bakedStyle) motion \(motion == nil) keys \(overlay?.drawsKeystrokes == true ? "\(keystrokeLook == bakedOverlays?.keystrokes)" : "off") "
+            + "camera \(overlay?.drawsCamera == true ? "\(cameraLayout == bakedOverlays?.camera) follows \(cameraFollowsRecording)" : "off") matches \(matchesRecording)"
+    }
+
     func debugShowExportProgress(_ value: Double) {
         exportProgress = value
     }
