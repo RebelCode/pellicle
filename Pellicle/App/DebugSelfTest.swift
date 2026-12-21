@@ -45,6 +45,7 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
+            case "canvas": await canvas()
             case "record-options": await recordOptions()
             case "record-mic-warning": await recordMicWarning()
             case "record-camera-full": await recordCameraFullFrame()
@@ -831,6 +832,198 @@ enum DebugSelfTest {
         model.tool = .select
         model.document = AnnotationDocument(image: model.baseImage, scale: model.capture.scale)
         model.selectedID = nil
+    }
+
+    // MARK: Canvas: image layers, turning, expanding, saved colours
+
+    private static func solidImage(_ color: CGColor, width: Int, height: Int) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(color)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    private static func canvas() async {
+        guard let editor = await openEditor() else {
+            check("open editor", false, "")
+            return
+        }
+        let model = editor.model
+        let base = Bitmap(model.baseImage)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-canvas-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        func rgba(_ bitmap: Bitmap, _ x: Int, _ y: Int) -> [UInt8] {
+            let start = (y * bitmap.width + x) * 4
+            return Array(bitmap.bytes[start..<start + 4])
+        }
+        func exported() -> Bitmap? { model.exportImage().map(Bitmap.init) }
+        func pasteboard(_ objects: [NSPasteboardWriting]) -> NSPasteboard {
+            let board = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+            board.clearContents()
+            board.writeObjects(objects)
+            return board
+        }
+        let green: [UInt8] = [0, 255, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+
+        // A picture file dropped on the canvas lands as a layer at its own size, centred where it was dropped.
+        let file = scratch.appendingPathComponent("green.png")
+        try? ImageEncoder.encode(solidImage(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1), width: 120, height: 80), as: .png, scale: 2).write(to: file)
+        let fileBoard = pasteboard([file as NSURL])
+        let accepted = editor.canvas.insertImages(from: fileBoard, atWindowPoint: editor.canvas.debugWindowPoint(forDocument: CGPoint(x: 200, y: 150)))
+        let layer = await waitFor(2) { model.document.items.first { $0.kind == .image } }
+        check("drop a picture file", accepted && layer?.rect == CGRect(x: 170, y: 130, width: 60, height: 40)
+              && layer.flatMap(\.imageURL).map { BeautifyBackdrop.isPicture($0, inside: LayerPictures.directory) } == true
+              && model.selectedIDs == Set(layer.map { [$0.id] } ?? []) && model.tool == .select,
+              "rect \(layer.map { NSStringFromRect($0.rect) } ?? "none") selected \(model.selectedIDs.count)")
+        if let after = exported() {
+            check("layer drawn", rgba(after, 400, 300) == green && rgba(after, 100, 100) == rgba(base, 100, 100), "centre \(rgba(after, 400, 300))")
+        }
+
+        // Image data with no file, as browsers and other apps drag it, lands the same way.
+        let redImage = NSImage(cgImage: solidImage(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), width: 40, height: 40), size: NSSize(width: 20, height: 20))
+        editor.canvas.insertImages(from: pasteboard([redImage]), atWindowPoint: editor.canvas.debugWindowPoint(forDocument: CGPoint(x: 60, y: 60)))
+        let second = await waitFor(2) { model.document.items.count == 2 ? model.document.items.last : nil }
+        check("drop image data", second?.kind == .image && second?.rect == CGRect(x: 50, y: 50, width: 20, height: 20), second.map { NSStringFromRect($0.rect) } ?? "none")
+        let empty = pasteboard([NSString(string: "not a picture")])
+        check("text is not a picture", !LayerPictures.canRead(empty) && !editor.canvas.insertImages(from: empty, atWindowPoint: .zero), "")
+
+        // A corner keeps the picture's shape, Shift stretches it, an edge stretches one way.
+        if let layer {
+            model.selectedID = layer.id
+            drag(editor, from: CGPoint(x: 230, y: 170), to: CGPoint(x: 290, y: 175))
+            let kept = model.document.items.first { $0.id == layer.id }?.rect ?? .zero
+            check("corner keeps the shape", kept.origin == layer.rect.origin && abs(kept.width / kept.height - 1.5) < 0.01 && kept.width > 100,
+                  NSStringFromRect(kept))
+            model.undo()
+            drag(editor, from: CGPoint(x: 230, y: 170), to: CGPoint(x: 290, y: 175), shift: true)
+            let free = model.document.items.first { $0.id == layer.id }?.rect ?? .zero
+            check("shift stretches", abs(free.width - 120) < 0.5 && abs(free.height - 45) < 0.5, NSStringFromRect(free))
+            model.undo()
+        }
+
+        // Undo takes both drops back off in turn.
+        model.undo()
+        let afterOneUndo = model.document.items.count
+        model.undo()
+        check("undo removes dropped layers", afterOneUndo == 1 && model.document.items.isEmpty, "after one \(afterOneUndo)")
+        model.redo()
+        model.redo()
+        check("redo brings them back", model.document.items.map(\.kind) == [.image, .image], "")
+
+        // Expanding the canvas adds filled room; transparent leaves it clear.
+        model.setCanvasPadding(CanvasPadding(all: 40))
+        model.setCanvasFill(RGBAColor(hex: 0xF2464B))
+        if let after = exported() {
+            check("expand canvas", after.width == 960 && after.height == 760 && rgba(after, 2, 2) == [0xF2, 0x46, 0x4B, 255]
+                  && rgba(after, 480, 380) == green && rgba(after, 80 + 20, 80 + 20) == rgba(base, 20, 20),
+                  "\(after.width)x\(after.height) corner \(rgba(after, 2, 2))")
+        }
+        model.setCanvasFill(nil)
+        if let after = exported() { check("transparent canvas", rgba(after, 2, 2)[3] == 0, "corner \(rgba(after, 2, 2))") }
+        model.setCanvasPadding(CanvasPadding(top: 10, left: 0, bottom: 0, right: 30), live: true)
+        model.setCanvasPadding(CanvasPadding(top: 20, left: 0, bottom: 0, right: 30), live: true)
+        model.endLiveChange()
+        model.undo()
+        check("live padding is one undo step", model.document.canvasPadding == CanvasPadding(all: 40), "\(model.document.canvasPadding)")
+
+        // Turning moves everything with the image and undoes back to the same pixels.
+        let beforeTurn = exported()
+        editor.canvas.turn(.rotateRight)
+        if let after = exported() {
+            // The red layer's centre at (60, 60) turns to (240, 60), then the 40 pt of room on each side.
+            check("rotate right", after.width == 760 && after.height == 960 && rgba(after, 560, 200) == red && rgba(after, 380, 480) == green,
+                  "\(after.width)x\(after.height) \(rgba(after, 560, 200))")
+        }
+        editor.canvas.turn(.flipHorizontal)
+        if let after = exported() {
+            check("flip horizontal", after.width == 760 && rgba(after, 200, 200) == red && rgba(after, 560, 200) != red, "\(rgba(after, 200, 200))")
+        }
+        editor.canvas.turn(.rotateLeft)
+        editor.canvas.turn(.flipVertical)
+        if let after = exported(), let beforeTurn {
+            // Right, mirror, left and a vertical mirror come back to where they started.
+            check("turns compose back to the start", after.bytes == beforeTurn.bytes && model.document.orientation == .up, "")
+        }
+        for _ in 0..<4 { model.undo() }
+        check("turns undo", exported()?.bytes == beforeTurn?.bytes && model.document.orientation == .up, "")
+        let turnedOnce = model.document.turned(.rotateLeft)
+
+        // A .pellicle package carries the layers, the turn and the canvas, and opens the same.
+        var saved = turnedOnce
+        saved.canvasFill = RGBAColor(hex: 0x22A6E8)
+        let package = scratch.appendingPathComponent("canvas.pellicle")
+        do {
+            try EditableDocuments.shared.writePackage(saved, baseImage: model.baseImage, to: package)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: package.path)) ?? []
+            let layerFiles = names.filter { PellicleDocumentPackage.isLayerName($0) }
+            switch EditableDocuments.shared.readPackage(at: package) {
+            case .success(let restoration):
+                var expected = saved
+                expected.baseImageURL = nil
+                let same = restoration.document == expected
+                let rendered = AnnotationRenderer.render(restoration.document, baseImage: restoration.baseImage).map(Bitmap.init)
+                let original = AnnotationRenderer.render(expected, baseImage: model.baseImage).map(Bitmap.init)
+                check("package round trip", layerFiles.count == 2 && same && rendered != nil && rendered?.bytes == original?.bytes,
+                      "layer files \(layerFiles.count) same \(same)")
+            case .failure(let error):
+                check("package round trip", false, "\(error)")
+            }
+        } catch {
+            check("package round trip", false, error.localizedDescription)
+        }
+
+        // A package written by a version 1 build still opens, with its annotations.
+        var plain = AnnotationDocument(image: model.baseImage, scale: 2)
+        plain.items = [AnnotationItem(kind: .rectangle, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 90, y: 60))]
+        let oldPackage = scratch.appendingPathComponent("old.pellicle")
+        if var object = (try? JSONSerialization.jsonObject(with: EditableDocument.encode(plain))) as? [String: Any],
+           var body = object["document"] as? [String: Any] {
+            for key in ["orientation", "canvasPadding", "canvasFill"] { body[key] = nil }
+            object["document"] = body
+            object["version"] = 1
+            try? FileManager.default.createDirectory(at: oldPackage, withIntermediateDirectories: true)
+            try? JSONSerialization.data(withJSONObject: object).write(to: oldPackage.appendingPathComponent("document.json"))
+            try? ImageEncoder.encode(model.baseImage, as: .png, scale: 2).write(to: oldPackage.appendingPathComponent("image.png"))
+        }
+        if case .success(let restoration) = EditableDocuments.shared.readPackage(at: oldPackage) {
+            check("version 1 package opens", restoration.document.items.map(\.kind) == [.rectangle] && restoration.document.orientation == .up, "")
+        } else {
+            check("version 1 package opens", false, "")
+        }
+
+        // Saved colours persist and come off again.
+        let teal = RGBAColor(hex: 0x1A7F86)
+        let before = SettingsStore.shared.savedAnnotationColors
+        model.saveColor(teal.withAlpha(0.5))
+        model.saveColor(teal)
+        let stored = SettingsStore.shared.savedAnnotationColors
+        model.removeSavedColor(teal)
+        check("saved colours", stored == before + [teal] && SettingsStore.shared.savedAnnotationColors == before, "stored \(stored.count)")
+
+        // A crafted pasteboard can't point a layer at a file outside Pellicle's layer folder.
+        let crafted = [
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: URL(fileURLWithPath: "/etc/hosts")),
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: LayerPictures.directory.appendingPathComponent("../../x.png")),
+            AnnotationItem(kind: .rectangle, end: CGPoint(x: 40, y: 40)),
+        ]
+        let craftedBoard = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+        craftedBoard.clearContents()
+        if let data = try? JSONEncoder().encode(crafted) { craftedBoard.setData(data, forType: EditorModel.pasteboardType) }
+        let ownBoard = model.pasteboard
+        model.pasteboard = craftedBoard
+        let countBefore = model.document.items.count
+        let pasted = model.paste()
+        let added = model.document.items.suffix(model.document.items.count - countBefore)
+        check("crafted paste drops outside layers", pasted && added.map(\.kind) == [.rectangle], "added \(added.map(\.kind))")
+        model.pasteboard = ownBoard
+        craftedBoard.releaseGlobally()
+
+        editor.window?.close()
     }
 
     // MARK: Editor tools
