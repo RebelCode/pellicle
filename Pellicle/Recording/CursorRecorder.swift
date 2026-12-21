@@ -41,7 +41,13 @@ final class CursorRecorder {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         let handler: (NSEvent) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.click() }
+            MainActor.assumeIsolated {
+                #if DEBUG
+                // A scripted pointer would place a real click made elsewhere at the scripted spot.
+                if self?.debugIgnoresEvents == true { return }
+                #endif
+                self?.click()
+            }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: handler) {
             monitors.append(global)
@@ -69,6 +75,7 @@ final class CursorRecorder {
 
     #if DEBUG
     var debugMonitorCount: Int { monitors.count }
+    var debugIgnoresEvents = false
     #endif
 
     var sampleCount: Int { log.sampleCount }

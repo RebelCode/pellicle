@@ -503,6 +503,7 @@ final class RecordingController {
                 return NSPoint(x: screen.minX + point.x * screen.width, y: screen.maxY - point.y * screen.height)
             }
             cursor.currentShape = { nil }
+            cursor.debugIgnoresEvents = true
         }
         #endif
         cursor.start()
