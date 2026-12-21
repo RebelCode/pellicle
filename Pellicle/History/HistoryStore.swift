@@ -281,7 +281,8 @@ final class HistoryStore {
     private var deletedDirectory: URL { directory.appendingPathComponent("Deleted", isDirectory: true) }
 
     private func fileNames(of record: HistoryRecord) -> [String] {
-        [record.fileName, record.thumbnailName, "\(record.id.uuidString).json", "\(record.id.uuidString)-document.json"]
+        [record.fileName, record.thumbnailName, "\(record.id.uuidString).json", "\(record.id.uuidString)-document.json",
+         MotionSidecar.folder(for: URL(fileURLWithPath: record.fileName)).lastPathComponent]
     }
 
     private func prune() {
@@ -358,6 +359,7 @@ final class HistoryStore {
             let fileName = "\(id.uuidString).\(url.pathExtension)"
             let destination = directory.appendingPathComponent(fileName)
             try fileManager.copyItem(at: url, to: destination)
+            MotionSidecar.copy(from: url, to: destination)
             let frame: CGImage
             let seconds: Double?
             if url.pathExtension.lowercased() == "gif" {

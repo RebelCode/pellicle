@@ -1,6 +1,8 @@
 import AVFoundation
 import Foundation
+import MotionTrack
 import OSLog
+import Recording
 import ScreenCaptureKit
 
 enum RecordingError: LocalizedError {
@@ -22,10 +24,14 @@ enum RecordingError: LocalizedError {
 final class RecordingSession: NSObject, SCStreamDelegate {
     let url: URL
     var onUnexpectedStop: (() -> Void)?
+    /// Logs the pointer alongside the frames; it starts and stops with the stream.
+    var cursor: CursorRecorder?
 
     private let workFolder: URL
     private let recorder: StreamRecorder
     private var stream: SCStream?
+    private var finalTimeline: PauseTimeline?
+    private var endTime: CMTime?
 
     init(url: URL, options: StreamRecorder.Options, onLevel: (@MainActor @Sendable (Float) -> Void)?) throws {
         self.url = url
@@ -57,6 +63,7 @@ final class RecordingSession: NSObject, SCStreamDelegate {
 
     func restart() async throws {
         try await recorder.restart()
+        cursor?.reset()
     }
 
     func beginAfterRestart() {
@@ -66,7 +73,10 @@ final class RecordingSession: NSObject, SCStreamDelegate {
     /// Stops the stream and closes the file; nil when nothing was recorded.
     func stop() async -> URL? {
         let end = StreamRecorder.now()
+        cursor?.stop()
         await stopStream()
+        endTime = end
+        finalTimeline = await recorder.timeline()
         defer { try? FileManager.default.removeItem(at: workFolder) }
         guard let written = await recorder.finish(at: end) else { return nil }
         do {
@@ -79,7 +89,17 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         }
     }
 
+    /// The pointer's path on the finished recording; nil before stop() or when nothing logged it.
+    func cursorTrack(cursorShown: Bool) -> CursorTrack? {
+        guard let cursor, let timeline = finalTimeline, let end = endTime?.seconds else { return nil }
+        return cursor.track(cursorShown: cursorShown) { host in
+            guard host <= end else { return nil }
+            return timeline.map(CMTime(seconds: host, preferredTimescale: 1_000_000_000))?.seconds
+        }
+    }
+
     func discard() async {
+        cursor?.stop()
         await stopStream()
         await recorder.cancel()
         try? FileManager.default.removeItem(at: workFolder)

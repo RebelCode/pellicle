@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import MotionTrack
 import Naming
 import Observation
 import OSLog
@@ -417,7 +418,8 @@ final class RecordingController {
         configuration.height = evenPixels(area.height * scale)
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(settings.recordingFPS))
         configuration.queueDepth = 6
-        configuration.showsCursor = settings.recordingShowCursor
+        // The cursor is logged instead and drawn in afterwards, so the editor can smooth, resize or hide it.
+        configuration.showsCursor = false
         configuration.capturesAudio = settings.recordingSystemAudio && !job.gif
         configuration.excludesCurrentProcessAudio = true
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -468,6 +470,20 @@ final class RecordingController {
         }
 
         committed = true
+        let cursor = CursorRecorder(globalArea: area, fps: settings.recordingFPS)
+        #if DEBUG
+        if let debugCursorPath {
+            let started = Date()
+            let screen = Displays.appKitRect(fromGlobal: area)
+            cursor.location = {
+                let point = debugCursorPath(Date().timeIntervalSince(started))
+                return NSPoint(x: screen.minX + point.x * screen.width, y: screen.maxY - point.y * screen.height)
+            }
+            cursor.currentShape = { nil }
+        }
+        #endif
+        cursor.start()
+        session.cursor = cursor
         clickHighlight = highlight
         startKeystrokes(keys)
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Recording the screen")
@@ -578,6 +594,12 @@ final class RecordingController {
             HUD.show("The recording failed", symbol: "exclamationmark.triangle")
             return
         }
+        if let track = session.cursorTrack(cursorShown: settings.recordingShowCursor) {
+            await MotionSidecar.attach(
+                track, to: url, drawing: settings.recordingShowCursor ? settings.cursorStyle : nil,
+                codec: settings.recordingCodec.avCodec, frameRate: Double(settings.recordingFPS)
+            )
+        }
         let capture = Capture(kind: .video(url, gifURL: nil), sourceRect: job.rect)
         if let deliver = job.deliver {
             deliver(capture)
@@ -679,5 +701,8 @@ final class RecordingController {
     }
 
     var debugRecorder: StreamRecorder? { session?.debugRecorder }
+    /// Moves the logged pointer along a scripted path, in fractions of the area by seconds since recording began, instead of reading the real one.
+    @ObservationIgnored var debugCursorPath: ((Double) -> CGPoint)?
+    var debugCursor: CursorRecorder? { session?.cursor }
     #endif
 }

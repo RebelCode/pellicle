@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import MotionTrack
 import SwiftUI
 import Trimming
 import Utilities
@@ -12,15 +13,19 @@ struct VideoEditorActions {
 }
 
 struct VideoEditorView: View {
+    /// Height the zoom lane adds under the filmstrip, with its gap.
+    static let zoomLaneSpace = ZoomLaneView.height + Design.Space.xs
+
     @Bindable var model: VideoEditorModel
     let timeline: VideoTimelineView
+    let zoomLane: ZoomLaneView
     let actions: VideoEditorActions
 
     var body: some View {
         VStack(spacing: 0) {
             Stage(model: model)
             Divider()
-            TimelineRow(model: model, timeline: timeline)
+            TimelineRow(model: model, timeline: timeline, zoomLane: zoomLane)
                 .padding(.horizontal, Design.Space.lg)
                 .padding(.top, Design.Space.md)
                 .background(.bar)
@@ -111,24 +116,38 @@ final class PlayerView: NSView {
 private struct TimelineRow: View {
     @Bindable var model: VideoEditorModel
     let timeline: VideoTimelineView
+    let zoomLane: ZoomLaneView
 
     var body: some View {
-        HStack(spacing: Design.Space.md) {
+        HStack(alignment: .top, spacing: Design.Space.md) {
             PlayButton(isPlaying: model.isPlaying) { model.togglePlayback() }
                 .disabled(model.isExporting)
+                .frame(height: VideoTimelineView.stripLane)
             Text(model.isScrubbing ? Timecode.string(model.currentTime) : Timecode.string(model.currentTime, fractionDigits: 0))
                 .font(Design.Typography.labelEmphasis.font.monospacedDigit())
                 .frame(minWidth: 48, alignment: .trailing)
-                .help("Playhead")
-            TimelineRepresentable(view: timeline)
                 .frame(height: VideoTimelineView.stripLane)
+                .help("Playhead")
+            VStack(spacing: Design.Space.xs) {
+                TimelineRepresentable(view: timeline)
+                    .frame(height: VideoTimelineView.stripLane)
+                ZoomLaneRepresentable(view: zoomLane)
+                    .frame(height: ZoomLaneView.height)
+            }
             Text(model.isScrubbing ? Timecode.string(model.trim.length) : Timecode.duration(model.trim.length))
                 .font(Design.Typography.labelEmphasis.font.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 48, alignment: .leading)
+                .frame(height: VideoTimelineView.stripLane)
                 .help(model.trim.isFullLength() ? "Length" : "Length after trimming, from \(Timecode.duration(model.duration))")
         }
     }
+}
+
+private struct ZoomLaneRepresentable: NSViewRepresentable {
+    let view: ZoomLaneView
+    func makeNSView(context: Context) -> ZoomLaneView { view }
+    func updateNSView(_ nsView: ZoomLaneView, context: Context) {}
 }
 
 /// Sits in the export row once something is trimmed.
@@ -190,8 +209,12 @@ private struct ControlsRow: View {
 
     var body: some View {
         ExportBar(leadingInset: Design.Space.lg) {
-            AudioControl(model: model)
-                .disabled(model.isExporting)
+            HStack(spacing: Design.Space.md) {
+                AudioControl(model: model)
+                Divider().frame(height: Design.Bar.dividerHeight)
+                MotionButton(model: model)
+            }
+            .disabled(model.isExporting)
         } trailing: {
             if let progress = model.exportProgress {
                 ExportProgress(progress: progress, format: model.format) { model.cancelExport() }
@@ -293,6 +316,102 @@ private struct AudioControl: View {
         if model.volume < 0.34 { return "speaker.wave.1.fill" }
         if model.volume < 0.67 { return "speaker.wave.2.fill" }
         return "speaker.wave.3.fill"
+    }
+}
+
+/// Opens the cursor and zoom options, and says in a few words what's on.
+private struct MotionButton: View {
+    @Bindable var model: VideoEditorModel
+
+    var body: some View {
+        Button {
+            model.showsMotionOptions.toggle()
+        } label: {
+            HStack(spacing: Design.Space.xs) {
+                Image(systemName: model.hasTrack ? "cursorarrow.motionlines" : "plus.magnifyingglass")
+                    .font(Design.IconButton.Size.small.symbolFont)
+                Text(summary).monospacedDigit()
+                Image(systemName: "chevron.down")
+                    .font(Design.IconButton.Size.mini.symbolFont)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .controlSize(.large)
+        .help(model.hasTrack ? "Cursor and zoom" : "Zoom")
+        .popover(isPresented: $model.showsMotionOptions, arrowEdge: .top) {
+            MotionOptions(model: model)
+                .presentationBackground(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    private var summary: String {
+        let zooms = model.zooms.count
+        let zoomText = zooms == 0 ? "No zoom" : zooms == 1 ? "1 zoom" : "\(zooms) zooms"
+        guard model.hasTrack else { return zoomText }
+        let cursor = model.cursorStyle.isVisible ? (model.cursorStyle.smoothing ? "Smooth cursor" : "Cursor") : "No cursor"
+        return cursor + " · " + zoomText
+    }
+}
+
+private struct MotionOptions: View {
+    @Bindable var model: VideoEditorModel
+
+    var body: some View {
+        Form {
+            if model.hasTrack {
+                Section("Cursor") {
+                    Toggle("Show cursor", isOn: style(\.isVisible))
+                    Toggle("Smooth movement", isOn: style(\.smoothing))
+                        .disabled(!model.cursorStyle.isVisible)
+                    Picker("Size", selection: style(\.size)) {
+                        ForEach(CursorStyle.sizes, id: \.self) { Text(ZoomLaneView.depthLabel($0)).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!model.cursorStyle.isVisible)
+                    Toggle("Ripple on clicks", isOn: style(\.clickRipple))
+                }
+            }
+            Section {
+                if model.hasTrack {
+                    Toggle("Zoom in on clicks", isOn: Binding(get: { model.autoZoom }, set: { model.setAutoZoom($0) }))
+                }
+                LabeledContent("Depth") {
+                    HStack(spacing: Design.Space.sm) {
+                        Slider(value: Binding(get: { model.autoZoomDepth }, set: { model.setAutoZoomDepth(($0 * 4).rounded() / 4) }), in: 1.25...3)
+                            .controlSize(.small)
+                        Text(ZoomLaneView.depthLabel(model.autoZoomDepth))
+                            .font(Design.Typography.labelEmphasis.font.monospacedDigit())
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                }
+                Button("Add Zoom at Playhead") { model.addZoom(at: model.currentTime) }
+            } header: {
+                Text("Zoom")
+            } footer: {
+                Text(footnote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 330)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func style<Value>(_ keyPath: WritableKeyPath<CursorStyle, Value>) -> Binding<Value> {
+        Binding(get: { model.cursorStyle[keyPath: keyPath] }, set: { value in
+            var style = model.cursorStyle
+            style[keyPath: keyPath] = value
+            model.setCursorStyle(style)
+        })
+    }
+
+    private var footnote: String {
+        let lane = "Click the lane under the filmstrip to add a zoom, drag it to move or resize it, right-click it to change its depth. Z adds one at the playhead."
+        guard model.hasTrack else { return "Zooms centre on the picture. " + lane }
+        return "Zooms on clicks centre on where you clicked; ones you add follow the cursor. " + lane
     }
 }
 

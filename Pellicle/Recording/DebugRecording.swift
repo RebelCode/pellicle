@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import AVFoundation
+import MotionTrack
 import Naming
 import OSLog
 import Recording
@@ -156,8 +157,10 @@ enum DebugRecording {
     }
 
     /// Writes a short moving-gradient mp4 so the video and GIF paths can be tested without screen access,
-    /// with a quiet 440 Hz tone when audio is on. `scene` draws a desktop with a window and a moving pointer instead.
-    static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30, size: CGSize = CGSize(width: 480, height: 300), audio: Bool = false, scene: Bool = false) async throws {
+    /// with a quiet 440 Hz tone when audio is on. `scene` draws a desktop with a window and a moving pointer instead;
+    /// without `pointer` the scene leaves the pointer out, as a recording that logs its cursor does.
+    static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30, size: CGSize = CGSize(width: 480, height: 300), audio: Bool = false,
+                                   scene: Bool = false, pointer: Bool = true) async throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -194,7 +197,7 @@ enum DebugRecording {
                 guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
                     throw RecordingError.emptyFile
                 }
-                draw(frame: videoIndex, of: frames, into: buffer, size: size, scene: scene)
+                draw(frame: videoIndex, of: frames, into: buffer, size: size, scene: scene, pointer: pointer)
                 adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(videoIndex), timescale: CMTimeScale(fps)))
                 videoIndex += 1
                 if videoIndex == frames { input.markAsFinished() }
@@ -249,7 +252,7 @@ enum DebugRecording {
         return sample
     }
 
-    private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize, scene: Bool) {
+    private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize, scene: Bool, pointer: Bool) {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(
@@ -259,7 +262,7 @@ enum DebugRecording {
         ) else { return }
         let progress = CGFloat(frame) / CGFloat(max(total - 1, 1))
         if scene {
-            drawScene(progress: progress, in: context, size: size)
+            drawScene(progress: progress, in: context, size: size, pointer: pointer)
             return
         }
         context.setFillColor(NSColor(hue: progress * 0.6, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor)
@@ -277,7 +280,52 @@ enum DebugRecording {
     }
 
     /// A wallpaper, an app window with a sidebar and rows, and a pointer that wanders over it and clicks a row.
-    private static func drawScene(progress: CGFloat, in context: CGContext, size: CGSize) {
+    /// The scene's pointer clicks a row at this point of the clip.
+    static let sceneClick: CGFloat = 0.62
+
+    /// Where the scene's pointer is in a frame of this size, as a fraction of the frame from its top-left corner.
+    static func sceneCursor(progress: CGFloat, size: CGSize) -> CGPoint {
+        let point = scenePointer(progress: progress, size: size)
+        return CGPoint(x: point.x / size.width, y: 1 - point.y / size.height)
+    }
+
+    /// The cursor track a recording of the scene would log: a slightly shaky hand at 60 samples a second, clicking
+    /// at each progress in `clicks`. The area is half the video's size in points, as on a Retina display.
+    static func sceneTrack(seconds: Double, size: CGSize, clicks: [CGFloat] = [sceneClick], cursorShown: Bool = true) -> CursorTrack {
+        var log = CursorLog()
+        let samples = Int(seconds * 60)
+        for index in 0...samples {
+            let time = Double(index) / 60
+            let point = sceneCursor(progress: CGFloat(time / seconds), size: size)
+            let shake = 0.0015 * sin(Double(index) * 2.7) + 0.001 * sin(Double(index) * 7.3)
+            log.add(hostTime: time, x: Double(point.x) + shake, y: Double(point.y) - shake)
+        }
+        for progress in clicks {
+            let point = sceneCursor(progress: progress, size: size)
+            log.click(hostTime: Double(progress) * seconds, x: Double(point.x), y: Double(point.y))
+        }
+        return log.track(areaWidth: size.width / 2, areaHeight: size.height / 2, cursorShown: cursorShown) { $0 }
+    }
+
+    /// The pointer eases along a curve from the top right to the fourth sidebar row, and clicks there. In the context's points, y up.
+    private static func scenePointer(progress: CGFloat, size: CGSize) -> CGPoint {
+        let unit = size.height / 900
+        let window = CGRect(x: size.width * 0.12, y: size.height * 0.1, width: size.width * 0.76, height: size.height * 0.78)
+        let titlebar = 52 * unit
+        let rowHeight = 44 * unit
+        let sidebar = CGRect(x: window.minX, y: window.minY, width: window.width * 0.24, height: window.height)
+        let eased = progress < 0.5 ? 2 * progress * progress : 1 - pow(-2 * progress + 2, 2) / 2
+        let from = CGPoint(x: window.maxX - window.width * 0.2, y: window.maxY - window.height * 0.25)
+        let to = CGPoint(x: sidebar.midX, y: window.maxY - titlebar - 20 * unit - 4 * rowHeight + rowHeight / 2)
+        let bend = CGPoint(x: (from.x + to.x) / 2, y: window.minY + window.height * 0.15)
+        let t = min(eased / sceneClick, 1)
+        return CGPoint(
+            x: (1 - t) * (1 - t) * from.x + 2 * (1 - t) * t * bend.x + t * t * to.x,
+            y: (1 - t) * (1 - t) * from.y + 2 * (1 - t) * t * bend.y + t * t * to.y
+        )
+    }
+
+    private static func drawScene(progress: CGFloat, in context: CGContext, size: CGSize, pointer: Bool) {
         let unit = size.height / 900
         let space = CGColorSpaceCreateDeviceRGB()
         let wallpaper = [NSColor(srgbRed: 0.16, green: 0.22, blue: 0.48, alpha: 1).cgColor, NSColor(srgbRed: 0.5, green: 0.3, blue: 0.62, alpha: 1).cgColor]
@@ -324,16 +372,8 @@ enum DebugRecording {
         }
         context.restoreGState()
 
-        // The pointer eases along a curve from the top right to the fourth sidebar row, and clicks there.
-        let eased = progress < 0.5 ? 2 * progress * progress : 1 - pow(-2 * progress + 2, 2) / 2
-        let from = CGPoint(x: window.maxX - window.width * 0.2, y: window.maxY - window.height * 0.25)
-        let to = CGPoint(x: sidebar.midX, y: window.maxY - titlebar - 20 * unit - 4 * rowHeight + rowHeight / 2)
-        let bend = CGPoint(x: (from.x + to.x) / 2, y: window.minY + window.height * 0.15)
-        let t = min(eased / 0.62, 1)
-        let point = CGPoint(
-            x: (1 - t) * (1 - t) * from.x + 2 * (1 - t) * t * bend.x + t * t * to.x,
-            y: (1 - t) * (1 - t) * from.y + 2 * (1 - t) * t * bend.y + t * t * to.y
-        )
+        guard pointer else { return }
+        let point = scenePointer(progress: progress, size: size)
         if progress > 0.62 && progress < 0.8 {
             let ring = (progress - 0.62) / 0.18
             context.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(1 - ring).cgColor)

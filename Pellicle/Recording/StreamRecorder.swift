@@ -94,6 +94,13 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         CMClockGetTime(CMClockGetHostTimeClock())
     }
 
+    /// The pauses so far, for placing other things logged on the host clock onto the recording.
+    func timeline() async -> PauseTimeline {
+        await withCheckedContinuation { (continuation: CheckedContinuation<PauseTimeline, Never>) in
+            queue.async { continuation.resume(returning: self.timeline) }
+        }
+    }
+
     func pause(at time: CMTime) {
         queue.async { self.timeline.pause(at: time) }
     }

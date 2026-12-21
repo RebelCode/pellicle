@@ -44,6 +44,7 @@ enum DebugSelfTest {
             case "modes": await modes()
             case "integrity": await integrity()
             case "freeze": await freeze()
+            case "motion": await motion()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -55,15 +56,15 @@ enum DebugSelfTest {
         }
     }
 
-    private static func check(_ name: String, _ pass: Bool, _ detail: String) {
+    static func check(_ name: String, _ pass: Bool, _ detail: String) {
         results.append(["name": name, "result": pass ? "PASS" : "FAIL", "detail": detail])
     }
 
-    private static func info(_ name: String, _ detail: String) {
+    static func info(_ name: String, _ detail: String) {
         results.append(["name": name, "result": "INFO", "detail": detail])
     }
 
-    private static func waitFor<T>(_ seconds: Double, _ body: () -> T?) async -> T? {
+    static func waitFor<T>(_ seconds: Double, _ body: () -> T?) async -> T? {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             if let value = body() { return value }
@@ -77,12 +78,12 @@ enum DebugSelfTest {
     }
 
     /// A rect in global points near the bottom-right corner of the main display.
-    private static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
+    static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
         let main = NSScreen.screens[0].frame
         return CGRect(x: main.width - width - inset, y: main.height - height - inset, width: width, height: height)
     }
 
-    private static var quickAccessPanels: [QuickAccessPanel] {
+    static var quickAccessPanels: [QuickAccessPanel] {
         NSApp.windows.compactMap { $0 as? QuickAccessPanel }.filter(\.isVisible)
     }
 

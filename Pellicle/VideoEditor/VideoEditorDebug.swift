@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import MotionTrack
 import Naming
 import OSLog
 
@@ -8,6 +9,7 @@ enum VideoEditorDebug {
     static let parameters = [
         "seconds", "w", "h", "audio", "appearance", "format", "codec", "quality", "short", "gifFPS", "gifWidth",
         "muted", "volume", "in", "out", "at", "size", "rate", "drag", "exporting", "options", "export", "cancelAfter",
+        "motion", "bake", "clicks", "selectZoom", "motionOptions", "laneHover", "cursorSize", "ripple", "smooth", "autoZoom", "depth",
     ]
 
     /// export names the file to write; out is the window-free counterpart of the trim end, so it can't double as the path.
@@ -21,11 +23,23 @@ enum VideoEditorDebug {
                 let name = FilenameTemplate(SettingsStore.shared.filenameTemplate).expand(date: fixtureDate)
                 url = RecordingController.recordingsDirectory.appendingPathComponent(name).appendingPathExtension("mp4")
                 do {
-                    try await DebugRecording.makeSyntheticVideo(
-                        seconds: value("seconds").flatMap(Double.init) ?? 8, to: url,
-                        size: CGSize(width: value("w").flatMap(Double.init) ?? 1440, height: value("h").flatMap(Double.init) ?? 900),
-                        audio: value("audio") == "1", scene: true
-                    )
+                    let seconds = value("seconds").flatMap(Double.init) ?? 8
+                    let size = CGSize(width: value("w").flatMap(Double.init) ?? 1440, height: value("h").flatMap(Double.init) ?? 900)
+                    let motion = value("motion") == "1"
+                    if let autoZoom = value("autoZoom") { SettingsStore.shared.videoAutoZoom = autoZoom == "1" }
+                    if let depth = value("depth").flatMap(Double.init) { SettingsStore.shared.videoZoomDepth = depth }
+                    if let size = value("cursorSize").flatMap(Double.init) { SettingsStore.shared.videoCursorSize = size }
+                    if let ripple = value("ripple") { SettingsStore.shared.videoClickRipple = ripple == "1" }
+                    if let smooth = value("smooth") { SettingsStore.shared.videoCursorSmoothing = smooth == "1" }
+                    try? FileManager.default.removeItem(at: MotionSidecar.folder(for: url))
+                    try await DebugRecording.makeSyntheticVideo(seconds: seconds, to: url, size: size, audio: value("audio") == "1", scene: true, pointer: !motion)
+                    if motion {
+                        let clicks = value("clicks")?.split(separator: ",").compactMap { Double($0).map { CGFloat($0) } } ?? [DebugRecording.sceneClick]
+                        let track = DebugRecording.sceneTrack(seconds: seconds, size: size, clicks: clicks)
+                        await MotionSidecar.attach(
+                            track, to: url, drawing: value("bake") == "0" ? nil : SettingsStore.shared.cursorStyle, codec: .h264, frameRate: 30
+                        )
+                    }
                 } catch {
                     Logger.pellicle.error("video-editor: synthetic video failed \(error.localizedDescription, privacy: .public)")
                     return
@@ -73,8 +87,11 @@ enum VideoEditorDebug {
         try? await Task.sleep(for: .milliseconds(400))
         if let rate = value("rate").flatMap(Float.init) { model.play(rate: rate) }
         if let drag = value("drag") { editor.timeline.debugShowDrag(drag) }
+        if let index = value("selectZoom").flatMap(Int.init), model.zooms.indices.contains(index) { model.selectedZoomID = model.zooms[index].id }
+        if let hover = value("laneHover").flatMap(Double.init) { editor.zoomLane.debugHover(hover) }
         if let progress = value("exporting").flatMap(Double.init) { model.debugShowExportProgress(progress) }
         if value("options") == "1" { model.showsExportOptions = true }
+        if value("motionOptions") == "1" { model.showsMotionOptions = true }
         Logger.pellicle.info("video-editor window \(editor.window?.windowNumber ?? 0)")
     }
 

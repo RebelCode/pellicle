@@ -6,13 +6,15 @@ import Trimming
 /// floats above the strip, outside the view's bounds, so the row reserves no space for it.
 final class VideoTimelineView: NSView {
     static let stripLane: CGFloat = 52
+    /// The trim handles' width, which insets the filmstrip on both sides; the zoom lane lines up with it.
+    static let handleWidth: CGFloat = 14
 
     private enum Part {
         case start, end, playhead
     }
 
     private let model: VideoEditorModel
-    private let handleWidth: CGFloat = 14
+    private let handleWidth = VideoTimelineView.handleWidth
     private let border: CGFloat = 3
     private var thumbnails: [(time: Double, image: CGImage)] = []
     private var thumbnailCount = 0
@@ -316,7 +318,7 @@ final class VideoTimelineView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard let part = part(at: point) else { return }
         dragging = part
-        if part != .playhead { model.beginTrimEdit() }
+        if part != .playhead { model.beginEdit() }
         wasPlaying = model.isPlaying
         model.pause()
         model.isScrubbing = true
@@ -344,7 +346,7 @@ final class VideoTimelineView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard let part = dragging else { return }
-        if part != .playhead { model.endTrimEdit() }
+        if part != .playhead { model.endEdit() }
         dragging = nil
         model.isScrubbing = false
         if wasPlaying { model.play(rate: 1) }

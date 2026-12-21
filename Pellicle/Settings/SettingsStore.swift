@@ -1,6 +1,7 @@
 import Annotation
 import Foundation
 import Imaging
+import MotionTrack
 import Naming
 import Observation
 import Recording
@@ -136,6 +137,13 @@ final class SettingsStore {
     var videoExportQuality: String { didSet { defaults.set(videoExportQuality, forKey: "videoExportQuality") } }
     /// Shorter side in pixels of an exported video; 0 keeps the recording's size.
     var videoExportShortSide: Int { didSet { defaults.set(videoExportShortSide, forKey: "videoExportShortSide") } }
+    /// How recordings draw the cursor, both when they finish and in the editor.
+    var videoCursorSmoothing: Bool { didSet { defaults.set(videoCursorSmoothing, forKey: "videoCursorSmoothing") } }
+    var videoCursorSize: Double { didSet { defaults.set(videoCursorSize, forKey: "videoCursorSize") } }
+    var videoClickRipple: Bool { didSet { defaults.set(videoClickRipple, forKey: "videoClickRipple") } }
+    /// The editor zooms in on clicks when it opens a recording that logged them.
+    var videoAutoZoom: Bool { didSet { defaults.set(videoAutoZoom, forKey: "videoAutoZoom") } }
+    var videoZoomDepth: Double { didSet { defaults.set(videoZoomDepth, forKey: "videoZoomDepth") } }
 
     // Beautify
     var beautifyPresets: BeautifyPresetLibrary {
@@ -207,6 +215,11 @@ final class SettingsStore {
         videoExportCodec = defaults.string(forKey: "videoExportCodec").flatMap(RecordingCodec.init) ?? .h264
         videoExportQuality = defaults.string(forKey: "videoExportQuality") ?? "high"
         videoExportShortSide = defaults.object(forKey: "videoExportShortSide") as? Int ?? 0
+        videoCursorSmoothing = bool("videoCursorSmoothing", true)
+        videoCursorSize = defaults.object(forKey: "videoCursorSize") as? Double ?? 1
+        videoClickRipple = bool("videoClickRipple", false)
+        videoAutoZoom = bool("videoAutoZoom", true)
+        videoZoomDepth = defaults.object(forKey: "videoZoomDepth") as? Double ?? 2
         historyLimit = defaults.object(forKey: "historyLimit") as? Int ?? 100
         historyTextSearch = bool("historyTextSearch", true)
         recentAnnotationColors = defaults.data(forKey: "recentAnnotationColors").flatMap { try? JSONDecoder().decode([RGBAColor].self, from: $0) } ?? []
@@ -222,6 +235,11 @@ final class SettingsStore {
 }
 
 extension SettingsStore {
+    /// The cursor a finished recording is drawn with, and the editor starts from.
+    var cursorStyle: CursorStyle {
+        CursorStyle(isVisible: recordingShowCursor, smoothing: videoCursorSmoothing, size: videoCursorSize, clickRipple: videoClickRipple)
+    }
+
     /// The default preset's style when the auto-apply setting covers this capture.
     func autoBeautifyStyle(for capture: Capture) -> BeautifyStyle? {
         guard capture.isFresh, capture.unstyled == nil, capture.image != nil, let preset = beautifyPresets.defaultPreset else { return nil }

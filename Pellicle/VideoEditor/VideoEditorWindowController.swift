@@ -11,6 +11,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
 
     let model: VideoEditorModel
     let timeline: VideoTimelineView
+    let zoomLane: ZoomLaneView
 
     /// Opens the editor for a recording, or brings back the one already editing it. Without focus the window goes behind other windows.
     @discardableResult
@@ -40,6 +41,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
     private init(model: VideoEditorModel) {
         self.model = model
         timeline = VideoTimelineView(model: model)
+        zoomLane = ZoomLaneView(model: model)
         let window = VideoEditorWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -60,7 +62,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
             saveAs: { [weak self] in self?.saveAs() },
             done: { [weak self] in self?.done() }
         )
-        window.contentView = NSHostingView(rootView: VideoEditorView(model: model, timeline: timeline, actions: actions))
+        window.contentView = NSHostingView(rootView: VideoEditorView(model: model, timeline: timeline, zoomLane: zoomLane, actions: actions))
     }
 
     @available(*, unavailable)
@@ -84,7 +86,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
     private func initialFrame() -> NSRect {
         let screen = Displays.screenUnderMouse()
         let visible = screen.visibleFrame
-        let chrome = NSSize(width: 48, height: 222)
+        let chrome = NSSize(width: 48, height: 222 + VideoEditorView.zoomLaneSpace)
         let aspect = model.pixelSize.width / max(model.pixelSize.height, 1)
         let maxStage = NSSize(width: visible.width * 0.85 - chrome.width, height: visible.height * 0.85 - chrome.height)
         var stage = NSSize(width: model.pixelSize.width / screen.backingScaleFactor, height: model.pixelSize.height / screen.backingScaleFactor)
@@ -104,8 +106,8 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         switch (flags, key) {
-        case ([.command], "z") where !model.isExporting: model.undoTrim()
-        case ([.command, .shift], "z") where !model.isExporting: model.redoTrim()
+        case ([.command], "z") where !model.isExporting: model.undo()
+        case ([.command, .shift], "z") where !model.isExporting: model.redo()
         case ([.command], "s"): model.export(.save)
         case ([.command, .shift], "s"): saveAs()
         case ([.command], "c"): model.export(.copy)
@@ -128,6 +130,12 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
         case 49: model.togglePlayback()
         case 123: shift ? model.jump(seconds: -1) : model.step(frames: -1)
         case 124: shift ? model.jump(seconds: 1) : model.step(frames: 1)
+        case 51, 117:
+            guard let id = model.selectedZoomID else { return false }
+            model.removeZoom(id)
+        case 53:
+            guard model.selectedZoomID != nil else { return false }
+            model.selectedZoomID = nil
         case 126, 115: model.seek(to: model.trim.start)
         case 125, 119: model.seek(to: model.trim.end)
         default:
@@ -138,6 +146,9 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
             case "i": model.markIn()
             case "o": model.markOut()
             case "m" where model.hasAudio: model.isMuted.toggle()
+            case "z":
+                model.pause()
+                if model.addZoom(at: model.currentTime) == nil { NSSound.beep() }
             default: return false
             }
         }

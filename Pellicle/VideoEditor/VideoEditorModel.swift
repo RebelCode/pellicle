@@ -1,5 +1,6 @@
 import Annotation
 import AVFoundation
+import MotionTrack
 import Observation
 import OSLog
 import Trimming
@@ -50,7 +51,15 @@ final class VideoEditorModel {
     static let gifFrameRates = [10, 15, 24, 30]
     static let gifWidths = [1280, 960, 800, 640, 480, 320]
 
+    /// The trim and the zooms, which undo and redo together.
+    struct Edits: Equatable {
+        var trim: TrimRange
+        var zooms: [ZoomSegment]
+    }
+
     let url: URL
+    /// What plays and exports: the cursor-free original when the recording has its cursor drawn in, else the recording.
+    let sourceURL: URL
     let createdAt: Date
     let asset: AVURLAsset
     let player: AVPlayer
@@ -60,9 +69,17 @@ final class VideoEditorModel {
     let frameRate: Double
     let hasAudio: Bool
     let sourceCodec: RecordingCodec?
+    /// Where the pointer went and clicked; nil for a recording made without one.
+    let track: CursorTrack?
+    /// How the cursor in the file at url was drawn; nil when that file has none.
+    let bakedStyle: CursorStyle?
 
     private(set) var trim: TrimRange
-    private var trimHistory = UndoHistory<TrimRange>()
+    private(set) var zooms: [ZoomSegment] = [] { didSet { refreshMotion() } }
+    var selectedZoomID: UUID?
+    private(set) var cursorStyle: CursorStyle { didSet { refreshMotion() } }
+    var showsMotionOptions = false
+    private var history = UndoHistory<Edits>()
     private(set) var currentTime: Double = 0
     private(set) var rate: Float = 0
     var isScrubbing = false
@@ -87,9 +104,27 @@ final class VideoEditorModel {
     @ObservationIgnored private var seekInFlight = false
     @ObservationIgnored private var pendingSeek: Double?
     @ObservationIgnored private let settings = SettingsStore.shared
+    @ObservationIgnored let motionBox = MotionRenderer.Box()
+    @ObservationIgnored private var scene: MotionRenderer.Scene?
+    @ObservationIgnored private var playbackComposition: AVMutableVideoComposition?
+    @ObservationIgnored private var installingComposition = false
 
     static func load(url: URL, createdAt: Date) async throws -> VideoEditorModel {
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        var sidecar = MotionSidecar.load(for: url)
+        if let clean = sidecar?.clean {
+            do {
+                return try await load(url: url, source: clean, sidecar: sidecar, createdAt: createdAt)
+            } catch {
+                // An unreadable original leaves the recording itself, which already shows its cursor.
+                Logger.pellicle.error("Video editor couldn't read the cursor-free original: \(error.localizedDescription, privacy: .public)")
+                sidecar = nil
+            }
+        }
+        return try await load(url: url, source: url, sidecar: sidecar, createdAt: createdAt)
+    }
+
+    private static func load(url: URL, source: URL, sidecar: MotionSidecar.Contents?, createdAt: Date) async throws -> VideoEditorModel {
+        let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let duration = try await asset.load(.duration).seconds
         guard let track = try await asset.loadTracks(withMediaType: .video).first, duration.isFinite, duration > 0 else {
             throw VideoExporter.ExportError.noVideo
@@ -107,13 +142,19 @@ final class VideoEditorModel {
         default: nil
         }
         return VideoEditorModel(
-            url: url, createdAt: createdAt, asset: asset, duration: duration, pixelSize: upright,
-            frameRate: frameRate.rounded(), hasAudio: hasAudio, sourceCodec: codec
+            url: url, sourceURL: source, createdAt: createdAt, asset: asset, duration: duration, pixelSize: upright,
+            frameRate: frameRate.rounded(), hasAudio: hasAudio, sourceCodec: codec, sidecar: sidecar
         )
     }
 
-    private init(url: URL, createdAt: Date, asset: AVURLAsset, duration: Double, pixelSize: CGSize, frameRate: Double, hasAudio: Bool, sourceCodec: RecordingCodec?) {
+    private init(
+        url: URL, sourceURL: URL, createdAt: Date, asset: AVURLAsset, duration: Double, pixelSize: CGSize, frameRate: Double,
+        hasAudio: Bool, sourceCodec: RecordingCodec?, sidecar: MotionSidecar.Contents?
+    ) {
         self.url = url
+        self.sourceURL = sourceURL
+        track = sidecar?.track
+        bakedStyle = sidecar?.baked
         self.createdAt = createdAt
         self.asset = asset
         self.duration = duration
@@ -129,12 +170,24 @@ final class VideoEditorModel {
         shortSide = settings.videoExportShortSide < shorter ? settings.videoExportShortSide : 0
         gifFPS = settings.gifFPS
         gifWidth = settings.gifMaxWidth < Int(pixelSize.width) ? settings.gifMaxWidth : 0
+        if let baked = sidecar?.baked {
+            cursorStyle = baked
+        } else {
+            var style = settings.cursorStyle
+            style.isVisible = sidecar?.track.cursorShown ?? false
+            cursorStyle = style
+        }
 
         let item = AVPlayerItem(asset: asset)
         player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         player.preventsDisplaySleepDuringVideoPlayback = false
         observe(item)
+        scene = MotionRenderer.Scene(track: track, sourceSize: pixelSize, arrow: MotionRenderer.systemArrow, rippleColor: MotionRenderer.accentColor)
+        if settings.videoAutoZoom, let track {
+            zooms = AutoZoomPlanner.segments(clicks: track.clicks, duration: duration, options: .init(depth: settings.videoZoomDepth))
+        }
+        refreshMotion()
     }
 
     func tearDown() {
@@ -238,40 +291,154 @@ final class VideoEditorModel {
         editTrim { $0.reset() }
     }
 
-    /// Wraps a handle drag so the whole drag undoes in one step.
-    func beginTrimEdit() {
-        trimHistory.checkpoint(trim)
+    private var edits: Edits { Edits(trim: trim, zooms: zooms) }
+
+    /// Wraps a drag of a trim handle or a zoom so the whole drag undoes in one step.
+    func beginEdit() {
+        history.checkpoint(edits)
     }
 
-    func endTrimEdit() {
-        trimHistory.discardCheckpointIfUnchanged(trim)
+    func endEdit() {
+        history.discardCheckpointIfUnchanged(edits)
     }
 
-    var canUndoTrim: Bool { trimHistory.canUndo }
-    var canRedoTrim: Bool { trimHistory.canRedo }
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
 
-    func undoTrim() {
-        guard let previous = trimHistory.undo(from: trim) else { return }
+    func undo() {
+        guard let previous = history.undo(from: edits) else { return }
         restore(previous)
     }
 
-    func redoTrim() {
-        guard let next = trimHistory.redo(from: trim) else { return }
+    func redo() {
+        guard let next = history.redo(from: edits) else { return }
         restore(next)
     }
 
     private func editTrim(_ change: (inout TrimRange) -> Void) {
-        beginTrimEdit()
+        beginEdit()
         change(&trim)
-        endTrimEdit()
+        endEdit()
         updatePlaybackBounds()
         seek(to: trim.clamp(currentTime))
     }
 
-    private func restore(_ range: TrimRange) {
-        trim = range
+    private func restore(_ snapshot: Edits) {
+        trim = snapshot.trim
+        if zooms != snapshot.zooms { zooms = snapshot.zooms }
+        if let selectedZoomID, !zooms.contains(where: { $0.id == selectedZoomID }) { self.selectedZoomID = nil }
         updatePlaybackBounds()
         seek(to: trim.clamp(currentTime))
+    }
+
+    // MARK: Cursor and zoom
+
+    var hasTrack: Bool { track != nil }
+    var clickCount: Int { track?.clicks.count ?? 0 }
+    var autoZoom: Bool { settings.videoAutoZoom && hasTrack }
+    var autoZoomDepth: Double { settings.videoZoomDepth }
+
+    func setCursorStyle(_ style: CursorStyle) {
+        guard style != cursorStyle else { return }
+        cursorStyle = style
+        // Size, smoothing and ripples carry over to the next recording; showing the cursor is the recording's own setting.
+        settings.videoCursorSmoothing = style.smoothing
+        settings.videoCursorSize = style.size
+        settings.videoClickRipple = style.clickRipple
+    }
+
+    /// Turns zooming in on clicks on or off, keeping zooms added or edited by hand either way.
+    func setAutoZoom(_ on: Bool) {
+        settings.videoAutoZoom = on
+        editZooms { $0 = on ? ZoomEditing.replaceAuto(in: $0, with: plannedZooms()) : $0.filter { !$0.isAuto } }
+    }
+
+    /// The depth automatic zooms use; the ones not touched by hand change to it.
+    func setAutoZoomDepth(_ depth: Double) {
+        settings.videoZoomDepth = depth
+        guard autoZoom else { return }
+        editZooms { $0 = ZoomEditing.replaceAuto(in: $0, with: plannedZooms()) }
+    }
+
+    private func plannedZooms() -> [ZoomSegment] {
+        guard let track else { return [] }
+        return AutoZoomPlanner.segments(clicks: track.clicks, duration: duration, options: .init(depth: settings.videoZoomDepth))
+    }
+
+    /// Adds a zoom centred on time where there's room, selects it and returns it.
+    @discardableResult
+    func addZoom(at time: Double) -> ZoomSegment? {
+        var added: ZoomSegment?
+        editZooms { added = ZoomEditing.insert(into: &$0, at: time, duration: duration, depth: settings.videoZoomDepth) }
+        if let added { selectedZoomID = added.id }
+        return added
+    }
+
+    func removeZoom(_ id: UUID) {
+        editZooms { ZoomEditing.remove(id, from: &$0) }
+        if selectedZoomID == id { selectedZoomID = nil }
+    }
+
+    func setZoomDepth(_ id: UUID, to depth: Double) {
+        editZooms { ZoomEditing.setDepth(id, to: depth, in: &$0) }
+    }
+
+    /// Live changes during a drag; wrap them in beginEdit() and endEdit().
+    func moveZoom(_ id: UUID, toStart start: Double) {
+        ZoomEditing.move(id, toStart: start, in: &zooms, duration: duration)
+    }
+
+    func setZoomStart(_ id: UUID, to time: Double) {
+        ZoomEditing.setStart(id, to: time, in: &zooms, duration: duration)
+    }
+
+    func setZoomEnd(_ id: UUID, to time: Double) {
+        ZoomEditing.setEnd(id, to: time, in: &zooms, duration: duration)
+    }
+
+    private func editZooms(_ change: (inout [ZoomSegment]) -> Void) {
+        beginEdit()
+        var next = zooms
+        change(&next)
+        if next != zooms { zooms = next }
+        endEdit()
+    }
+
+    /// The renderer for the current cursor style and zooms; nil when there's nothing to draw.
+    var motion: MotionRenderer? {
+        guard let scene else { return nil }
+        let renderer = MotionRenderer(scene: scene, style: cursorStyle, zooms: zooms)
+        return renderer.isIdle ? nil : renderer
+    }
+
+    /// The zoom showing at the playhead, for the stage and tests.
+    var zoomAtPlayhead: ZoomState { motion?.zoom(at: currentTime) ?? .none }
+
+    /// Hands playback the current renderer. Playback runs through Core Image only once there's something to draw,
+    /// so a recording with no cursor track and no zooms plays exactly as before.
+    private func refreshMotion() {
+        let renderer = motion
+        motionBox.renderer = renderer
+        guard let item = player.currentItem else { return }
+        if let playbackComposition {
+            // Playing frames pick the renderer up as they go; a paused player needs a fresh copy to draw its frame again.
+            guard !isPlaying else { return }
+            item.videoComposition = playbackComposition.mutableCopy() as? AVVideoComposition
+            seek(to: currentTime)
+        } else if renderer != nil, !installingComposition {
+            installingComposition = true
+            Task {
+                defer { installingComposition = false }
+                do {
+                    let composition = try await MotionRenderer.videoComposition(for: asset, box: motionBox, renderSize: pixelSize, frameRate: frameRate)
+                    playbackComposition = composition
+                    item.videoComposition = composition
+                    if !isPlaying { seek(to: currentTime) }
+                } catch {
+                    Logger.pellicle.error("Video editor playback composition failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
     }
 
     private func updatePlaybackBounds() {
@@ -346,7 +513,14 @@ final class VideoEditorModel {
     /// Nothing to change: Save and Copy can hand over the recording itself.
     private var isUnchanged: Bool {
         format == .mp4 && trim.isFullLength() && mp4Size == (Int(pixelSize.width), Int(pixelSize.height)) && codec == sourceCodec
-            && quality == .high && (!hasAudio || (!isMuted && volume == 1))
+            && quality == .high && (!hasAudio || (!isMuted && volume == 1)) && matchesRecording
+    }
+
+    /// The recording at url already looks like this: same cursor, no zooms.
+    private var matchesRecording: Bool {
+        guard zooms.isEmpty else { return false }
+        if let bakedStyle { return cursorStyle == bakedStyle }
+        return motion == nil
     }
 
     /// Runs `finished` once the file has been delivered; a failed or cancelled export skips it.
@@ -412,9 +586,11 @@ final class VideoEditorModel {
                 bitRate: ExportSizing.bitRate(width: size.width, height: size.height, frameRate: min(frameRate, 60), bitsPerPixel: quality.bitsPerPixel(hevc: codec == .hevc)),
                 includeAudio: hasAudio && !isMuted && volume > 0, volume: volume
             )
-            try await VideoExporter.exportMP4(from: url, to: destination, settings: settings, progress: report)
+            try await VideoExporter.exportMP4(from: sourceURL, to: destination, settings: settings, motion: motion, progress: report)
         case .gif:
-            try await GIFConverter.convert(video: url, to: destination, fps: gifFPS, maxWidth: gifWidth, range: trim.start...trim.end, progress: report)
+            try await GIFConverter.convert(
+                video: sourceURL, to: destination, fps: gifFPS, maxWidth: gifWidth, range: trim.start...trim.end, motion: motion, progress: report
+            )
         }
     }
 
