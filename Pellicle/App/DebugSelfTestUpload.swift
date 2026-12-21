@@ -104,7 +104,7 @@ extension DebugSelfTest {
 
         // Retries.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-upload-\(UUID().uuidString).png")
-        try? OutputService.shared.save(Capture(kind: .image(pattern(width: 64, height: 64), scale: 1)), to: file)
+        _ = try? OutputService.shared.save(Capture(kind: .image(pattern(width: 64, height: 64), scale: 1)), to: file)
         mock.failNextPuts([503, 503])
         let retried = await service.upload(file: file, name: nil)
         check("two 503s are retried and the third attempt lands", (try? retried.get())?.attempts == 3 && service.debugLastAttempts == 3, "\(retried)")

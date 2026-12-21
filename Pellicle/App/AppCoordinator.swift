@@ -211,7 +211,7 @@ final class AppCoordinator {
             HUD.show("Saved to \(url.deletingLastPathComponent().lastPathComponent)", symbol: "checkmark.circle")
         }
         if plan.annotate {
-            perform(.annotate(capture), userInitiated: lastActionUserInitiated)
+            perform(.annotate(capture), userInitiated: userInitiated)
         }
         if plan.pin {
             perform(.pin(capture), userInitiated: false)
@@ -346,7 +346,7 @@ final class AppCoordinator {
         isCapturing = true
         Task {
             let shown = self.pointer(pointer)
-            let selection = await AreaSelectionOverlay.selectAllInOne(activating: lastActionUserInitiated, area: area)
+            let selection = await AreaSelectionOverlay.selectAllInOne(activating: userInitiated, area: area)
             guard let selection, let mode = selection.mode else {
                 isCapturing = false
                 return
@@ -367,10 +367,10 @@ final class AppCoordinator {
                 isCapturing = false
             case .scrolling:
                 isCapturing = false
-                ScrollCaptureController.shared.start(userInitiated: lastActionUserInitiated, area: selection.rect, screen: selection.screen)
+                ScrollCaptureController.shared.start(userInitiated: userInitiated, area: selection.rect, screen: selection.screen)
             case .video, .gif:
                 isCapturing = false
-                RecordingController.shared.start(gif: mode == .gif, userInitiated: lastActionUserInitiated, area: selection.rect)
+                RecordingController.shared.start(gif: mode == .gif, userInitiated: userInitiated, area: selection.rect)
             }
         }
     }
