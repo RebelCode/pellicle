@@ -360,7 +360,7 @@ import UniformTypeIdentifiers
     }
 
     @Test func layerPicturesOnlyLoadFromTheirFolder() {
-        let folder = URL(fileURLWithPath: "/Users/someone/Layers", isDirectory: true)
+        let folder = URL(fileURLWithPath: "/Volumes/Data/someone/Layers", isDirectory: true)
         var document = AnnotationDocument(size: CGSize(width: 10, height: 10))
         document.items = [
             AnnotationItem(kind: .image, end: CGPoint(x: 2, y: 2), imageURL: folder.appendingPathComponent("a.png")),

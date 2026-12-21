@@ -20,7 +20,7 @@ struct AutomationLinkTests {
         let recorder = Recorder()
         for route in ["pin", "quick-access", "annotate", "capture-text"] {
             let decision = AutomationLink.evaluate(route: route, allowed: false) {
-                AutomationFile.validate("/Users/someone/secret.png", kind: .image, fileSystem: recorder.fileSystem)
+                AutomationFile.validate("/Volumes/Data/someone/secret.png", kind: .image, fileSystem: recorder.fileSystem)
             }
             guard case .blocked = decision else {
                 Issue.record("\(route) wasn't blocked")
