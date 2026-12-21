@@ -1546,7 +1546,7 @@ enum DebugSelfTest {
     private static func updateSettings() {
         let info = Bundle.main.infoDictionary ?? [:]
         let feed = info["SUFeedURL"] as? String
-        check("feed URL", feed == "https://github.com/jgalea/pellicle/releases/latest/download/appcast.xml", feed ?? "missing")
+        check("feed URL", feed == "https://github.com/RebelCode/pellicle/releases/latest/download/appcast.xml", feed ?? "missing")
         let key = (info["SUPublicEDKey"] as? String).flatMap { Data(base64Encoded: $0) }
         check("public EdDSA key", key?.count == 32, "\(key?.count ?? 0) bytes")
         check("automatic checks on without asking", info["SUEnableAutomaticChecks"] as? Bool == true, "\(info["SUEnableAutomaticChecks"] ?? "missing")")

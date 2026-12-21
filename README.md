@@ -42,7 +42,7 @@ Pellicle runs entirely on your Mac. Its one network request is the daily update 
 ## Build
 
 ```
-git clone https://github.com/jgalea/pellicle.git
+git clone https://github.com/RebelCode/pellicle.git
 cd pellicle
 scripts/build.sh
 open build/Pellicle.app
