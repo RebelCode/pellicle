@@ -63,6 +63,7 @@ enum DebugSelfTest {
             case "output-settings": await outputSettings()
             case "annotate-tools": await annotateTools()
             case "capture-text": await captureText()
+            case "upload": await upload()
             default: check("suite", false, "unknown suite \(suite)")
             }
             check("suite finished", true, String(format: "%.1fs", Date().timeIntervalSince(started)))
@@ -1839,7 +1840,7 @@ enum DebugSelfTest {
             guard let name = child.label?.trimmingCharacters(in: CharacterSet(charactersIn: "_")), !name.hasPrefix("$") else { continue }
             if settings.storage.object(forKey: name) == nil, let flag = child.value as? Bool { settings.storage.set(flag, forKey: name) }
         }
-        let excluded: Set<String> = ["allowURLAutomation", "historyTextSearch", "lastArea", "hasCompletedOnboarding", "saveFolder"]
+        let excluded = SettingsBackup.leftOut
         let stored = Set(settings.storage.dictionaryRepresentation().keys).subtracting(UserDefaults(suiteName: "pellicle-empty-\(UUID().uuidString)")?.dictionaryRepresentation().keys.map { $0 } ?? [])
         let unlisted = stored.filter { !$0.hasPrefix(SettingsBackup.shortcutPrefix) && schema.rules[$0] == nil && !excluded.contains($0) }
         check("every setting Pellicle stores is in the backup or left out on purpose", unlisted.isEmpty, "\(stored.count) stored, unlisted \(unlisted.sorted())")
