@@ -16,9 +16,23 @@ enum QuietMode {
         #endif
     }()
 
+    /// `-pellicleIsolated YES` keeps the state, hotkeys and menu bar icon of a quiet launch but leaves windows
+    /// and key handling as they are, so keyboard focus, window levels and system panels behave as in a real run.
+    /// Only app activation is withheld, so a check on a busy Mac never pulls focus.
+    nonisolated static let isIsolatedOnly: Bool = {
+        #if DEBUG
+        let value = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["pellicleIsolated"]
+        return ["yes", "1", "true"].contains("\(value ?? "")".lowercased())
+        #else
+        return false
+        #endif
+    }()
+
+    nonisolated static var isolated: Bool { isOn || isIsolatedOnly }
+
     /// Per-process folder in the temporary directory, standing in for Application Support, Caches and preferences.
     nonisolated static let container: URL? = {
-        guard isOn else { return nil }
+        guard isolated else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-quiet-\(getpid())", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -40,15 +54,19 @@ enum QuietMode {
 
     static func install() {
         #if DEBUG
-        guard isOn else { return }
+        guard isolated else { return }
+        swap(NSApplication.self, "activate", "quiet_activate")
+        swap(NSApplication.self, "activateIgnoringOtherApps:", "quiet_activateIgnoringOtherApps:")
+        swap(NSRunningApplication.self, "activateWithOptions:", "quiet_activateWithOptions:")
+        guard isOn else {
+            Logger.pellicle.info("Isolated mode on, state in \(container?.path ?? "", privacy: .public)")
+            return
+        }
         swap(NSWindow.self, "orderFront:", "quiet_orderFront:")
         swap(NSWindow.self, "orderFrontRegardless", "quiet_orderFrontRegardless")
         swap(NSWindow.self, "makeKeyAndOrderFront:", "quiet_makeKeyAndOrderFront:")
         swap(NSWindow.self, "makeKeyWindow", "quiet_makeKeyWindow")
         swap(NSWindow.self, "setLevel:", "quiet_setLevel:")
-        swap(NSApplication.self, "activate", "quiet_activate")
-        swap(NSApplication.self, "activateIgnoringOtherApps:", "quiet_activateIgnoringOtherApps:")
-        swap(NSRunningApplication.self, "activateWithOptions:", "quiet_activateWithOptions:")
         Logger.pellicle.info("Quiet mode on, state in \(container?.path ?? "", privacy: .public)")
         #endif
     }

@@ -102,7 +102,7 @@ enum Hotkeys {
     /// Return and Escape belong to the scrolling capture only while its bar is up, so they type normally the rest
     /// of the time. Quiet launches never take them, so a test copy can't swallow keys meant for another app.
     static func setScrollCaptureKeysActive(_ active: Bool) {
-        guard !QuietMode.isOn else { return }
+        guard !QuietMode.isolated else { return }
         if active {
             KeyboardShortcuts.enable(scrollCaptureKeys)
         } else {
