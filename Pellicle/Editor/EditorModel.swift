@@ -156,6 +156,8 @@ final class EditorModel {
         didSet {
             guard tool != oldValue else { return }
             if tool != .select && tool != .crop { selectedIDs = [] }
+            if tool == .highlighter && fitsHighlighterToText { prepareTextLines() }
+            if tool == .crop { prepareImageEdges() }
             onToolChange?(oldValue)
             onCanvasChange?()
         }
@@ -177,6 +179,18 @@ final class EditorModel {
     var counterStyle: AnnotationItem.CounterStyle = .filled
     var counterFormat: AnnotationItem.CounterFormat = .numbers
     var straightensHighlighter = true
+    /// A level highlighter stroke over text takes the line's height and sits on it.
+    var fitsHighlighterToText = true {
+        didSet { if fitsHighlighterToText && tool == .highlighter { prepareTextLines() } }
+    }
+    /// New pixelate and blur boxes destroy what's under them so they can't be undone.
+    var filterMode: AnnotationItem.FilterMode = .secure
+    /// Lines of text in the base image, in document points, once they've been found.
+    @ObservationIgnored private(set) var textLines: [CGRect]?
+    /// Edges in the base image a crop box snaps to, in document points, once they've been found.
+    @ObservationIgnored private(set) var imageEdges: ImageEdges?
+    @ObservationIgnored private var textLineTask: Task<Void, Never>?
+    @ObservationIgnored private var edgeTask: Task<Void, Never>?
     /// Colours picked outside the palette, newest first, shared by every editor.
     var recentColors: [RGBAColor] = SettingsStore.shared.recentAnnotationColors {
         didSet { SettingsStore.shared.recentAnnotationColors = recentColors }
@@ -195,6 +209,8 @@ final class EditorModel {
     var cropAspect: CropAspect = .free
     /// Item hidden from the rendered canvas while its text is being edited in place.
     var editingID: UUID? { didSet { if editingID != oldValue { renderedImage = nil; onCanvasChange?() } } }
+    /// The Resize popover is open.
+    var showsResize = false
     /// The beautify preset whose name is being edited in place.
     var renamingPresetID: UUID?
     /// The preset library as it was before the last delete, offered back for a few seconds.
@@ -277,10 +293,7 @@ final class EditorModel {
     var canRedo: Bool { history.canRedo }
     var hasUnexportedChanges: Bool { document != exportedDocument }
 
-    var pixelSize: CGSize {
-        let size = AnnotationRenderer.layout(for: document).canvasSize
-        return CGSize(width: (size.width * document.scale).rounded(), height: (size.height * document.scale).rounded())
-    }
+    var pixelSize: CGSize { AnnotationRenderer.outputPixelSize(for: document) }
 
     // MARK: Undo
 
@@ -407,6 +420,7 @@ final class EditorModel {
         switch item.kind {
         case .pixelate, .blur:
             strokeWidth = item.lineWidth
+            filterMode = item.filterMode
             return
         case .spotlight:
             return
@@ -429,7 +443,10 @@ final class EditorModel {
         case .rectangle, .ellipse:
             strokeWidth = item.lineWidth
             filled = item.filled
-        case .line, .highlighter, .pen:
+        case .highlighter:
+            strokeWidth = item.lineWidth
+            if item.bandHeight != nil { fitsHighlighterToText = true }
+        case .line, .pen:
             strokeWidth = item.lineWidth
         }
         color = item.color
@@ -483,6 +500,8 @@ final class EditorModel {
                 $0.fontSize = Self.fontSize(forStrokeWidth: width)
             } else {
                 $0.lineWidth = width
+                // A size picked by hand replaces a band fitted to text.
+                $0.bandHeight = nil
             }
         }
     }
@@ -547,6 +566,11 @@ final class EditorModel {
         applyToSelection { if $0.kind == .text { $0.textAlignment = value } }
     }
 
+    func setFilterMode(_ value: AnnotationItem.FilterMode) {
+        filterMode = value
+        applyToSelection { if $0.kind == .pixelate || $0.kind == .blur { $0.filterMode = value } }
+    }
+
     func setCounterStyle(_ value: AnnotationItem.CounterStyle) {
         counterStyle = value
         applyToSelection { if $0.kind == .counter { $0.counterStyle = value } }
@@ -607,9 +631,59 @@ final class EditorModel {
             cornerRadius: kind.hasCorners ? cornerRadius : 0, fontSize: fontSize,
             arrowStyle: arrowStyle, dash: kind.hasDash ? dash : .solid,
             textStyle: textStyle, fontWeight: fontWeight, textAlignment: textAlignment,
-            counterStyle: counterStyle, counterFormat: counterFormat
+            counterStyle: counterStyle, counterFormat: counterFormat,
+            filterMode: kind == .pixelate || kind == .blur ? filterMode : .smooth
         )
     }
+
+    // MARK: Resize
+
+    /// The export's pixel size before it's resized: the crop and the frame at the capture's scale.
+    var framedPixelSize: CGSize { AnnotationRenderer.framedPixelSize(for: document) }
+
+    func setOutputScale(_ scale: CGSize) {
+        let clamped = CGSize(
+            width: min(max(scale.width, ImageResize.scaleRange.lowerBound), ImageResize.scaleRange.upperBound),
+            height: min(max(scale.height, ImageResize.scaleRange.lowerBound), ImageResize.scaleRange.upperBound)
+        )
+        guard clamped != document.outputScale else { return }
+        checkpoint()
+        document.outputScale = clamped
+    }
+
+    // MARK: Image analysis
+
+    /// Finds the lines of text in the image in the background, the first time the highlighter needs them.
+    func prepareTextLines() {
+        guard textLines == nil, textLineTask == nil else { return }
+        let image = baseImage
+        let size = document.size
+        textLineTask = Task { [weak self] in
+            let lines = await Task.detached(priority: .userInitiated) { TextLineDetector.lines(in: image, size: size) }.value
+            self?.textLines = lines
+        }
+    }
+
+    /// Finds the image's edges in the background, the first time the crop box needs them.
+    func prepareImageEdges() {
+        guard imageEdges == nil, edgeTask == nil else { return }
+        let image = baseImage
+        let scale = CGFloat(image.width) / max(document.size.width, 1)
+        edgeTask = Task { [weak self] in
+            let edges = await Task.detached(priority: .userInitiated) { ImageEdges.detect(in: image).inPoints(scale: scale) }.value
+            self?.imageEdges = edges
+        }
+    }
+
+    #if DEBUG
+    /// Waits for both analyses, for self-tests.
+    func debugFinishAnalysis() async {
+        prepareTextLines()
+        prepareImageEdges()
+        await textLineTask?.value
+        await edgeTask?.value
+    }
+    #endif
 
     static let cornerRadii: [CGFloat] = [0, 4, 8, 16]
 
@@ -688,6 +762,6 @@ final class EditorModel {
     func exportCapture() -> Capture? {
         guard let image = exportImage() else { return nil }
         exportedDocument = document
-        return Capture(kind: .image(image, scale: document.scale))
+        return Capture(kind: .image(image, scale: document.exportScale))
     }
 }

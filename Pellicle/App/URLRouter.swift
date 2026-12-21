@@ -56,7 +56,7 @@ enum URLRouter {
         case "capture-fullscreen": .captureFullscreen
         case "capture-previous": .capturePreviousArea
         case "capture-scrolling": .captureScrolling
-        case "capture-text": .captureText
+        case "capture-text": value("linebreaks") == "join" ? .captureTextWithoutLineBreaks : .captureText
         case "record-screen": .recordScreen
         case "record-gif": .recordGIF
         case "stop-recording": .stopRecording
@@ -188,7 +188,10 @@ enum URLRouter {
             )
         case "debug/hud":
             applyAppearance(value("appearance"))
-            HUD.show(value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6)
+            HUD.show(
+                value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6,
+                action: value("action").map { HUD.Action(title: $0) {} }
+            )
         case "debug/name-prompt":
             applyAppearance(value("appearance"))
             let image = loadCapture(fileURL("file"))?.image

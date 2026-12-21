@@ -266,6 +266,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             canvas.perform(.fit)
         case ([.command], "1"):
             canvas.perform(.actualSize)
+        case ([.command, .option], "r"):
+            model.showsResize.toggle()
         case ([.command, .option], "i"):
             withAnimation(.snappy(duration: 0.22)) { model.sidebar = model.sidebar == .inspector ? nil : .inspector }
         case ([.command], "w"):

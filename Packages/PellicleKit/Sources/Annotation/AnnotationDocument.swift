@@ -87,6 +87,23 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
 
     public enum TextStyle: String, Codable, Sendable, CaseIterable {
         case plain, outlined, pill, shadowed
+        /// A translucent marker band behind dark text.
+        case marker
+        /// Coloured text in a light box with a coloured rim.
+        case boxed
+        /// Coloured text on a dark, translucent caption plate.
+        case caption
+
+        /// Styles that sit the text on a plate of their own.
+        public var hasPlate: Bool { self == .pill || self == .marker || self == .boxed || self == .caption }
+    }
+
+    /// How pixelate and blur hide what's under them.
+    public enum FilterMode: String, Codable, Sendable, CaseIterable {
+        /// The plain filter, the look older documents were drawn with.
+        case smooth
+        /// Detail is thrown away and the blocks jittered first, so the filter can't be reversed to read what was there.
+        case secure
     }
 
     public enum TextWeight: String, Codable, Sendable, CaseIterable {
@@ -154,6 +171,9 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
     public var textAlignment: TextAlignment
     public var counterStyle: CounterStyle
     public var counterFormat: CounterFormat
+    public var filterMode: FilterMode
+    /// A highlighter band fitted to a line of text; nil sizes the band from the line width.
+    public var bandHeight: CGFloat?
 
     public init(
         id: UUID = UUID(), kind: Kind, start: CGPoint = .zero, end: CGPoint = .zero, points: [CGPoint] = [],
@@ -161,7 +181,8 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         cornerRadius: CGFloat = 0, text: String = "", fontSize: CGFloat = 24,
         arrowStyle: ArrowStyle = .standard, control: CGPoint? = nil, dash: LineDash = .solid,
         textStyle: TextStyle = .shadowed, fontWeight: TextWeight = .bold, textAlignment: TextAlignment = .left,
-        counterStyle: CounterStyle = .filled, counterFormat: CounterFormat = .numbers
+        counterStyle: CounterStyle = .filled, counterFormat: CounterFormat = .numbers,
+        filterMode: FilterMode = .smooth, bandHeight: CGFloat? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -182,11 +203,14 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         self.textAlignment = textAlignment
         self.counterStyle = counterStyle
         self.counterFormat = counterFormat
+        self.filterMode = filterMode
+        self.bandHeight = bandHeight
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, start, end, points, color, lineWidth, filled, cornerRadius, text, fontSize
         case arrowStyle, control, dash, textStyle, fontWeight, textAlignment, counterStyle, counterFormat
+        case filterMode, bandHeight
     }
 
     private enum LegacyKeys: String, CodingKey {
@@ -222,6 +246,9 @@ public struct AnnotationItem: Codable, Sendable, Identifiable, Equatable {
         textAlignment = try container.decodeIfPresent(TextAlignment.self, forKey: .textAlignment) ?? .left
         counterStyle = try container.decodeIfPresent(CounterStyle.self, forKey: .counterStyle) ?? .filled
         counterFormat = try container.decodeIfPresent(CounterFormat.self, forKey: .counterFormat) ?? .numbers
+        // A style or mode this build doesn't know falls back instead of dropping the item.
+        filterMode = (try? container.decodeIfPresent(FilterMode.self, forKey: .filterMode)) ?? .smooth
+        bandHeight = try container.decodeIfPresent(CGFloat.self, forKey: .bandHeight)
     }
 
     public var rect: CGRect {
@@ -249,10 +276,12 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
     public var style: BeautifyStyle
     /// The value the first counter of each format shows; later ones count on from it.
     public var counterStart: Int
+    /// The exported image is scaled by this much across and down; one by one keeps its pixels as they are.
+    public var outputScale: CGSize
 
     public init(
         size: CGSize, scale: CGFloat = 1, baseImageURL: URL? = nil, items: [AnnotationItem] = [], crop: CGRect? = nil,
-        style: BeautifyStyle = BeautifyStyle(), counterStart: Int = 1
+        style: BeautifyStyle = BeautifyStyle(), counterStart: Int = 1, outputScale: CGSize = CGSize(width: 1, height: 1)
     ) {
         self.size = size
         self.scale = scale
@@ -261,10 +290,11 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         self.crop = crop
         self.style = style
         self.counterStart = counterStart
+        self.outputScale = outputScale
     }
 
     private enum CodingKeys: String, CodingKey {
-        case baseImageURL, size, scale, items, crop, style, counterStart
+        case baseImageURL, size, scale, items, crop, style, counterStart, outputScale
     }
 
     public init(from decoder: Decoder) throws {
@@ -277,6 +307,17 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         crop = try container.decodeIfPresent(CGRect.self, forKey: .crop)
         style = try container.decodeIfPresent(BeautifyStyle.self, forKey: .style) ?? BeautifyStyle()
         counterStart = try container.decodeIfPresent(Int.self, forKey: .counterStart) ?? 1
+        outputScale = try container.decodeIfPresent(CGSize.self, forKey: .outputScale) ?? CGSize(width: 1, height: 1)
+    }
+
+    /// True when the export keeps the rendered pixels as they are.
+    public var isNativeSize: Bool { outputScale.width == 1 && outputScale.height == 1 }
+
+    /// Pixels per point the exported image carries: a downsized Retina image comes down towards 1x first, so it keeps
+    /// its size on screen, and an enlarged one keeps the density it had.
+    public var exportScale: CGFloat {
+        let factor = min(outputScale.width, outputScale.height)
+        return min(max(scale * factor, 1), max(scale, 1))
     }
 
     private struct LossyItem: Decodable {
@@ -321,7 +362,7 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
     }
 
     /// True when nothing sits on top of the image: no items, no crop and no background.
-    public var isPlain: Bool { items.isEmpty && crop == nil && !style.enabled }
+    public var isPlain: Bool { items.isEmpty && crop == nil && !style.enabled && isNativeSize }
 
     /// True when the document describes an image of this many pixels, so it can be laid back on top of it.
     public func fits(pixelWidth: Int, pixelHeight: Int) -> Bool {
@@ -353,11 +394,16 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
             item.lineWidth = item.lineWidth.clamped(to: 0...256, orElse: defaults.lineWidth)
             item.cornerRadius = item.cornerRadius.clamped(to: 0...1000, orElse: defaults.cornerRadius)
             item.fontSize = item.fontSize.clamped(to: 1...1000, orElse: defaults.fontSize)
+            item.bandHeight = item.bandHeight.map { $0.clamped(to: 1...1000, orElse: 12) }
             return item
         }
         if let crop, ![crop.minX, crop.minY, crop.width, crop.height].allSatisfy(\.isFinite) { document.crop = nil }
         document.style = style.sanitized()
         document.counterStart = min(max(counterStart, 1), 999)
+        document.outputScale = CGSize(
+            width: outputScale.width.clamped(to: ImageResize.scaleRange, orElse: 1),
+            height: outputScale.height.clamped(to: ImageResize.scaleRange, orElse: 1)
+        )
         return document
     }
 

@@ -5,11 +5,20 @@ enum HUD {
     private static var label: NSTextField?
     private static var iconView: NSImageView?
     private static var hideTask: Task<Void, Never>?
+    private static var actionButton: NSButton?
+    private static let actionTarget = ActionTarget()
+
+    /// A button on the right of the message, such as Open for a copied link.
+    struct Action {
+        let title: String
+        let perform: () -> Void
+    }
     #if DEBUG
     static private(set) var debugMessages: [String] = []
     #endif
 
-    static func show(_ text: String, symbol: String? = nil, duration: TimeInterval = 1.6) {
+    /// With an action the HUD takes clicks, stays up longer and hides as soon as the action runs.
+    static func show(_ text: String, symbol: String? = nil, duration: TimeInterval = 1.6, action: Action? = nil) {
         #if DEBUG
         debugMessages.append(text)
         #endif
@@ -22,6 +31,16 @@ enum HUD {
         } else {
             iconView?.isHidden = true
         }
+        actionTarget.perform = action.map { action in
+            {
+                action.perform()
+                hide()
+            }
+        }
+        actionButton?.title = action?.title ?? ""
+        actionButton?.isHidden = action == nil
+        panel.ignoresMouseEvents = action == nil
+        let duration = action == nil ? duration : max(duration, 4)
 
         let size = panel.contentView?.fittingSize ?? NSSize(width: 200, height: Design.Bar.compactHeight)
         let screen = Displays.screenUnderMouse().visibleFrame
@@ -46,6 +65,36 @@ enum HUD {
         }
     }
 
+    private static func hide() {
+        hideTask?.cancel()
+        guard let panel else { return }
+        hideTask = Task {
+            await NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                panel.animator().alphaValue = 0
+            }
+            guard !Task.isCancelled else { return }
+            panel.orderOut(nil)
+        }
+    }
+
+    #if DEBUG
+    /// The HUD's window, for screenshots.
+    static var debugPanel: NSPanel? { panel }
+
+    static func debugPerformAction() {
+        actionTarget.perform?()
+    }
+    #endif
+
+    private final class ActionTarget: NSObject {
+        var perform: (() -> Void)?
+
+        @objc func run(_ sender: Any?) {
+            perform?()
+        }
+    }
+
     private static func makePanel() -> NSPanel {
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .statusBar
@@ -66,7 +115,14 @@ enum HUD {
         text.font = Design.Typography.body.nsFont
         text.textColor = .labelColor
 
-        let stack = NSStackView(views: [icon, text])
+        let button = NSButton(title: "", target: actionTarget, action: #selector(ActionTarget.run(_:)))
+        button.isBordered = false
+        button.font = Design.Typography.emphasis.nsFont
+        button.contentTintColor = .controlAccentColor
+        button.isHidden = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+
+        let stack = NSStackView(views: [icon, text, button])
         stack.spacing = Design.Space.sm
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Design.Space.lg, bottom: 0, right: Design.Space.xl)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -83,6 +139,7 @@ enum HUD {
         self.panel = panel
         label = text
         iconView = icon
+        actionButton = button
         return panel
     }
 }

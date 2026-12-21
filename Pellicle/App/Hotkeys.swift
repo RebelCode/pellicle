@@ -7,6 +7,7 @@ extension KeyboardShortcuts.Name {
     static let captureWindow = Self("captureWindow", initial: .init(.five, modifiers: [.option, .shift]))
     static let capturePreviousArea = Self("capturePreviousArea", initial: .init(.six, modifiers: [.option, .shift]))
     static let captureText = Self("captureText", initial: .init(.two, modifiers: [.option, .shift]))
+    static let captureTextWithoutLineBreaks = Self("captureTextWithoutLineBreaks")
     static let recordScreen = Self("recordScreen", initial: .init(.r, modifiers: [.option, .shift]))
     static let captureScrolling = Self("captureScrolling", initial: .init(.s, modifiers: [.option, .shift]))
     static let allInOne = Self("allInOne", initial: .init(.a, modifiers: [.option, .shift]))
@@ -51,6 +52,7 @@ enum Hotkeys {
         Binding(title: "Capture Previous Area", name: .capturePreviousArea, action: .capturePreviousArea, group: .capture),
         Binding(title: "Scrolling Capture", name: .captureScrolling, action: .captureScrolling, group: .capture),
         Binding(title: "Capture Text", name: .captureText, action: .captureText, group: .capture),
+        Binding(title: "Capture Text Without Line Breaks", name: .captureTextWithoutLineBreaks, action: .captureTextWithoutLineBreaks, group: .capture),
         Binding(title: "All-in-One", name: .allInOne, action: .allInOne, group: .capture),
         Binding(title: "Self-Timer", name: .selfTimer, action: .selfTimer(seconds: nil), group: .capture),
         Binding(title: "Copy", name: .captureAreaCopy, action: .captureAreaThen(.copy), group: .areaThen),
