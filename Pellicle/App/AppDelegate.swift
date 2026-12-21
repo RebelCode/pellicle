@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Updater.shared.start()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopCover.shared.set(false)
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.isFileURL {

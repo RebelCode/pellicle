@@ -10,6 +10,7 @@ struct EditorActions {
     var saveDocument: () -> Void
     var done: () -> Void
     var fileForDragging: () -> URL?
+    var print: () -> Void
     var zoom: (ZoomCommand) -> Void
     var crop: (CropCommand) -> Void
 }
@@ -200,6 +201,9 @@ struct EditorToolsBar: View {
 
 struct EditorTrailingBar: View {
     @Bindable var model: EditorModel
+    /// Opens the Share menu under the given view.
+    let share: (NSView) -> Void
+    @State private var shareAnchor = ShareAnchor()
 
     var body: some View {
         HStack(spacing: Design.Bar.itemSpacing) {
@@ -224,6 +228,12 @@ struct EditorTrailingBar: View {
                 .help("Inspector (⌥⌘I)")
                 .accessibilityLabel("Inspector")
                 .accessibilityAddTraits(model.sidebar == .inspector ? .isSelected : [])
+            GroupDivider()
+            Button { if let view = shareAnchor.view { share(view) } } label: { Image(systemName: Design.Symbol.share) }
+                .buttonStyle(BarButtonStyle())
+                .shareAnchor(shareAnchor)
+                .help("Share")
+                .accessibilityLabel("Share")
         }
         .fixedSize()
     }
@@ -1226,6 +1236,9 @@ private struct BottomBar: View {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Save as Pellicle Document\u{2026}", action: actions.saveDocument)
                     .keyboardShortcut("s", modifiers: [.command, .option])
+                Divider()
+                Button("Print\u{2026}", action: actions.print)
+                    .keyboardShortcut("p", modifiers: .command)
             }
         }
     }

@@ -488,6 +488,9 @@ struct RecordingPane: View {
             Section("On screen") {
                 Toggle("Show cursor", isOn: $settings.recordingShowCursor)
                 Toggle("Highlight clicks", isOn: $settings.recordingHighlightClicks)
+                if settings.recordingHighlightClicks {
+                    ClickHighlightOptions(style: $settings.recordingClickStyle)
+                }
                 Toggle("Show keystrokes", isOn: $settings.recordingKeystrokes)
                 if settings.recordingKeystrokes {
                     Picker("Keys shown", selection: $settings.recordingKeystrokeMode) {

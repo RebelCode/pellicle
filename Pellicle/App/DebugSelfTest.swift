@@ -49,6 +49,7 @@ enum DebugSelfTest {
             case "record-camera-full": await recordCameraFullFrame()
             case "record-recover": await recordRecover()
             case "record-recover-dir": await recordRecoverFolder(options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
+            case "extras": await extras()
             case "video-backdrop": await videoBackdrop()
             case "recent": await recentMenu()
             case "settings": updateSettings()
@@ -683,14 +684,14 @@ enum DebugSelfTest {
         info("cleanup", saves.path)
     }
 
-    private static func buttons(in view: NSView?) -> [NSButton] {
+    static func buttons(in view: NSView?) -> [NSButton] {
         guard let view else { return [] }
         return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
     }
 
     // MARK: Editor helpers
 
-    private static func pattern(width: Int, height: Int) -> CGImage {
+    static func pattern(width: Int, height: Int) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -1220,7 +1221,7 @@ enum DebugSelfTest {
 
     // MARK: Pin
 
-    private static func pinWindows() -> [NSWindow] {
+    static func pinWindows() -> [NSWindow] {
         NSApp.windows.filter { "\(type(of: $0))" == "PinWindow" && $0.isVisible }
     }
 

@@ -1,14 +1,16 @@
 import AppKit
+import Recording
 
-/// Click-through window over the recorded area that draws a ring wherever the mouse goes down.
-/// Unlike the dashed border it stays in the recording.
+/// Click-through window over the recorded area that marks wherever the mouse goes down, in the style picked in
+/// Settings. Unlike the dashed border it stays in the recording.
 final class ClickHighlightWindow: NSWindow {
-    private static let ringSize: CGFloat = 56
-    private static let duration: CFTimeInterval = 0.4
-
+    private let style: ClickHighlightStyle
     private var monitor: Any?
+    /// Still clicks waiting for their button to come up, newest last.
+    private var held: [ClickHighlightMark.Held] = []
 
-    init(globalRect: CGRect) {
+    init(globalRect: CGRect, style: ClickHighlightStyle = SettingsStore.shared.recordingClickStyle) {
+        self.style = style
         super.init(contentRect: Displays.appKitRect(fromGlobal: globalRect), styleMask: .borderless, backing: .buffered, defer: false)
         level = .statusBar
         isOpaque = false
@@ -24,47 +26,121 @@ final class ClickHighlightWindow: NSWindow {
 
     func start() {
         orderFrontRegardless()
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pulse(atScreen: NSEvent.mouseLocation) }
+        let events: NSEvent.EventTypeMask = style.animated ? [.leftMouseDown, .rightMouseDown] : [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp]
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
+            let isDown = event.type == .leftMouseDown || event.type == .rightMouseDown
+            MainActor.assumeIsolated {
+                if isDown { self?.pulse(atScreen: NSEvent.mouseLocation) } else { self?.releaseHeld() }
+            }
         }
     }
 
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        held.forEach { $0.mark.removeFromSuperlayer() }
+        held = []
         orderOut(nil)
     }
 
-    func pulse(atScreen point: NSPoint) {
+    /// Marks a click at a screen point. A still click stays until releaseHeld, or holdFor seconds when given.
+    func pulse(atScreen point: NSPoint, holdFor seconds: Double? = nil) {
         guard let layer = contentView?.layer else { return }
         let local = convertPoint(fromScreen: point)
         guard layer.bounds.contains(local) else { return }
+        guard let mark = ClickHighlightMark.add(to: layer, at: local, style: style) else { return }
+        if let seconds {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                ClickHighlightMark.release(mark)
+            }
+        } else {
+            held.append(mark)
+        }
+        // A held mark whose button-up never arrives (the monitor misses events outside the area) can't linger.
+        if held.count > 4 { ClickHighlightMark.release(held.removeFirst()) }
+    }
 
-        let accent = NSColor.controlAccentColor
-        let ring = CAShapeLayer()
-        ring.bounds = CGRect(origin: .zero, size: CGSize(width: Self.ringSize, height: Self.ringSize))
-        ring.position = local
-        ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: 2, dy: 2), transform: nil)
-        ring.fillColor = accent.withAlphaComponent(0.25).cgColor
-        ring.strokeColor = accent.withAlphaComponent(0.75).cgColor
-        ring.lineWidth = 3
-        ring.opacity = 0
+    private func releaseHeld() {
+        let marks = held
+        held = []
+        marks.forEach(ClickHighlightMark.release)
+    }
+}
 
+/// Draws one click: the recording window and the Settings preview share it, so the preview shows what gets recorded.
+enum ClickHighlightMark {
+    struct Held {
+        let mark: CAShapeLayer
+        let shownAt: CFTimeInterval
+    }
+
+    static func color(for style: ClickHighlightStyle) -> NSColor {
+        guard let rgb = style.tint.rgb else { return .controlAccentColor }
+        return NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+    }
+
+    /// Adds the mark centred on point. Animated marks grow, fade and remove themselves and return nil; a still mark
+    /// is returned so its caller can release it when the button comes up.
+    @discardableResult
+    static func add(to layer: CALayer, at point: CGPoint, style: ClickHighlightStyle) -> Held? {
+        let color = resolved(color(for: style), in: layer)
+        let diameter = style.diameter
+        let mark = CAShapeLayer()
+        mark.bounds = CGRect(origin: .zero, size: CGSize(width: diameter, height: diameter))
+        mark.position = point
+        let inset = max(style.lineWidth / 2, 0.5)
+        mark.path = CGPath(ellipseIn: mark.bounds.insetBy(dx: inset, dy: inset), transform: nil)
+        mark.fillColor = color.withAlphaComponent(style.fillOpacity).cgColor
+        mark.strokeColor = style.strokeOpacity > 0 ? color.withAlphaComponent(style.strokeOpacity).cgColor : nil
+        mark.lineWidth = style.lineWidth
+        mark.contentsScale = layer.contentsScale
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        guard style.animated else {
+            layer.addSublayer(mark)
+            CATransaction.commit()
+            return Held(mark: mark, shownAt: CACurrentMediaTime())
+        }
+        mark.opacity = 0
         let grow = CABasicAnimation(keyPath: "transform.scale")
-        grow.fromValue = 0.3
+        grow.fromValue = style.startScale
         grow.toValue = 1
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
         let group = CAAnimationGroup()
         group.animations = [grow, fade]
-        group.duration = Self.duration
+        group.duration = ClickHighlightStyle.pulseDuration
         group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-        layer.addSublayer(ring)
-        ring.add(group, forKey: "pulse")
+        CATransaction.setCompletionBlock { mark.removeFromSuperlayer() }
+        layer.addSublayer(mark)
+        mark.add(group, forKey: "pulse")
         CATransaction.commit()
+        return nil
+    }
+
+    /// Fades a still mark out, after it has shown for the minimum hold.
+    static func release(_ held: Held) {
+        let shown = CACurrentMediaTime() - held.shownAt
+        let wait = max(0, ClickHighlightStyle.minimumHold - shown)
+        Task { @MainActor in
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(ClickHighlightStyle.releaseDuration)
+            CATransaction.setCompletionBlock { held.mark.removeFromSuperlayer() }
+            held.mark.opacity = 0
+            CATransaction.commit()
+        }
+    }
+
+    /// The accent colour is dynamic: resolve it in the layer's appearance before taking a CGColor.
+    private static func resolved(_ color: NSColor, in layer: CALayer) -> NSColor {
+        var result = color
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+            result = color.usingColorSpace(.sRGB) ?? color
+        }
+        return result
     }
 }

@@ -120,6 +120,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             saveDocument: { [weak self] in self?.saveAsDocument() },
             done: { [weak self] in self?.done() },
             fileForDragging: { [weak self] in self?.fileForDragging() },
+            print: { [weak self] in self?.printImage() },
             zoom: { [weak self] command in self?.canvas.perform(command) },
             crop: { [weak self] command in
                 switch command {
@@ -189,7 +190,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             item.view = NSHostingView(rootView: EditorToolsBar(model: model))
             item.label = "Tools"
         case Self.trailingItem:
-            item.view = NSHostingView(rootView: EditorTrailingBar(model: model))
+            item.view = NSHostingView(rootView: EditorTrailingBar(model: model) { [weak self] view in self?.share(from: view) })
             item.label = "Edit"
         default:
             return nil
@@ -238,6 +239,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             saveAs()
         case ([.command, .option], "s"):
             saveAsDocument()
+        case ([.command], "p"):
+            printImage()
         case ([.command], "c"):
             if model.selectedIDs.isEmpty { copyImage() } else { model.copySelection() }
         case ([.command, .shift], "c"):
@@ -378,6 +381,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     func done() {
         copyImage()
         window?.close()
+    }
+
+    func share(from view: NSView) {
+        guard let url = fileForDragging() else { return }
+        Sharing.show([url], from: view)
+    }
+
+    func printImage() {
+        guard let capture = exportCapture() else { return }
+        ImagePrinter.print(capture, title: model.name, from: window)
     }
 
     func fileForDragging() -> URL? {

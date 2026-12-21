@@ -103,6 +103,9 @@ final class SettingsStore {
     var recordingDimWhilePaused: Bool { didSet { defaults.set(recordingDimWhilePaused, forKey: "recordingDimWhilePaused") } }
     var recordingShowCursor: Bool { didSet { defaults.set(recordingShowCursor, forKey: "recordingShowCursor") } }
     var recordingHighlightClicks: Bool { didSet { defaults.set(recordingHighlightClicks, forKey: "recordingHighlightClicks") } }
+    var recordingClickStyle: ClickHighlightStyle {
+        didSet { defaults.set(try? JSONEncoder().encode(recordingClickStyle), forKey: "recordingClickStyle") }
+    }
     var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
     var recordingMicrophone: Bool { didSet { defaults.set(recordingMicrophone, forKey: "recordingMicrophone") } }
     /// Unique ID of the chosen microphone; nil follows the system default.
@@ -206,6 +209,7 @@ final class SettingsStore {
         recordingDimWhilePaused = bool("recordingDimWhilePaused", true)
         recordingShowCursor = bool("recordingShowCursor", true)
         recordingHighlightClicks = bool("recordingHighlightClicks", false)
+        recordingClickStyle = defaults.data(forKey: "recordingClickStyle").flatMap { try? JSONDecoder().decode(ClickHighlightStyle.self, from: $0) } ?? .standard
         recordingSystemAudio = bool("recordingSystemAudio", false)
         recordingMicrophone = bool("recordingMicrophone", false)
         recordingMicrophoneID = defaults.string(forKey: "recordingMicrophoneID")
