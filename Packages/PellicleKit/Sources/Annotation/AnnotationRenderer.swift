@@ -20,6 +20,26 @@ public enum AnnotationRenderer {
 
     /// Annotations, crop and beautify, at the document's pixel scale.
     public static func render(_ document: AnnotationDocument, baseImage: CGImage) -> CGImage? {
+        guard let framed = renderFramed(document, baseImage: baseImage) else { return nil }
+        guard !document.isNativeSize else { return framed }
+        let size = ImageResize.pixels(base: CGSize(width: framed.width, height: framed.height), scale: document.outputScale)
+        return resized(framed, width: Int(size.width), height: Int(size.height))
+    }
+
+    /// The pixel size render gives: the framed canvas at the document's scale, then resized.
+    public static func outputPixelSize(for document: AnnotationDocument) -> CGSize {
+        ImageResize.pixels(base: framedPixelSize(for: document), scale: document.outputScale)
+    }
+
+    /// The pixel size of the cropped and framed image before any resize.
+    public static func framedPixelSize(for document: AnnotationDocument) -> CGSize {
+        let size = layout(for: document).canvasSize
+        let scale = max(document.scale, 1)
+        return CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+    }
+
+    /// Annotations, crop and beautify, before the export is resized.
+    private static func renderFramed(_ document: AnnotationDocument, baseImage: CGImage) -> CGImage? {
         guard let annotated = renderAnnotated(document, baseImage: baseImage) else { return nil }
         let visible = document.visibleRect
         let canvas = document.canvasRect
@@ -147,7 +167,7 @@ public enum AnnotationRenderer {
     }
 
     public static func highlighterWidth(_ item: AnnotationItem) -> CGFloat {
-        max(12, item.lineWidth * 4.5)
+        item.bandHeight ?? max(12, item.lineWidth * 4.5)
     }
 
     /// The system font at a weight. CTFont is toll-free bridged to NSFont, so the editor types in exactly this font.
@@ -452,17 +472,45 @@ public enum AnnotationRenderer {
         guard !item.text.isEmpty else { return }
         let box = textBounds(of: item)
         let insets = textInsets(fontSize: item.fontSize)
-        var textColor = item.color
+        let textColor = textInkColor(of: item)
         context.saveGState()
+        let plate = roundedRectPath(box, radius: plateRadius(of: item, box: box))
         switch item.textStyle {
         case .pill:
             context.saveGState()
             applyShadow(context, scale: scale)
             context.setFillColor(item.color.cgColor)
-            context.addPath(roundedRectPath(box, radius: min(box.height / 2, item.fontSize * 0.5)))
+            context.addPath(plate)
             context.fillPath()
             context.restoreGState()
-            textColor = contrastingColor(for: item.color)
+        case .marker:
+            context.setFillColor(item.color.withAlpha(item.color.alpha * 0.45).cgColor)
+            context.addPath(plate)
+            context.fillPath()
+        case .boxed:
+            let rim = boxedRimWidth(fontSize: item.fontSize)
+            context.saveGState()
+            context.setAlpha(item.color.alpha)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.saveGState()
+            applyShadow(context, scale: scale)
+            context.setFillColor(counterInterior(for: item.color).cgColor)
+            context.addPath(plate)
+            context.fillPath()
+            context.restoreGState()
+            context.setStrokeColor(item.color.withAlpha(1).cgColor)
+            context.setLineWidth(rim)
+            context.addPath(roundedRectPath(box.insetBy(dx: rim / 2, dy: rim / 2), radius: max(0, plateRadius(of: item, box: box) - rim / 2)))
+            context.strokePath()
+            context.endTransparencyLayer()
+            context.restoreGState()
+        case .caption:
+            context.saveGState()
+            applyShadow(context, scale: scale)
+            context.setFillColor(captionPlate.withAlpha(captionPlate.alpha * item.color.alpha).cgColor)
+            context.addPath(plate)
+            context.fillPath()
+            context.restoreGState()
         case .shadowed:
             context.setShadow(offset: CGSize(width: 0, height: -scale), blur: 3 * scale, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35))
         case .plain, .outlined:
@@ -496,6 +544,40 @@ public enum AnnotationRenderer {
         }
         context.restoreGState()
     }
+
+    /// The colour the letters are filled with in the item's style.
+    public static func textInkColor(of item: AnnotationItem) -> RGBAColor {
+        switch item.textStyle {
+        case .plain, .shadowed, .outlined:
+            return item.color
+        case .pill:
+            return contrastingColor(for: item.color)
+        case .marker:
+            return RGBAColor(hex: 0x16181D, alpha: item.color.alpha)
+        case .boxed:
+            return item.color
+        case .caption:
+            // Dark ink would vanish on the dark plate, so it turns white there.
+            return item.color.luminance < 0.3 ? RGBAColor.white.withAlpha(item.color.alpha) : item.color
+        }
+    }
+
+    /// Corner radius of the plate behind text: a capsule for the label, softer corners for the boxes.
+    public static func plateRadius(of item: AnnotationItem, box: CGRect) -> CGFloat {
+        switch item.textStyle {
+        case .pill: min(box.height / 2, item.fontSize * 0.5)
+        case .marker: min(box.height / 2, item.fontSize * 0.16)
+        case .boxed, .caption: min(box.height / 2, item.fontSize * 0.3)
+        case .plain, .outlined, .shadowed: 0
+        }
+    }
+
+    static func boxedRimWidth(fontSize: CGFloat) -> CGFloat {
+        max(1.5, (fontSize * 0.08).rounded(.toNearestOrEven))
+    }
+
+    /// The caption plate: near-black glass.
+    static let captionPlate = RGBAColor(red: 0.07, green: 0.075, blue: 0.09, alpha: 0.82)
 
     /// Text in the annotation font; with outline set, only the outline is drawn, at textOutlineWidth.
     private static func attributedText(
@@ -583,7 +665,27 @@ public enum AnnotationRenderer {
         let pixels = pixelRect(pointRect, scale: scale).intersection(CGRect(x: 0, y: 0, width: current.width, height: current.height))
         guard !pixels.isEmpty else { return }
         let patch: CGImage?
-        if item.kind == .pixelate {
+        if item.filterMode == .secure {
+            // Nothing from the pixels underneath reaches the output but their one mean colour: the blocks are a
+            // pattern drawn from the item's own random seed, so there's nothing in them to reverse.
+            let radius = (item.lineWidth * 2 + 8) * scale
+            let block = item.kind == .pixelate ? max(4, (item.lineWidth * 2.5 + 6) * scale) : max(3, radius * 0.45)
+            let pattern = current.cropping(to: pixels).flatMap { patch in
+                securePattern(width: patch.width, height: patch.height, block: block, mean: meanColor(of: patch), seed: item.noiseSeed ?? 0, colorSpace: colorSpace(for: patch))
+            }
+            if item.kind == .pixelate {
+                patch = pattern
+            } else {
+                let filter = CIFilter(name: "CIGaussianBlur")
+                filter?.setValue(radius, forKey: kCIInputRadiusKey)
+                filter?.setValue(pattern.map { CIImage(cgImage: $0).clampedToExtent() }, forKey: kCIInputImageKey)
+                patch = pattern.flatMap { pattern in
+                    filter?.outputImage.flatMap {
+                        ciContext.createCGImage($0, from: CGRect(x: 0, y: 0, width: pattern.width, height: pattern.height), format: .RGBA8, colorSpace: current.colorSpace)
+                    }
+                }
+            }
+        } else if item.kind == .pixelate {
             patch = current.cropping(to: pixels).flatMap { pixelated($0, block: max(4, (item.lineWidth * 2.5 + 6) * scale)) }
         } else {
             let bottomLeft = CGRect(x: pixels.minX, y: CGFloat(imageHeight) - pixels.maxY, width: pixels.width, height: pixels.height)
@@ -648,6 +750,56 @@ public enum AnnotationRenderer {
         guard let tiny = small.makeImage(), let large = makeContext(width: image.width, height: image.height, colorSpace: space) else { return nil }
         large.interpolationQuality = .none
         large.draw(tiny, in: CGRect(x: 0, y: CGFloat(image.height) - coverage.height, width: coverage.width, height: coverage.height))
+        return large.makeImage()
+    }
+
+    /// How far a secure block's shade moves from the mean, out of 255.
+    static let blockJitter = 44
+
+    /// The average colour of an image, premultiplied RGBA bytes, rounded.
+    static func meanColor(of image: CGImage) -> [UInt8] {
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: colorSpace(for: image), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn, width * height > 0 else { return [0, 0, 0, 255] }
+        var sums = [Int](repeating: 0, count: 4)
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            for channel in 0..<4 { sums[channel] += Int(bytes[index + channel]) }
+        }
+        let count = width * height
+        return sums.map { UInt8((Double($0) / Double(count)).rounded()) }
+    }
+
+    /// Blocks of the mean colour, each shaded and tinted by the seed alone.
+    static func securePattern(width: Int, height: Int, block: CGFloat, mean: [UInt8], seed: UInt32, colorSpace: CGColorSpace) -> CGImage? {
+        let columns = max(1, Int((CGFloat(width) / block).rounded(.up)))
+        let rows = max(1, Int((CGFloat(height) / block).rounded(.up)))
+        guard let small = makeContext(width: columns, height: rows, colorSpace: colorSpace), let data = small.data else { return nil }
+        var noise = NoiseGenerator(seed: UInt64(seed))
+        let bytes = data.bindMemory(to: UInt8.self, capacity: small.bytesPerRow * rows)
+        let alpha = Int(mean[3])
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let offset = row * small.bytesPerRow + column * 4
+                let shade = noise.next(below: blockJitter * 2 + 1) - blockJitter
+                for channel in 0..<3 {
+                    let tint = noise.next(below: 13) - 6
+                    bytes[offset + channel] = UInt8(min(max(Int(mean[channel]) + shade + tint, 0), alpha))
+                }
+                bytes[offset + 3] = UInt8(alpha)
+            }
+        }
+        guard let tiny = small.makeImage(), let large = makeContext(width: width, height: height, colorSpace: colorSpace) else { return nil }
+        large.interpolationQuality = .none
+        let coverage = CGSize(width: CGFloat(columns) * block, height: CGFloat(rows) * block)
+        large.draw(tiny, in: CGRect(x: 0, y: CGFloat(height) - coverage.height, width: coverage.width, height: coverage.height))
         return large.makeImage()
     }
 
@@ -811,6 +963,15 @@ public enum AnnotationRenderer {
     }
 
     // MARK: Helpers
+
+    /// The image redrawn at a new pixel size with high-quality resampling.
+    private static func resized(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard CGFloat(width) * CGFloat(height) <= maxCanvasPixels,
+              let context = makeContext(width: width, height: height, colorSpace: colorSpace(for: image)) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
 
     private static func applyShadow(_ context: CGContext, scale: CGFloat) {
         context.setShadow(offset: CGSize(width: 0, height: -scale), blur: 4 * scale, color: shadowColor)

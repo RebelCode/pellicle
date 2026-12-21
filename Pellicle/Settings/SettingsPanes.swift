@@ -292,6 +292,18 @@ struct CapturePane: View {
                     Text("Turn off to resize the area with handles, type an exact size or pick an aspect ratio, then press Return.")
                 }
             }
+            Section("Capture Text") {
+                Toggle(isOn: $settings.textCaptureDetectsLinks) {
+                    Text("Detect links")
+                    Text("Web and email addresses paste as links, and a capture that's a single link can be opened straight away.")
+                }
+                LabeledContent {
+                    ShortcutRecorder(name: .captureTextWithoutLineBreaks)
+                } label: {
+                    Text("Without line breaks")
+                    Text("Joins wrapped lines into paragraphs, for pasting into a single field.")
+                }
+            }
         }
         .scrollingPaneStyle()
     }

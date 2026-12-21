@@ -42,7 +42,9 @@ final class AppCoordinator {
             guard ensurePermission(userInitiated: userInitiated) else { return }
             ScrollCaptureController.shared.start(userInitiated: userInitiated)
         case .captureText:
-            captureText(userInitiated: userInitiated)
+            captureText(userInitiated: userInitiated, lineBreaks: .keep)
+        case .captureTextWithoutLineBreaks:
+            captureText(userInitiated: userInitiated, lineBreaks: .join)
         case .allInOne:
             allInOne(userInitiated: userInitiated, pointer: pointer)
         case .selfTimer(let seconds):
@@ -311,21 +313,21 @@ final class AppCoordinator {
         }
     }
 
-    private func captureText(userInitiated: Bool) {
+    private func captureText(userInitiated: Bool, lineBreaks: ReadingOrder.LineBreaks) {
         guard !isCapturing, ensurePermission(userInitiated: userInitiated) else { return }
         isCapturing = true
         Task {
             defer { isCapturing = false }
             guard let selection = await selectWithFocus(.text) else { return }
-            await recognizeText(in: selection)
+            await recognizeText(in: selection, lineBreaks: lineBreaks)
         }
     }
 
-    private func recognizeText(in selection: AreaSelection) async {
+    private func recognizeText(in selection: AreaSelection, lineBreaks: ReadingOrder.LineBreaks = .keep) async {
         do {
             let capture = if let frozen = selection.frozenCapture { frozen } else { try await CaptureService.shared.captureRect(selection.rect) }
             if let image = capture.image {
-                await TextCaptureController.shared.recognize(image: image)
+                await TextCaptureController.shared.recognize(image: image, lineBreaks: lineBreaks, announce: true)
             }
         } catch {
             Logger.pellicle.error("Text capture failed: \(error.localizedDescription, privacy: .public)")
