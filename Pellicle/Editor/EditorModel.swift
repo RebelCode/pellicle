@@ -404,7 +404,9 @@ final class EditorModel {
             return true
         }
         guard let data = pasteboard.data(forType: Self.pasteboardType),
-              let items = try? JSONDecoder().decode([AnnotationItem].self, from: data), !items.isEmpty else { return false }
+              let decoded = try? JSONDecoder().decode([AnnotationItem].self, from: data) else { return false }
+        let items = document.pastable(decoded, layersInside: LayerPictures.directory)
+        guard !items.isEmpty else { return false }
         pasteCount += 1
         let step = CGFloat(pasteCount) * 12
         let offset = document.pasteOffset(for: items, step: CGVector(dx: step, dy: step))

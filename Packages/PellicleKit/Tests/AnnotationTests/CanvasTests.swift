@@ -265,7 +265,8 @@ import UniformTypeIdentifiers
         context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
         context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
         context.fill(CGRect(x: 1, y: 0, width: 1, height: 1))
-        let url = try png(context.makeImage()!, in: directory, name: "layer.png")
+        let url = try png(context.makeImage()!, in: directory, name: String(repeating: "c", count: 64) + ".png")
+        LayerImages.allow(directory)
 
         var document = AnnotationDocument(image: base, scale: 1)
         document.items = [AnnotationItem(kind: .image, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 10, y: 4), imageURL: url)]
@@ -370,6 +371,54 @@ import UniformTypeIdentifiers
         let kept = document.keepingLayerImages(inside: folder)
         #expect(kept.items.map(\.kind) == [.image, .rectangle])
         #expect(kept.layerImageURLs == [folder.appendingPathComponent("a.png")])
+    }
+
+    @Test func pastedLayersPointingOutsideTheFolderAreDropped() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Layers", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = String(repeating: "d", count: 64) + ".png"
+        let picture = solid(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1), width: 2, height: 2)
+        let good = try png(picture, in: folder, name: name)
+        let outside = try png(picture, in: root, name: name)
+        let link = folder.appendingPathComponent(String(repeating: "e", count: 64) + ".png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        func layer(_ url: URL?) -> AnnotationItem { AnnotationItem(kind: .image, end: CGPoint(x: 4, y: 4), imageURL: url) }
+        let pasted = [
+            layer(URL(fileURLWithPath: "/etc/hosts")),
+            layer(URL(fileURLWithPath: folder.path + "/../" + name)),
+            layer(link),
+            layer(good),
+            AnnotationItem(kind: .rectangle, end: CGPoint(x: 4, y: 4)),
+        ]
+        let document = AnnotationDocument(size: CGSize(width: 10, height: 10))
+        let kept = document.pastable(pasted, layersInside: folder)
+        #expect(kept.map(\.kind) == [.image, .rectangle])
+        #expect(kept.first?.imageURL == good)
+    }
+
+    @Test func layerLoaderReadsOnlyKeptPicturesInsideAllowedFolders() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Layers", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        LayerImages.allow(folder)
+        let picture = solid(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), width: 3, height: 3)
+        let name = String(repeating: "1", count: 64) + ".png"
+        let good = try png(picture, in: folder, name: name)
+        let outside = try png(picture, in: root, name: String(repeating: "2", count: 64) + ".png")
+        let link = folder.appendingPathComponent(String(repeating: "3", count: 64) + ".png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let misnamed = try png(picture, in: folder, name: "hosts.png")
+
+        #expect(LayerImages.image(at: good)?.width == 3)
+        #expect(LayerImages.image(at: outside) == nil)
+        #expect(LayerImages.image(at: link) == nil)
+        #expect(LayerImages.image(at: URL(fileURLWithPath: folder.path + "/../" + outside.lastPathComponent)) == nil)
+        #expect(LayerImages.image(at: misnamed) == nil)
+        #expect(LayerImages.image(at: URL(fileURLWithPath: "/etc/hosts")) == nil)
     }
 
     @Test func packageCarriesLayerPictures() throws {

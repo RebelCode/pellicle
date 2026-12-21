@@ -20,12 +20,45 @@ public enum LayerImages {
         }
     }
 
+    private final class Folders: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [URL] = []
+        var all: [URL] { lock.withLock { list } }
+        func add(_ url: URL) { lock.withLock { if !list.contains(url) { list.append(url) } } }
+    }
+
     private static let cache = Cache()
+    private static let folders = Folders()
     /// The most pixels a layer may have, so a file claiming more than it holds can't make the editor allocate it.
     public static let maxPixels = 1 << 26
 
-    public static func image(at url: URL) -> CGImage? {
+    /// Lets layers load from directory. Nothing outside a folder named here is ever read as a layer.
+    public static func allow(_ directory: URL) {
+        guard directory.isFileURL else { return }
+        folders.add(directory.standardizedFileURL.resolvingSymlinksInPath())
+    }
+
+    /// The file a layer URL stands for once links and dot segments are resolved, or nil when that isn't a kept
+    /// layer picture: inside an allowed folder, named by its digest, a plain file and no bigger than a packaged layer.
+    public static func resolvedFile(for url: URL) -> URL? {
         guard url.isFileURL else { return nil }
+        let file = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard isLayerFileName(file.lastPathComponent),
+              folders.all.contains(where: { BeautifyBackdrop.isPicture(file, inside: $0) }),
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let bytes = values.fileSize, bytes > 0, bytes <= PellicleDocumentPackage.maxLayerBytes else { return nil }
+        return file
+    }
+
+    static func isLayerFileName(_ name: String) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[1] == "png", parts[0].count == 64 else { return false }
+        return parts[0].allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    public static func image(at url: URL) -> CGImage? {
+        guard let url = resolvedFile(for: url) else { return nil }
         return cache.image(for: url) {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0,
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

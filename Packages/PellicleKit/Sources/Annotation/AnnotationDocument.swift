@@ -408,6 +408,14 @@ public struct AnnotationDocument: Codable, Sendable, Equatable {
         return document
     }
 
+    /// Items from the pasteboard, checked the way a loaded document is: values clamped and any image layer that
+    /// points outside directory dropped, so a crafted pasteboard can't make the editor read a file elsewhere.
+    public func pastable(_ items: [AnnotationItem], layersInside directory: URL) -> [AnnotationItem] {
+        var document = self
+        document.items = items
+        return document.sanitized().keepingLayerImages(inside: directory).items
+    }
+
     /// The pictures the image layers show, each once, in stacking order.
     public var layerImageURLs: [URL] {
         var seen = Set<URL>()

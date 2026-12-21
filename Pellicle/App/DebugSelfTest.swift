@@ -997,6 +997,24 @@ enum DebugSelfTest {
         model.removeSavedColor(teal)
         check("saved colours", stored == before + [teal] && SettingsStore.shared.savedAnnotationColors == before, "stored \(stored.count)")
 
+        // A crafted pasteboard can't point a layer at a file outside Pellicle's layer folder.
+        let crafted = [
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: URL(fileURLWithPath: "/etc/hosts")),
+            AnnotationItem(kind: .image, end: CGPoint(x: 40, y: 40), imageURL: LayerPictures.directory.appendingPathComponent("../../x.png")),
+            AnnotationItem(kind: .rectangle, end: CGPoint(x: 40, y: 40)),
+        ]
+        let craftedBoard = NSPasteboard(name: NSPasteboard.Name("Pellicle-selftest-\(UUID().uuidString)"))
+        craftedBoard.clearContents()
+        if let data = try? JSONEncoder().encode(crafted) { craftedBoard.setData(data, forType: EditorModel.pasteboardType) }
+        let ownBoard = model.pasteboard
+        model.pasteboard = craftedBoard
+        let countBefore = model.document.items.count
+        let pasted = model.paste()
+        let added = model.document.items.suffix(model.document.items.count - countBefore)
+        check("crafted paste drops outside layers", pasted && added.map(\.kind) == [.rectangle], "added \(added.map(\.kind))")
+        model.pasteboard = ownBoard
+        craftedBoard.releaseGlobally()
+
         editor.window?.close()
     }
 
