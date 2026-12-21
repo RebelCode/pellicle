@@ -13,6 +13,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     let model: EditorModel
     let canvas: EditorCanvasView
+    private var pinRefresh: Task<Void, Never>?
     #if DEBUG
     /// Stands in for the key window in self-tests, which run with Pellicle inactive.
     static weak var debugFrontmost: EditorWindowController?
@@ -119,6 +120,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             saveAs: { [weak self] in self?.saveAs() },
             saveDocument: { [weak self] in self?.saveAsDocument() },
             done: { [weak self] in self?.done() },
+            pin: { [weak self] in self?.pinImage() },
             fileForDragging: { [weak self] in self?.fileForDragging() },
             print: { [weak self] in self?.printImage() },
             zoom: { [weak self] command in self?.canvas.perform(command) },
@@ -148,6 +150,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
                 guard let self else { return }
                 self.window?.subtitle = Self.subtitle(for: self.model)
                 self.window?.isDocumentEdited = self.model.hasUnexportedChanges
+                self.schedulePinRefresh()
                 self.observeDocument()
             }
         }
@@ -279,6 +282,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             canvas.perform(.actualSize)
         case ([.command, .option], "i"):
             withAnimation(.snappy(duration: 0.22)) { model.sidebar = model.sidebar == .inspector ? nil : .inspector }
+        case ([.command, .option], "p"):
+            pinImage()
         case ([.command], "w"):
             window?.performClose(nil)
         case ([.command], "\r"):
@@ -302,6 +307,25 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         EditableDocuments.shared.save(model.document, rendered: rendered, baseImage: model.baseImage, for: model.capture)
         window?.isDocumentEdited = false
         return capture
+    }
+
+    /// Pins the image as it stands. The pin keeps following this editor: every edit shows on it as you make it.
+    func pinImage() {
+        guard let exported = exportCapture(), let image = exported.image else { return }
+        var capture = Capture(id: model.capture.id, kind: .image(image, scale: exported.scale), sourceRect: model.document.isPlain ? model.capture.sourceRect : nil, createdAt: model.capture.createdAt)
+        capture.isWindow = model.capture.isWindow
+        PinController.shared.pinOrUpdate(capture: capture)
+    }
+
+    /// Renders the document onto this capture's pins a moment after the last change, so they follow along.
+    private func schedulePinRefresh() {
+        pinRefresh?.cancel()
+        guard PinController.shared.hasPin(for: model.capture.id) else { return }
+        pinRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self, let image = model.exportImage() else { return }
+            PinController.shared.updatePins(for: model.capture.id, image: image, scale: model.document.scale)
+        }
     }
 
     func copyImage() {
@@ -445,6 +469,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     func windowWillClose(_ notification: Notification) {
         canvas.endTextEditing()
+        pinRefresh?.cancel()
+        // Closing without saving takes the live edits back off the pins, to what was last handed out.
+        if model.hasUnexportedChanges, PinController.shared.hasPin(for: model.capture.id) {
+            let kept = model.exportedDocument
+            if let image = AnnotationRenderer.render(kept, baseImage: model.baseImage) {
+                PinController.shared.updatePins(for: model.capture.id, image: image, scale: kept.scale)
+            }
+        }
         model.colorPanelTarget = nil
         Self.openControllers.removeAll { $0 === self }
         if Self.openControllers.isEmpty { ColorPanelBridge.shared.disconnect() }

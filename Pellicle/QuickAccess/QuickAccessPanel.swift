@@ -12,6 +12,7 @@ final class QuickAccessPanel: NSPanel {
     var onConvertToGIF: (() -> Void)?
     var onCancelConversion: (() -> Void)?
     var onCloseAll: (() -> Void)?
+    var onSaveAll: (() -> Void)?
     /// Where the controller placed the card; a swipe moves the window away from it and back.
     var restingFrame = NSRect.zero
 
@@ -24,6 +25,8 @@ final class QuickAccessPanel: NSPanel {
     private var swipe = SwipeState()
     private var quickLookActivatedApp = false
     var isBusy = false
+    /// Hidden with Show or Hide Thumbnails: off screen, still in the stack, its auto-close waiting.
+    private(set) var isConcealed = false
 
     /// The card's capture, including a file it was saved to and the GIF once converted.
     var capture: Capture { cardView.capture }
@@ -114,7 +117,45 @@ final class QuickAccessPanel: NSPanel {
         scheduleAutoClose()
     }
 
+    func setNewest(_ newest: Bool, animated: Bool) {
+        cardView.setNewest(newest, animated: animated)
+    }
+
+    /// Saves the card for Save All, returning where it went, or nil when it couldn't be saved.
+    func saveForSaveAll() -> URL? {
+        cardView.saveForSaveAll()
+    }
+
+    func conceal() {
+        guard !isConcealed, !isDismissing else { return }
+        isConcealed = true
+        autoCloseTask?.cancel()
+        returnKeyboard()
+        cardView.endHover()
+        orderOut(nil)
+    }
+
+    func reveal() {
+        guard isConcealed, !isDismissing else { return }
+        isConcealed = false
+        setFrame(restingFrame == .zero ? frame : restingFrame, display: false)
+        alphaValue = 0
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = reduceMotion ? 0.15 : 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+        }
+        scheduleAutoClose()
+    }
+
     override var canBecomeKey: Bool { true }
+
+    /// The card stays inside the visible frame on its own; only its transparent shadow margin may reach under
+    /// the menu bar, so AppKit mustn't push a top-corner card down to keep the whole window clear of it.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 
     // MARK: Keyboard
 
@@ -178,7 +219,7 @@ final class QuickAccessPanel: NSPanel {
     var isSwiping: Bool { swipe.isTracking && swipe.isHorizontal == true }
 
     private var edgeDirection: CGFloat {
-        SettingsStore.shared.quickAccessCorner == .bottomLeft ? -1 : 1
+        SettingsStore.shared.quickAccessCorner.isLeft ? -1 : 1
     }
 
     /// Two-finger swipes on a trackpad: towards the screen edge closes the card, away from it saves.
@@ -262,7 +303,7 @@ final class QuickAccessPanel: NSPanel {
     func slideIn(from corner: QuickAccessCorner) {
         let target = restingFrame == .zero ? frame : restingFrame
         let shift = reduceMotion ? 0 : cardSize.width * 0.5 + Self.shadowPadding
-        setFrame(target.offsetBy(dx: corner == .bottomLeft ? -shift : shift, dy: 0), display: false)
+        setFrame(target.offsetBy(dx: corner.isLeft ? -shift : shift, dy: 0), display: false)
         alphaValue = 0
         orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
@@ -293,6 +334,7 @@ final class QuickAccessPanel: NSPanel {
     }
 
     private func finishDismiss(notify: Bool, restorable: Bool) {
+        isConcealed = false
         orderOut(nil)
         if notify { onDismiss?(restorable) }
     }
@@ -303,7 +345,7 @@ final class QuickAccessPanel: NSPanel {
         guard seconds > 0 else { return }
         autoCloseTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, !isConcealed else { return }
             if cardView.isHovering || cardView.isConverting || isBusy || isSwiping {
                 scheduleAutoClose()
             } else {
@@ -356,6 +398,9 @@ final class QuickAccessPanel: NSPanel {
     }
 
     var debugMenuTitles: [String] { cardView.debugMenuTitles }
+    var debugIsNewest: Bool { cardView.isNewest }
+
+    func debugMenuItem(_ title: String) -> NSMenuItem? { cardView.debugMenuItem(title) }
     #endif
 }
 

@@ -57,6 +57,7 @@ final class EditableDocuments {
             guard session.removeValue(forKey: id) != nil || HistoryStore.shared.record(for: id)?.editedAt != nil else { return }
             HistoryStore.shared.storeDocument(nil, preview: baseImage, for: id)
             QuickAccessController.shared.updateClosedCard(id, image: baseImage, scale: document.scale)
+            PinController.shared.updatePins(for: id, image: baseImage, scale: document.scale)
             return
         }
         guard lastSaved[id] != document else { return }
@@ -71,6 +72,7 @@ final class EditableDocuments {
             Logger.pellicle.error("Couldn't encode annotations: \(error.localizedDescription, privacy: .public)")
         }
         QuickAccessController.shared.updateClosedCard(id, image: rendered, scale: document.scale)
+        PinController.shared.updatePins(for: id, image: rendered, scale: document.scale)
     }
 
     /// Writes a .pellicle package. The file is made to be shared, so no path on this Mac goes into it: the original

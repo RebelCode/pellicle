@@ -97,6 +97,7 @@ public enum QuickAccessSwipe {
 
 public enum QuickAccessCommand: Equatable, Sendable {
     case copy
+    case copyText
     case save
     case saveAs
     case annotate
@@ -114,6 +115,7 @@ public enum QuickAccessCommand: Equatable, Sendable {
         guard command else { return nil }
         switch characters.lowercased() {
         case "c" where !shift: return .copy
+        case "t" where !shift: return .copyText
         case "s": return shift ? .saveAs : .save
         case "e" where !shift: return .annotate
         case "p" where !shift: return .pin

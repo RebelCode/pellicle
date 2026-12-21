@@ -152,6 +152,7 @@ enum URLRouter {
             runOCR(file: fileURL("file"), out: fileURL("out"))
         case "debug/pin":
             guard let capture = loadCapture(fileURL("file")) else { return }
+            if value("border") == "0" { SettingsStore.shared.pinShowsBorder = false }
             PinController.shared.pin(capture: capture, sendToBack: true)
             PinController.shared.applyDebug(
                 scale: value("scale").flatMap(Double.init), opacity: value("opacity").flatMap(Double.init),
