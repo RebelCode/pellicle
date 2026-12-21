@@ -13,9 +13,10 @@ enum GIFConverter {
 
     /// Samples the video at fps and writes a looping GIF, from the whole clip or only the seconds in range.
     /// Progress runs from 0 to 1. Cancelling the task stops it and removes the partial file.
+    /// A pipeline composites each frame, at its own output size, before it's written.
     @concurrent
     static func convert(
-        video: URL, to gif: URL, fps: Int, maxWidth: Int, range: ClosedRange<Double>? = nil,
+        video: URL, to gif: URL, fps: Int, maxWidth: Int, range: ClosedRange<Double>? = nil, pipeline: VideoFramePipeline? = nil,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         let asset = AVURLAsset(url: video)
@@ -30,7 +31,10 @@ enum GIFConverter {
         let tolerance = CMTime(seconds: 0.5 / Double(fps), preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
-        if maxWidth > 0 {
+        if let pipeline, let track = try await asset.loadTracks(withMediaType: .video).first {
+            let nominal = Double(try await track.load(.nominalFrameRate))
+            generator.videoComposition = try await pipeline.composition(for: asset, frameRate: nominal > 0 ? nominal : 60)
+        } else if maxWidth > 0 {
             generator.maximumSize = CGSize(width: maxWidth, height: 16_384)
         }
 

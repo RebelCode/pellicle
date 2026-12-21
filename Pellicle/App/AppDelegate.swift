@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HistoryStore.shared.load()
         Task { await RecordingRecovery.recoverAll() }
         OnboardingWindowController.showIfNeeded()
+        Updater.shared.start()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

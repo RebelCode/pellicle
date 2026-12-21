@@ -1,4 +1,5 @@
 #if DEBUG
+import Annotation
 import AppKit
 import Naming
 import OSLog
@@ -8,6 +9,7 @@ enum VideoEditorDebug {
     static let parameters = [
         "seconds", "w", "h", "audio", "appearance", "format", "codec", "quality", "short", "gifFPS", "gifWidth",
         "muted", "volume", "in", "out", "at", "size", "rate", "drag", "exporting", "options", "export", "cancelAfter",
+        "backdrop", "bg", "padding", "radius", "shadow", "aspect", "panel",
     ]
 
     /// export names the file to write; out is the window-free counterpart of the trim end, so it can't double as the path.
@@ -58,9 +60,34 @@ enum VideoEditorDebug {
         if let width = value("gifWidth").flatMap(Int.init) { model.gifWidth = width }
         if value("muted") == "1" { model.isMuted = true }
         if let volume = value("volume").flatMap(Float.init) { model.volume = volume }
+        configureBackdrop(model, value: value)
         if let start = value("in").flatMap(Double.init) { model.setTrimStart(start * model.duration) }
         if let end = value("out").flatMap(Double.init) { model.setTrimEnd(end * model.duration) }
         model.seek(to: model.trim.clamp((value("at").flatMap(Double.init) ?? 0) * model.duration))
+    }
+
+    /// backdrop=1 or any backdrop field turns it on; bg is gradient:N, solid:N, wallpaper:id or balanced.
+    private static func configureBackdrop(_ model: VideoEditorModel, value: (String) -> String?) {
+        var style = model.backdrop
+        if let spec = value("bg") {
+            let parts = spec.split(separator: ":").map(String.init)
+            let index = parts.count == 2 ? Int(parts[1]) : nil
+            switch parts.first ?? "" {
+            case "balanced": style.background = .balanced
+            case "wallpaper" where parts.count == 2: style.background = .wallpaper(parts[1])
+            case "gradient": if let index, BeautifyStyle.gradients.indices.contains(index) { style.background = BeautifyStyle.gradients[index] }
+            case "solid": if let index, BeautifyStyle.solids.indices.contains(index) { style.background = BeautifyStyle.solids[index] }
+            default: break
+            }
+        }
+        if let padding = value("padding").flatMap(Double.init) { style.padding = padding }
+        if let radius = value("radius").flatMap(Double.init) { style.cornerRadius = radius }
+        if let shadow = value("shadow") { style.shadow = shadow == "1" }
+        if let aspect = value("aspect").flatMap(BeautifyStyle.Aspect.init) { style.aspect = aspect }
+        let touched = ["backdrop", "bg", "padding", "radius", "shadow", "aspect"].contains { value($0) != nil }
+        if touched { style.enabled = value("backdrop") != "0" }
+        model.backdrop = style
+        if value("panel") == "1" { model.showsBackdropPanel = true }
     }
 
     private static func show(url: URL, value: (String) -> String?) async {
