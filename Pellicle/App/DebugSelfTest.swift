@@ -48,6 +48,7 @@ enum DebugSelfTest {
             case "record-mic-warning": await recordMicWarning()
             case "record-camera-full": await recordCameraFullFrame()
             case "record-recover": await recordRecover()
+            case "record-finalize": await recordFinalize(out: options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "record-recover-dir": await recordRecoverFolder(options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "qao-pins": await quickAccessAndPins()
             case "extras": await extras()

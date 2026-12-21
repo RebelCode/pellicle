@@ -51,8 +51,7 @@ enum RecordingRecovery {
     private static func rebuild(_ movie: URL, named name: String) async -> URL? {
         let asset = AVURLAsset(url: movie)
         guard let duration = try? await asset.load(.duration), duration.seconds > 0,
-              let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty,
-              let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else { return nil }
+              let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return nil }
         let folder = RecordingController.recordingsDirectory
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -61,7 +60,7 @@ enum RecordingRecovery {
                 FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
             }
             let destination = folder.appendingPathComponent(unique)
-            try await export.export(to: destination, as: .mp4)
+            try await MovieRemux.standardize(movie, to: destination)
             Logger.pellicle.info("Recovered \(String(format: "%.1f", duration.seconds), privacy: .public)s into \(destination.lastPathComponent, privacy: .public)")
             return destination
         } catch {
