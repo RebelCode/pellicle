@@ -17,13 +17,13 @@ struct SettingsBackupTests {
         "hasCompletedOnboarding": true,
         "allowURLAutomation": true,
         "historyTextSearch": false,
-        "saveFolder": "/Users/someone/Desktop",
+        "saveFolder": "/Volumes/Data/someone/Desktop",
     ]
 
     @Test func roundTripKeepsChoicesAndDropsTheRest() throws {
         let png = Data([0x89, 0x50, 0x4E, 0x47])
         let data = try SettingsBackup.encode(.init(
-            preferences: domain, pictures: ["A1.png": png], saveFolder: "/Users/someone/Pictures", appVersion: "1.2", exportedAt: Date(timeIntervalSince1970: 0)
+            preferences: domain, pictures: ["A1.png": png], saveFolder: "/Volumes/Data/someone/Pictures", appVersion: "1.2", exportedAt: Date(timeIntervalSince1970: 0)
         ))
         let contents = try SettingsBackup.decode(data)
         #expect(Set(contents.preferences.keys) == ["imageFormat", "historyLimit", "playSound", "beautifyPresets", "KeyboardShortcuts_captureArea", "KeyboardShortcuts_selfTimer"])
@@ -31,7 +31,7 @@ struct SettingsBackupTests {
         #expect(contents.preferences["historyLimit"] as? Int == 250)
         #expect(contents.preferences["playSound"] as? Bool == false)
         #expect(contents.pictures == ["A1.png": png])
-        #expect(contents.saveFolder == "/Users/someone/Pictures")
+        #expect(contents.saveFolder == "/Volumes/Data/someone/Pictures")
         #expect(contents.appVersion == "1.2")
         #expect(contents.exportedAt == Date(timeIntervalSince1970: 0))
     }
@@ -57,7 +57,7 @@ struct SettingsBackupTests {
     }
 
     @Test func implausibleSaveFoldersAreDropped() throws {
-        for path in ["relative/path", "/Users/a/../../etc", String(repeating: "/x", count: 600)] {
+        for path in ["relative/path", "/Volumes/Data/a/../../etc", String(repeating: "/x", count: 600)] {
             let root: [String: Any] = ["format": SettingsBackup.format, "version": 1, "preferences": [String: Any](), "saveFolder": path]
             let data = try PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0)
             #expect(try SettingsBackup.decode(data).saveFolder == nil, "\(path.prefix(30))")
