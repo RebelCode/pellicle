@@ -56,7 +56,7 @@ enum URLRouter {
         case "capture-fullscreen": .captureFullscreen
         case "capture-previous": .capturePreviousArea
         case "capture-scrolling": .captureScrolling
-        case "capture-text": .captureText
+        case "capture-text": value("linebreaks") == "join" ? .captureTextWithoutLineBreaks : .captureText
         case "record-screen": .recordScreen
         case "record-gif": .recordGIF
         case "stop-recording": .stopRecording
@@ -229,7 +229,10 @@ enum URLRouter {
             )
         case "debug/hud":
             applyAppearance(value("appearance"))
-            HUD.show(value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6)
+            HUD.show(
+                value("text") ?? "Copied to clipboard", symbol: value("symbol"), duration: value("seconds").flatMap(Double.init) ?? 1.6,
+                action: value("action").map { HUD.Action(title: $0) {} }
+            )
         case "debug/name-prompt":
             applyAppearance(value("appearance"))
             let image = loadCapture(fileURL("file"))?.image
@@ -463,6 +466,41 @@ enum URLRouter {
         let model = editor.model
         if value("demo") == "1" { model.document = EditorDemo.document(from: model.document) }
         if value("demo") == "styles" { model.document = EditorDemo.styles(from: model.document) }
+        if value("demo") == "text" { model.document = EditorDemo.textStyles(from: model.document) }
+        if value("filter") == "secure" {
+            model.filterMode = .secure
+            var document = model.document
+            for index in document.items.indices where document.items[index].kind == .pixelate || document.items[index].kind == .blur {
+                document.items[index].filterMode = .secure
+                document.items[index].noiseSeed = AnnotationItem.makeNoiseSeed()
+            }
+            model.document = document
+        }
+        if let percent = value("resize").flatMap(Int.init) { model.setOutputScale(ImageResize.scale(percent: percent)) }
+        if value("resizePanel") == "1" {
+            Task {
+                try? await Task.sleep(for: .seconds(0.6))
+                model.showsResize = true
+            }
+        }
+        if value("fit") == "1" {
+            // Fitted highlights over two wide lines of text the image has.
+            let skip = value("fitSkip").flatMap(Int.init) ?? 0
+            Task {
+                await model.debugFinishAnalysis()
+                let lines = (model.textLines ?? []).filter { $0.width > 90 }.sorted { $0.minY < $1.minY }.dropFirst(skip).prefix(2)
+                var document = model.document
+                for line in lines {
+                    let stroke = [CGPoint(x: line.minX + 4, y: line.midY + 3), CGPoint(x: line.maxX - 4, y: line.midY + 3)]
+                    guard let fit = TextLineFit.fit(stroke, width: 18, lines: model.textLines ?? []) else { continue }
+                    document.items.append(AnnotationItem(kind: .highlighter, points: fit.points, color: PaletteColor.presets[2].color, lineWidth: 4, bandHeight: fit.height))
+                }
+                model.document = document
+            }
+        }
+        if let guide = value("cropGuide")?.split(separator: ",").compactMap({ Double($0) }), guide.count == 2 {
+            editor.canvas.debugShowCropGuide(x: guide[0] >= 0 ? guide[0] : nil, y: guide[1] >= 0 ? guide[1] : nil)
+        }
         if let recent = value("recent") {
             model.recentColors = recent.split(separator: ",").compactMap { UInt32($0, radix: 16).map { RGBAColor(hex: $0) } }
         }

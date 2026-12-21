@@ -64,6 +64,8 @@ final class SettingsStore {
     var confirmSelectionOnRelease: Bool { didSet { defaults.set(confirmSelectionOnRelease, forKey: "confirmSelectionOnRelease") } }
     /// Screenshots and text capture are cut from the frame taken when the overlay opens, so menus and hover states stay.
     var freezeScreen: Bool { didSet { defaults.set(freezeScreen, forKey: "freezeScreen") } }
+    /// Links in captured text paste as links, and a capture that's only a link offers to open it.
+    var textCaptureDetectsLinks: Bool { didSet { defaults.set(textCaptureDetectsLinks, forKey: "textCaptureDetectsLinks") } }
 
     var quickAccessCorner: QuickAccessCorner { didSet { defaults.set(quickAccessCorner.rawValue, forKey: "quickAccessCorner") } }
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
@@ -206,6 +208,7 @@ final class SettingsStore {
         playSound = bool("playSound", true)
         confirmSelectionOnRelease = bool("confirmSelectionOnRelease", true)
         freezeScreen = bool("freezeScreen", true)
+        textCaptureDetectsLinks = bool("textCaptureDetectsLinks", true)
         quickAccessCorner = defaults.string(forKey: "quickAccessCorner").flatMap(QuickAccessCorner.init) ?? .bottomLeft
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         hasCompletedOnboarding = bool("hasCompletedOnboarding", false)

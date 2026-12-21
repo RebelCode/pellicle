@@ -31,7 +31,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             if group != .capture { menu.addItem(.separator()) }
             menu.addItem(.sectionHeader(title: group.title))
             // Pause lives in the recording menu the status item swaps in while a recording runs.
-            for binding in Hotkeys.bindings(in: group) where binding.name != .selfTimer && binding.name != .pauseRecording {
+            for binding in Hotkeys.bindings(in: group) where binding.name != .selfTimer && binding.name != .pauseRecording
+                && binding.name != .captureTextWithoutLineBreaks {
                 let item = menuItem(title: binding.title) {
                     AppCoordinator.shared.perform(binding.action, userInitiated: true)
                 }

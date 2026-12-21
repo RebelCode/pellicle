@@ -256,7 +256,7 @@ enum Canvas {
         try make(width: width, height: height) { x, _ in x % 2 == 0 ? 255 : 0 }
     }
 
-    private static func make(width: Int, height: Int, gray: (Int, Int) -> UInt8) throws -> CGImage {
+    static func make(width: Int, height: Int, gray: (Int, Int) -> UInt8) throws -> CGImage {
         var bytes = [UInt8]()
         bytes.reserveCapacity(width * height * 4)
         for y in 0..<height {

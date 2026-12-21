@@ -54,7 +54,7 @@ extension EditorTool {
         case .counter: "Each click places the next number"
         case .spotlight: "Dims everything outside the box"
         case .blackout: "Covers the area with a solid box"
-        case .crop: "Return applies, Esc cancels"
+        case .crop: "Edges snap to the image, hold ⌘ to drag freely"
         case .text, .pen, .pixelate, .blur: nil
         }
     }
@@ -198,8 +198,113 @@ struct EditorToolsBar: View {
                         .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
                 }
             }
+            Button { model.showsResize.toggle() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                .buttonStyle(BarButtonStyle(isOn: model.showsResize || !model.document.isNativeSize))
+                .help("Resize Image (⌥⌘R)")
+                .accessibilityLabel("Resize Image")
+                .popover(isPresented: $model.showsResize, arrowEdge: .bottom) {
+                    ResizePanel(model: model)
+                }
         }
         .fixedSize()
+    }
+}
+
+/// The export's size, typed in pixels or picked as a percentage; it changes the image that leaves the editor.
+struct ResizePanel: View {
+    @Bindable var model: EditorModel
+    @State private var width = 0
+    @State private var height = 0
+    @State private var keepsAspect = true
+
+    private var base: CGSize { model.framedPixelSize }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.md) {
+            Text("Resize Image")
+                .font(Design.Typography.emphasis.font)
+            HStack(spacing: Design.Space.sm) {
+                field("Width", value: $width) { model.setOutputScale(ImageResize.scale(width: CGFloat($0), base: base, current: model.document.outputScale, keepsAspect: keepsAspect)) }
+                Button { keepsAspect.toggle(); if keepsAspect { relink() } } label: {
+                    Image(systemName: keepsAspect ? "link" : "link.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(keepsAspect ? Color.accentColor : .secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 16)
+                .help(keepsAspect ? "Keeping the proportions" : "Width and height change separately")
+                .accessibilityLabel("Keep proportions")
+                .accessibilityAddTraits(keepsAspect ? .isSelected : [])
+                field("Height", value: $height) { model.setOutputScale(ImageResize.scale(height: CGFloat($0), base: base, current: model.document.outputScale, keepsAspect: keepsAspect)) }
+            }
+            GlyphPicker(
+                values: ImageResize.percentages, selection: ImageResize.percent(of: model.document.outputScale),
+                segmentWidth: nil, title: { "\($0)% of the original size" },
+                select: { model.setOutputScale(ImageResize.scale(percent: $0)); keepsAspect = true }
+            ) { percent in
+                Text("\(percent)%")
+                    .font(Design.Typography.label.font.monospacedDigit())
+            }
+            HStack(spacing: Design.Space.sm) {
+                Text("Original \(Dimensions.pixels(Int(base.width), Int(base.height))) px")
+                    .font(Design.Typography.caption.font)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: Design.Space.md)
+                if model.document.scale > 1 {
+                    Button("1x") {
+                        model.setOutputScale(ImageResize.standardResolution(pixelsPerPoint: model.document.scale))
+                        keepsAspect = true
+                    }
+                    .controlSize(.small)
+                    .help("Standard resolution: one pixel per point, the size it shows at on screen")
+                }
+                Button("Reset") {
+                    model.setOutputScale(CGSize(width: 1, height: 1))
+                    keepsAspect = true
+                }
+                .controlSize(.small)
+                .disabled(model.document.isNativeSize)
+            }
+        }
+        .padding(Design.Space.lg)
+        .frame(width: 284)
+        .onAppear(perform: sync)
+        .onChange(of: model.document.outputScale) { sync() }
+        .onChange(of: base) { sync() }
+    }
+
+    private func field(_ title: String, value: Binding<Int>, commit: @escaping (Int) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(Design.Typography.caption.font)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                TextField(title, value: value, format: .number.grouping(.never))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .font(Design.Typography.body.font.monospacedDigit())
+                    .frame(width: 84)
+                    .onSubmit { commit(value.wrappedValue) }
+                Text("px")
+                    .font(Design.Typography.label.font)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func sync() {
+        let pixels = ImageResize.pixels(base: base, scale: model.document.outputScale)
+        width = Int(pixels.width)
+        height = Int(pixels.height)
+        if ImageResize.percent(of: model.document.outputScale) == nil { keepsAspect = false }
+    }
+
+    /// Linking again brings the height back in proportion to the width.
+    private func relink() {
+        model.setOutputScale(ImageResize.scale(width: CGFloat(width), base: base, current: model.document.outputScale, keepsAspect: true))
     }
 }
 
@@ -390,6 +495,12 @@ private struct OptionsBar: View {
                 model.straightensHighlighter.toggle()
             }
             .help("Level strokes snap to a straight line")
+            OptionChip(title: "Fit to Text", symbol: "arrow.up.and.down.text.horizontal", isOn: model.fitsHighlighterToText) {
+                model.fitsHighlighterToText.toggle()
+                if model.fitsHighlighterToText { model.prepareTextLines() }
+            }
+            .help("A straight stroke over text takes the height of the line under it")
+            .disabled(!model.straightensHighlighter)
         case .blackout:
             divider
             CornerPicker(model: model)
@@ -397,6 +508,8 @@ private struct OptionsBar: View {
         case .pixelate, .blur:
             divider
             CornerPicker(model: model)
+            divider
+            FilterModePicker(model: model, kind: kind)
         case .spotlight:
             CornerPicker(model: model)
             hint("Drag over the part to keep bright.")
@@ -1014,6 +1127,48 @@ private struct TextStylePicker: View {
     }
 }
 
+/// Secure jitters and scrambles what's underneath so it can't be recovered; smooth is the plain filter.
+private struct FilterModePicker: View {
+    @Bindable var model: EditorModel
+    let kind: AnnotationItem.Kind
+
+    var body: some View {
+        GlyphPicker(
+            values: AnnotationItem.FilterMode.allCases, selection: model.filterMode, segmentWidth: nil,
+            title: help, select: model.setFilterMode
+        ) { mode in
+            Label(mode.title, systemImage: mode.symbol)
+                .labelStyle(.titleAndIcon)
+                .font(Design.Typography.label.font)
+                .padding(.horizontal, Design.Space.sm)
+        }
+        .fixedSize()
+    }
+
+    private func help(_ mode: AnnotationItem.FilterMode) -> String {
+        switch mode {
+        case .secure: "Secure: covers the area with a pattern made from its average colour, so the exported image holds nothing of what was there. A Pellicle document keeps the original underneath so you can still edit it."
+        case .smooth: kind == .blur ? "Smooth: a soft blur of what's underneath" : "Smooth: blocks averaged from what's underneath"
+        }
+    }
+}
+
+extension AnnotationItem.FilterMode {
+    var title: String {
+        switch self {
+        case .secure: "Secure"
+        case .smooth: "Smooth"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .secure: "lock.fill"
+        case .smooth: "drop"
+        }
+    }
+}
+
 private struct WeightPicker: View {
     @Bindable var model: EditorModel
 
@@ -1243,6 +1398,25 @@ private struct TextStyleGlyph: View {
                 LetterShape().fill()
             }
             .frame(width: 14, height: 14)
+        case .marker:
+            ZStack {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(.foreground.opacity(0.38))
+                    .frame(width: 20, height: 9)
+                    .offset(y: 2)
+                LetterShape(size: 12).fill()
+            }
+            .frame(width: 20, height: 15)
+        case .boxed:
+            RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous)
+                .strokeBorder(lineWidth: 1.4)
+                .frame(width: 20, height: 15)
+                .overlay(LetterShape(size: 10).fill().frame(width: 12, height: 12))
+        case .caption:
+            RoundedRectangle(cornerRadius: Design.Radius.xs, style: .continuous)
+                .fill(.foreground.opacity(0.3))
+                .frame(width: 20, height: 15)
+                .overlay(LetterShape(size: 10).fill().frame(width: 12, height: 12))
         }
     }
 }
@@ -1308,6 +1482,9 @@ extension AnnotationItem.TextStyle {
         case .outlined: "Outlined"
         case .pill: "Label"
         case .shadowed: "Shadow"
+        case .marker: "Marker"
+        case .boxed: "Box"
+        case .caption: "Caption"
         }
     }
 }
