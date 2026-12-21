@@ -2344,6 +2344,13 @@ enum DebugSelfTest {
         guard let record = await waitFor(5, { store.record(for: capture.id) }) else { return check("history record", false, "never appeared") }
         let documentURL = store.documentURL(for: record.id)
         let plainThumbnail = try? Data(contentsOf: store.thumbnailURL(for: record))
+        let plainShare = store.fileForDragging(record)
+        let expectedName = OutputService.shared.baseName(createdAt: record.createdAt)
+        let storedBytes = (try? Data(contentsOf: store.fileURL(for: record)))?.count
+        check("an unedited capture is shared under its filename, not its History id", plainShare.deletingPathExtension().lastPathComponent == expectedName,
+              "\(plainShare.lastPathComponent) vs \(expectedName)")
+        check("the shared file holds the stored image", (try? Data(contentsOf: plainShare))?.count == storedBytes && storedBytes != nil, "\(storedBytes ?? -1) bytes")
+        check("sharing it again finds the same file", store.fileForDragging(record) == plainShare, "")
 
         func reopen() -> EditorWindowController? {
             guard let latest = store.record(for: record.id), let capture = store.capture(for: latest) else { return nil }

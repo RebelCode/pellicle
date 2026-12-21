@@ -34,7 +34,11 @@ final class OutputService {
 
     /// The template filled in for this capture, with the counter as it stands; saving to the folder moves it on.
     func baseName(for capture: Capture) -> String {
-        settings.expandedFilename(date: capture.createdAt)
+        baseName(createdAt: capture.createdAt)
+    }
+
+    func baseName(createdAt: Date) -> String {
+        settings.expandedFilename(date: createdAt)
     }
 
     /// Writes the capture to url, or to the save folder under `name` or the filename template when url is nil.
