@@ -61,7 +61,7 @@ enum Hotkeys {
         Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
         Binding(title: "Pause or Resume Recording", name: .pauseRecording, action: .togglePauseRecording, group: .record),
-        Binding(title: "Camera Fills the Area or Not", name: .toggleCameraFullFrame, action: .toggleCameraFullFrame, group: .record),
+        Binding(title: "Switch Camera to Full Frame or Bubble", name: .toggleCameraFullFrame, action: .toggleCameraFullFrame, group: .record),
         Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),
         Binding(title: "Show or Hide Pins", name: .togglePins, action: .togglePins, group: .pins),
         Binding(title: "Close All Pins", name: .closeAllPins, action: .closeAllPins, group: .pins),

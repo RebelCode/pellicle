@@ -58,6 +58,8 @@ extension DebugSelfTest {
         check("dimming can be turned off", frame.debugDimOpacity == 0, "dim opacity \(frame.debugDimOpacity)")
         settings.recordingDimWhilePaused = true
         frame.orderOut(nil)
+        // The controls bar fades out after a stop, so give it the moment the other suites give it.
+        _ = await waitFor(2) { strayRecordingWindows().isEmpty ? true : nil }
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }
 

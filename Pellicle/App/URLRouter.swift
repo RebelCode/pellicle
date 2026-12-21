@@ -98,6 +98,22 @@ enum URLRouter {
             if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
             if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+            if value("scroll") == "end" {
+                // Long panes run past the window; this shows their last rows for screenshots.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    func scrollViews(in view: NSView) -> [NSScrollView] {
+                        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews(in:))
+                    }
+                    for window in NSApp.windows where window.isVisible {
+                        for scroll in scrollViews(in: window.contentView ?? NSView()) {
+                            guard let document = scroll.documentView else { continue }
+                            let bottom = document.isFlipped ? max(0, document.bounds.height - scroll.contentView.bounds.height) : 0
+                            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+                            scroll.reflectScrolledClipView(scroll.contentView)
+                        }
+                    }
+                }
+            }
         case "debug/menu":
             let seed = fileURL("seed")
             seedHistory(directory: seed, show: false)
