@@ -45,6 +45,7 @@ enum DebugSelfTest {
             case "modes": await modes()
             case "integrity": await integrity()
             case "freeze": await freeze()
+            case "freeze-live": await freezeLive(directory: options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "motion": await motion()
             case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
             case "canvas": await canvas()
@@ -2177,7 +2178,8 @@ enum DebugSelfTest {
         }
         await pause(0.6)
         check("the overlay covers the display", panel.frame == screen.frame, "\(panel.frame)")
-        guard let snapshot = overlay.snapshots[screen.displayID], overlay.isFrozen else {
+        check("the overlay opens and closes without a window animation", panel.animationBehavior == .none, "\(panel.animationBehavior.rawValue)")
+        guard let snapshot = overlay.shownImage(of: screen.displayID), overlay.isFrozen else {
             overlay.cancel()
             _ = await task.value
             return check("the overlay shows a frozen frame", false, "no snapshot")
@@ -2213,7 +2215,7 @@ enum DebugSelfTest {
     }
 
     /// The overlay's floating chrome and the crosshair through the mouse, in global top-left points, which draw over the frame.
-    private static func chromeRects(_ view: NSView, mouse: CGPoint) -> [CGRect] {
+    static func chromeRects(_ view: NSView, mouse: CGPoint) -> [CGRect] {
         let height = view.bounds.height
         let floating = view.subviews.filter { !$0.isHidden && $0.frame != view.bounds }.map { subview in
             CGRect(x: subview.frame.minX, y: height - subview.frame.maxY, width: subview.frame.width, height: subview.frame.height).insetBy(dx: -12, dy: -12)
