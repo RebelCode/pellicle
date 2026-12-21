@@ -103,8 +103,9 @@ final class KeystrokeMonitor {
     }
 }
 
-/// Keycaps for the latest shortcut, or the text being typed, near the bottom of the recorded area. A click-through
-/// window over the area, so the recording holds it; it fades out shortly after the last press.
+/// Keycaps for the latest shortcut, or the text being typed, at the chosen edge and corner of the recorded area,
+/// dark or light and in three sizes. A click-through window over a band of the area, so the recording holds it;
+/// it fades out shortly after the last press.
 final class KeystrokeOverlayWindow: NSWindow {
     private static let linger: TimeInterval = 1.5
 
@@ -115,12 +116,11 @@ final class KeystrokeOverlayWindow: NSWindow {
     private var feed: KeystrokeFeed
     private var hideTask: Task<Void, Never>?
 
-    init(globalArea: CGRect, mode: KeystrokeFeed.Mode) {
+    init(globalArea: CGRect, mode: KeystrokeFeed.Mode, position: KeystrokePosition = .bottom, size: KeystrokeSize = .medium, style: KeystrokeStyle = .dark) {
         let area = Displays.appKitRect(fromGlobal: globalArea)
-        let scale = min(1, max(0.62, area.width / 960))
-        let height = min(area.height, (132 * scale).rounded())
-        let frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: height)
-        view = KeystrokeView(frame: NSRect(origin: .zero, size: frame.size), scale: scale)
+        let scale = KeystrokeLayout.scale(areaWidth: area.width, size: size)
+        let frame = KeystrokeLayout.band(in: area, scale: scale, position: position)
+        view = KeystrokeView(frame: NSRect(origin: .zero, size: frame.size), scale: scale, position: position, style: style)
         feed = KeystrokeFeed(mode: mode)
         super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         level = .statusBar
@@ -175,22 +175,27 @@ final class KeystrokeOverlayWindow: NSWindow {
 
 private final class KeystrokeView: NSView {
     private let scale: CGFloat
+    private let position: KeystrokePosition
+    private let style: KeystrokeStyle
     private let pill = NSVisualEffectView()
     private let tint = NSView()
     private let row = NSStackView()
 
-    init(frame: NSRect, scale: CGFloat) {
+    init(frame: NSRect, scale: CGFloat, position: KeystrokePosition, style: KeystrokeStyle) {
         self.scale = scale
+        self.position = position
+        self.style = style
         super.init(frame: frame)
         wantsLayer = true
-        // Always dark: the keycaps are part of the recording and have to read over any content.
-        let dark = NSAppearance(named: .darkAqua)!
-        pill.appearance = dark
+        // The style is fixed rather than following the system: the keycaps are part of the recording and have to
+        // read the same over any content, whatever the Mac's appearance was when it was recorded.
+        let appearance = NSAppearance(named: style == .dark ? .darkAqua : .aqua)!
+        pill.appearance = appearance
         Design.Floating.style(pill, cornerRadius: (18 * scale).rounded())
-        pill.layer?.borderColor = Design.Floating.hairlineColor(for: dark).cgColor
+        pill.layer?.borderColor = Design.Floating.hairlineColor(for: appearance).cgColor
         addSubview(pill)
         tint.wantsLayer = true
-        tint.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+        tint.layer?.backgroundColor = style == .dark ? NSColor.black.withAlphaComponent(0.42).cgColor : NSColor.white.withAlphaComponent(0.55).cgColor
         tint.autoresizingMask = [.width, .height]
         pill.addSubview(tint)
         row.orientation = .horizontal
@@ -210,25 +215,27 @@ private final class KeystrokeView: NSView {
         row.arrangedSubviews.forEach { $0.removeFromSuperview() }
         switch display {
         case .keys(let caps, let count):
-            for cap in caps { row.addArrangedSubview(KeycapView(cap, scale: scale)) }
+            for cap in caps { row.addArrangedSubview(KeycapView(cap, scale: scale, style: style)) }
             if count > 1 {
-                let times = label("×\(count)", size: 17, weight: .semibold, color: .white.withAlphaComponent(0.6))
+                let times = label("×\(count)", size: 17, weight: .semibold, color: ink.withAlphaComponent(0.6))
                 row.addArrangedSubview(times)
                 row.setCustomSpacing((10 * scale).rounded(), after: row.arrangedSubviews[row.arrangedSubviews.count - 2])
             }
         case .text(let text):
-            row.addArrangedSubview(label(text, size: 22, weight: .medium, color: .white))
+            row.addArrangedSubview(label(text, size: 22, weight: .medium, color: ink))
         }
         let padding = (10 * scale).rounded()
         let content = row.fittingSize
         let size = NSSize(width: ceil(content.width) + padding * 2 + (isText(display) ? 8 * scale : 0), height: ceil(content.height) + padding * 2)
-        let origin = NSPoint(x: ((bounds.width - size.width) / 2).rounded(), y: (26 * scale).rounded())
         let inset = (16 * scale).rounded()
+        let origin = KeystrokeLayout.origin(pill: size, in: bounds, position: position, edge: (26 * scale).rounded(), inset: inset)
         pill.frame = BubblePlacement.avoiding(NSRect(origin: origin, size: size), obstacle: obstacle, within: bounds.insetBy(dx: inset, dy: 0))
         tint.frame = pill.bounds
         row.frame = NSRect(x: ((size.width - ceil(content.width)) / 2).rounded(), y: padding, width: ceil(content.width), height: ceil(content.height))
         setAccessibilityLabel(row.arrangedSubviews.compactMap { $0.accessibilityLabel() }.joined(separator: " "))
     }
+
+    private var ink: NSColor { style == .dark ? .white : NSColor(white: 0.1, alpha: 1) }
 
     private func isText(_ display: KeystrokeFeed.Display) -> Bool {
         if case .text = display { return true }
@@ -252,7 +259,7 @@ private final class KeystrokeView: NSView {
         fade.fromValue = 0
         fade.toValue = 1
         let rise = CABasicAnimation(keyPath: "transform.translation.y")
-        rise.fromValue = -6 * scale
+        rise.fromValue = (position.isTop ? 6 : -6) * scale
         rise.toValue = 0
         let group = CAAnimationGroup()
         group.animations = [fade, rise]
@@ -273,11 +280,13 @@ private final class KeystrokeView: NSView {
 private final class KeycapView: NSView {
     private let text: String
     private let scale: CGFloat
+    private let style: KeystrokeStyle
     private let font: NSFont
 
-    init(_ text: String, scale: CGFloat) {
+    init(_ text: String, scale: CGFloat, style: KeystrokeStyle) {
         self.text = text
         self.scale = scale
+        self.style = style
         let size = (text.count > 1 ? 17 : 22) * scale
         font = .systemFont(ofSize: size.rounded(), weight: .medium)
         super.init(frame: .zero)
@@ -303,17 +312,20 @@ private final class KeycapView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let radius = (9 * scale).rounded()
         let base = bounds.insetBy(dx: 0.5, dy: 0.5)
-        NSColor(white: 0.08, alpha: 0.9).setFill()
+        let dark = style == .dark
+        NSColor(white: dark ? 0.08 : 0.68, alpha: 0.9).setFill()
         NSBezierPath(roundedRect: base, xRadius: radius, yRadius: radius).fill()
         let face = NSRect(x: base.minX, y: base.minY + depth, width: base.width, height: base.height - depth)
-        let gradient = NSGradient(starting: NSColor(white: 0.34, alpha: 1), ending: NSColor(white: 0.25, alpha: 1))
+        let gradient = dark
+            ? NSGradient(starting: NSColor(white: 0.34, alpha: 1), ending: NSColor(white: 0.25, alpha: 1))
+            : NSGradient(starting: NSColor(white: 1, alpha: 1), ending: NSColor(white: 0.93, alpha: 1))
         gradient?.draw(in: NSBezierPath(roundedRect: face, xRadius: radius, yRadius: radius), angle: -90)
-        NSColor.white.withAlphaComponent(0.16).setStroke()
+        (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.1)).setStroke()
         let rim = NSBezierPath(roundedRect: face.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
         rim.lineWidth = 1
         rim.stroke()
 
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: dark ? NSColor.white : NSColor(white: 0.12, alpha: 1)]
         let width = (text as NSString).size(withAttributes: attributes).width
         let baseline = face.midY - font.capHeight / 2
         (text as NSString).draw(at: NSPoint(x: (face.midX - width / 2).rounded(), y: (baseline + font.descender).rounded()), withAttributes: attributes)

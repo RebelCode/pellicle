@@ -6,7 +6,8 @@ import Recording
 /// The camera in a circle or rounded rectangle inside the recorded area. It's a real window over the area, so the
 /// recording holds it exactly as it looks on screen. Drag it anywhere; it settles inside the edges and remembers
 /// where it was. Hovering shows a small bar for shape and size under it, which is never recorded; a right-click
-/// offers the same choices plus mirroring.
+/// offers the same choices plus mirroring. The camera can also fill the whole area, from the bar, the menu, a
+/// double-click or a shortcut, and go back to its bubble the same way.
 final class CameraBubbleWindow: NSPanel {
     var onChange: (() -> Void)?
     var onTurnOff: (() -> Void)?
@@ -18,6 +19,7 @@ final class CameraBubbleWindow: NSPanel {
     private var bar: CameraBubbleBar?
     private var hoverTimer: Timer?
     private var outsideTicks = 0
+    private(set) var isFullFrame = false
     /// The camera shown; nil shows the debug test pattern.
     let deviceID: String?
 
@@ -39,6 +41,11 @@ final class CameraBubbleWindow: NSPanel {
         bubble.onDragBegan = { [weak self] in self?.hideBar() }
         bubble.onDragEnded = { [weak self] in self?.settle() }
         bubble.menuProvider = { [weak self] in self?.choicesMenu() }
+        bubble.onDoubleClick = { [weak self] in
+            guard let self else { return }
+            setFullFrame(!isFullFrame, animated: true)
+        }
+        bubble.hoverRegion = { [weak self] in self?.hoverRegion() }
         alphaValue = 0
         applySettings(animated: false)
     }
@@ -104,18 +111,36 @@ final class CameraBubbleWindow: NSPanel {
         applySettings(animated: false)
     }
 
-    /// Size, shape, mirroring and position from the settings.
+    /// Fills the recorded area with the camera, or puts it back in its bubble.
+    func setFullFrame(_ on: Bool, animated: Bool) {
+        guard on != isFullFrame else { return }
+        isFullFrame = on
+        bubble.isFullFrame = on
+        hideBar(animated: false)
+        applySettings(animated: animated)
+        onChange?()
+    }
+
+    /// Size, shape, mirroring and position from the settings, or the whole area while it fills it.
     func applySettings(animated: Bool) {
-        let aspect: CGFloat = settings.recordingCameraShape == .circle ? 1 : 4 / 3
-        let preferred: CGFloat = switch settings.recordingCameraSize {
-        case .small: 128
-        case .medium: 184
-        case .large: 256
+        let target: NSRect
+        let radius: CGFloat
+        if isFullFrame {
+            target = area
+            radius = 0
+        } else {
+            let aspect: CGFloat = settings.recordingCameraShape == .circle ? 1 : 4 / 3
+            let preferred: CGFloat = switch settings.recordingCameraSize {
+            case .small: 128
+            case .medium: 184
+            case .large: 256
+            }
+            let height = BubblePlacement.fittedHeight(preferred: preferred, aspect: aspect, area: area.size)
+            let size = CGSize(width: (height * aspect).rounded(), height: height)
+            target = BubblePlacement.frame(size: size, in: area, anchor: settings.recordingCameraAnchor)
+            radius = settings.recordingCameraShape == .circle ? height / 2 : (height * 0.16).rounded()
         }
-        let height = BubblePlacement.fittedHeight(preferred: preferred, aspect: aspect, area: area.size)
-        let size = CGSize(width: (height * aspect).rounded(), height: height)
-        let target = BubblePlacement.frame(size: size, in: area, anchor: settings.recordingCameraAnchor)
-        let radius = settings.recordingCameraShape == .circle ? height / 2 : (height * 0.16).rounded()
+        hasShadow = !isFullFrame
         bubble.mirrored = settings.recordingCameraMirror
         let animate = animated && isVisible && !Motion.reduced
         bubble.setCornerRadius(radius, animated: animate)
@@ -131,8 +156,15 @@ final class CameraBubbleWindow: NSPanel {
             setFrame(target, display: true)
             invalidateShadow()
         }
-        bar?.refresh()
-        if bar?.isVisible == true { bar?.sit(on: target) }
+        bar?.refresh(fullFrame: isFullFrame)
+        if bar?.isVisible == true { bar?.sit(on: target, inside: isFullFrame) }
+    }
+
+    /// Filling the area, the bar answers only to the pointer near the bottom middle, so it stays out of the way.
+    private func hoverRegion() -> NSRect? {
+        guard isFullFrame else { return nil }
+        let width = min(frame.width, 360)
+        return NSRect(x: frame.midX - width / 2, y: frame.minY, width: width, height: min(frame.height, 110))
     }
 
     private func fadeIn() {
@@ -158,11 +190,18 @@ final class CameraBubbleWindow: NSPanel {
             { [weak self] in
                 guard let self else { return }
                 apply(settings)
+                // Shape and size describe the bubble, so choosing one brings the bubble back.
+                isFullFrame = false
+                bubble.isFullFrame = false
                 applySettings(animated: true)
-                bar?.refresh()
                 onChange?()
             }
         }
+        menu.addItem(MenuChoice.item("Fill Recording Area", checked: isFullFrame) { [weak self] in
+            guard let self else { return }
+            setFullFrame(!isFullFrame, animated: true)
+        })
+        menu.addItem(.separator())
         for (shape, title) in [(CameraShape.circle, "Circle"), (.roundedRect, "Rounded Rectangle")] {
             menu.addItem(MenuChoice.item(title, checked: settings.recordingCameraShape == shape, run: change { $0.recordingCameraShape = shape }))
         }
@@ -189,12 +228,17 @@ final class CameraBubbleWindow: NSPanel {
                 self?.onChange?()
             }
             bar.onTurnOff = { [weak self] in self?.onTurnOff?() }
+            bar.onFullFrame = { [weak self] in
+                guard let self else { return }
+                setFullFrame(!isFullFrame, animated: true)
+            }
             self.bar = bar
         }
         guard let bar, !bar.isVisible || bar.alphaValue < 1 else { return }
+        bar.refresh(fullFrame: isFullFrame)
         if bar.parent == nil { addChildWindow(bar, ordered: .above) }
         bar.present()
-        bar.sit(on: frame)
+        bar.sit(on: frame, inside: isFullFrame)
         hoverTimer?.invalidate()
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkHover() }
@@ -205,7 +249,8 @@ final class CameraBubbleWindow: NSPanel {
 
     private func checkHover() {
         let mouse = NSEvent.mouseLocation
-        let inside = frame.insetBy(dx: -6, dy: -6).contains(mouse) || (bar?.frame.insetBy(dx: -6, dy: -6).contains(mouse) ?? false)
+        let region = hoverRegion() ?? frame
+        let inside = region.insetBy(dx: -6, dy: -6).contains(mouse) || (bar?.frame.insetBy(dx: -6, dy: -6).contains(mouse) ?? false)
         outsideTicks = inside ? 0 : outsideTicks + 1
         if outsideTicks >= 3 { hideBar() }
     }
@@ -220,6 +265,8 @@ final class CameraBubbleWindow: NSPanel {
 
     #if DEBUG
     var debugBar: CameraBubbleBar? { bar }
+
+    var debugEdgeOpacity: Float { bubble.debugEdgeOpacity }
 
     func debugShowBar() {
         showBar()
@@ -236,7 +283,25 @@ private final class BubbleView: NSView {
     var onDragBegan: (() -> Void)?
     var onDragEnded: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
+    var onDoubleClick: (() -> Void)?
+    /// Where hovering shows the bar, in screen points; nil is the whole bubble.
+    var hoverRegion: (() -> NSRect?)?
     private(set) var isDragging = false
+
+    /// Filling the area: no edge, and dragging doesn't move it.
+    var isFullFrame = false {
+        didSet {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(Motion.reduced ? 0 : 0.22)
+            edge.opacity = isFullFrame ? 0 : 1
+            CATransaction.commit()
+            if isFullFrame { NSCursor.arrow.set() }
+        }
+    }
+
+    #if DEBUG
+    var debugEdgeOpacity: Float { edge.opacity }
+    #endif
 
     var mirrored = true {
         didSet { applyMirror() }
@@ -365,12 +430,18 @@ private final class BubbleView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        NSCursor.openHand.set()
-        onHover?()
+        if !isFullFrame { NSCursor.openHand.set() }
+        hoverIfInRegion()
     }
 
     override func mouseMoved(with event: NSEvent) {
-        if !isDragging { NSCursor.openHand.set() }
+        if !isDragging && !isFullFrame { NSCursor.openHand.set() }
+        hoverIfInRegion()
+    }
+
+    private func hoverIfInRegion() {
+        if let region = hoverRegion?(), !region.contains(NSEvent.mouseLocation) { return }
+        onHover?()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -378,13 +449,18 @@ private final class BubbleView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
+        if event.clickCount == 2 {
+            dragStart = nil
+            onDoubleClick?()
+            return
+        }
+        guard let window, !isFullFrame else { return }
         dragStart = (NSEvent.mouseLocation, window.frame.origin)
         NSCursor.closedHand.set()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let dragStart, let window else { return }
+        guard let dragStart, let window, !isFullFrame else { return }
         if !isDragging {
             isDragging = true
             onDragBegan?()
@@ -395,7 +471,7 @@ private final class BubbleView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         dragStart = nil
-        NSCursor.openHand.set()
+        if !isFullFrame { NSCursor.openHand.set() }
         guard isDragging else { return }
         isDragging = false
         onDragEnded?()
@@ -403,11 +479,13 @@ private final class BubbleView: NSView {
     }
 }
 
-/// Shape, size and turning the camera off, in a compact bar centred just under the bubble while the pointer
-/// is over it, narrow enough to sit within a medium bubble's width. Mirroring lives in the right-click menu.
+/// Shape, size, filling the area and turning the camera off, in a compact bar centred just under the bubble while
+/// the pointer is over it, narrow enough to sit within a medium bubble's width. Filling the area, the bar keeps only
+/// the way back and the off switch, inside the bottom edge. Mirroring lives in the right-click menu.
 final class CameraBubbleBar: RecordingBarPanel {
     var onChange: (() -> Void)?
     var onTurnOff: (() -> Void)?
+    var onFullFrame: (() -> Void)?
 
     private static let inset = (Design.Bar.compactHeight - Design.ControlHeight.small) / 2
     private static let gap = Design.Space.sm
@@ -415,36 +493,47 @@ final class CameraBubbleBar: RecordingBarPanel {
     private let settings = SettingsStore.shared
     private let shape = BarButton(symbol: "rectangle", help: "Rounded rectangle", size: .small)
     private let size = BarSegmentedControl(titles: ["S", "M", "L"], help: "Camera size", padding: 14)
+    private let fullFrame = BarButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Fill the recording area", size: .small)
     private let off = BarButton(symbol: "video.slash", help: "Turn off camera", size: .small)
+    private let shapeDivider = CameraBubbleBar.separator()
 
     init() {
         super.init(height: Design.Bar.compactHeight, cornerRadius: Design.IconButton.cornerRadius + Self.inset, inset: Self.inset)
-        for (button, action) in [(shape, #selector(shapePressed)), (off, #selector(offPressed))] {
+        for (button, action) in [(shape, #selector(shapePressed)), (fullFrame, #selector(fullFramePressed)), (off, #selector(offPressed))] {
             button.target = self
             button.action = action
         }
         size.target = self
         size.action = #selector(sizeChanged)
-        for view in [shape, size, Self.separator(), off] as [NSView] {
+        for view in [shape, size, shapeDivider, fullFrame, off] as [NSView] {
             stack.addArrangedSubview(view)
         }
         isMovableByWindowBackground = false
         refresh()
     }
 
-    /// Centred under the bubble, or over it when the bubble sits at the bottom of the screen.
-    func sit(on bubble: NSRect) {
+    /// Centred under the bubble, or over it when the bubble sits at the bottom of the screen; `inside` puts it
+    /// within the bubble's bottom edge, for a camera that fills the area.
+    func sit(on bubble: NSRect, inside: Bool = false) {
         relayout()
         let screen = NSScreen.screens.first { $0.frame.intersects(bubble) } ?? NSScreen.main ?? NSScreen.screens[0]
         let visible = screen.visibleFrame
         var origin = NSPoint(x: (bubble.midX - frame.width / 2).rounded(), y: bubble.minY - Self.gap - frame.height)
-        if origin.y < visible.minY + Design.Space.sm { origin.y = bubble.maxY + Self.gap }
+        if inside {
+            origin.y = max(bubble.minY, visible.minY) + Design.Space.md
+        } else if origin.y < visible.minY + Design.Space.sm {
+            origin.y = bubble.maxY + Self.gap
+        }
         origin.x = min(max(origin.x, visible.minX + Design.Space.sm), visible.maxX - frame.width - Design.Space.sm)
         setFrameOrigin(origin)
     }
 
-    /// The shape button shows the shape it switches to.
-    func refresh() {
+    /// The shape button shows the shape it switches to; the full-frame button shows which way it goes.
+    func refresh(fullFrame isFullFrame: Bool = false) {
+        for view in [shape, size, shapeDivider] as [NSView] { view.isHidden = isFullFrame }
+        fullFrame.symbol = isFullFrame ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        fullFrame.toolTip = isFullFrame ? "Back to a bubble" : "Fill the recording area"
+        fullFrame.setAccessibilityLabel(fullFrame.toolTip)
         let circle = settings.recordingCameraShape == .circle
         shape.symbol = circle ? "rectangle" : "circle"
         shape.toolTip = circle ? "Switch to a rounded rectangle" : "Switch to a circle"
@@ -458,6 +547,7 @@ final class CameraBubbleBar: RecordingBarPanel {
 
     @objc private func sizeChanged() { update { $0.recordingCameraSize = CameraSize.allCases[self.size.selectedIndex] } }
     @objc private func offPressed() { onTurnOff?() }
+    @objc private func fullFramePressed() { onFullFrame?() }
 
     private func update(_ change: (SettingsStore) -> Void) {
         change(settings)

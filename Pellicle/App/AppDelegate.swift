@@ -24,8 +24,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OutputService.shared.deleteOldCacheFiles()
         ScreenAccess.shared.refresh()
         HistoryStore.shared.load()
+        Task { await RecordingRecovery.recoverAll() }
         OnboardingWindowController.showIfNeeded()
         Updater.shared.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopCover.shared.set(false)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

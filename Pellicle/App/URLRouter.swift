@@ -32,11 +32,12 @@ enum URLRouter {
                 coordinator.perform(.openSettings, userInitiated: activate)
             }
         default:
-            if let automation = automation(for: route, value: value, file: fileURL("file"), activate: activate) {
-                guard automationAllowed else {
-                    Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
-                    return
-                }
+            // The gate comes first: with automation off nothing in the link is parsed and no file is touched.
+            switch AutomationLink.evaluate(route: route, allowed: automationAllowed, resolve: { automation(for: route, value: value, activate: activate) }) {
+            case .blocked:
+                Logger.pellicle.error("Ignored \(route, privacy: .public): URL automation is off in Settings")
+                return
+            case .resolved(let automation):
                 switch automation {
                 case .action(let action): coordinator.perform(action, userInitiated: activate)
                 case .run(let work): work()
@@ -45,6 +46,8 @@ enum URLRouter {
                     HUD.show("Couldn\u{2019}t follow that link: \(reason)", symbol: "exclamationmark.triangle")
                 }
                 return
+            case .notAutomation:
+                break
             }
             #if DEBUG
             guard trusted else {
@@ -76,7 +79,11 @@ enum URLRouter {
     /// Routes that capture, record or open a file. Links from other apps only reach these with URL automation on.
     /// Capture routes take x, y, width and height in points from the bottom-left corner of a display, display
     /// (1 is the main display) and action (copy, save, annotate or pin), as far as each capture uses them.
-    static func automation(for route: String, value: (String) -> String?, file: URL?, activate: Bool) -> Automation? {
+    static func automation(for route: String, value: (String) -> String?, activate: Bool) -> Automation {
+        /// The link's file after the checks in AutomationFile; nil when the link names none.
+        func file(_ kind: AutomationFile.Kind) -> Result<URL, AutomationFile.Failure>? {
+            value("file").map { AutomationFile.validate($0, kind: kind, fileSystem: fileSystem) }
+        }
         let kind: AutomatedCapture.Kind
         switch route {
         case "capture-area": kind = .area
@@ -89,16 +96,34 @@ enum URLRouter {
             kind = .scrolling(start: AutomationFlag.parse(value("start")) ?? false, autoScroll: AutomationFlag.parse(value("autoscroll")) ?? false)
         case "capture-text":
             let keep = AutomationFlag.parse(value("linebreaks"))
-            if let file { return textFromFile(file, keepLineBreaks: keep) }
-            kind = .text(keepLineBreaks: keep)
+            switch file(.image) {
+            case .success(let url): return textFromFile(url, keepLineBreaks: keep)
+            case .failure(let failure): return .invalid(describe(failure))
+            case nil: kind = .text(keepLineBreaks: keep)
+            }
         case "record-screen": kind = .recording(gif: false)
         case "record-gif": kind = .recording(gif: true)
         case "stop-recording": return .action(.stopRecording)
-        case "annotate", "open-annotate": return .action(.openFile(file))
-        case "pin": return pin(file, activate: activate)
-        case "quick-access", "add-quick-access-overlay": return quickAccess(file)
+        case "annotate", "open-annotate":
+            switch file(.image) {
+            case .success(let url): return .action(.openFile(url))
+            case .failure(let failure): return .invalid(describe(failure))
+            case nil: return .action(.openFile(nil))
+            }
+        case "pin":
+            switch file(.image) {
+            case .success(let url): return pin(url, activate: activate)
+            case .failure(let failure): return .invalid(describe(failure))
+            case nil: return pin(nil, activate: activate)
+            }
+        case "quick-access", "add-quick-access-overlay":
+            switch file(.imageOrMovie) {
+            case .success(let url): return quickAccess(url)
+            case .failure(let failure): return .invalid(describe(failure))
+            case nil: return .invalid("it needs a file")
+            }
         case "restore-recently-closed": return .action(.restoreQuickAccess)
-        default: return nil
+        default: return .invalid("unknown link")
         }
         do {
             var request = AutomatedCapture(kind: kind)
@@ -124,6 +149,19 @@ enum URLRouter {
             return .invalid(describe(failure))
         } catch {
             return .invalid(error.localizedDescription)
+        }
+    }
+
+    /// How file-taking links reach the disk; the self-test swaps in one that records each access.
+    static var fileSystem = AutomationFile.FileSystem.live
+
+    private static func describe(_ failure: AutomationFile.Failure) -> String {
+        switch failure {
+        case .notLocal: "the file has to be on this Mac"
+        case .missing: "the file isn\u{2019}t there"
+        case .notAFile: "that isn\u{2019}t a file"
+        case .wrongType: "Pellicle can\u{2019}t open that kind of file"
+        case .tooLarge: "the file is too large"
         }
     }
 
@@ -158,8 +196,7 @@ enum URLRouter {
     }
 
     /// Puts an image or a video into the Quick Access Overlay as if it had just been taken.
-    private static func quickAccess(_ file: URL?) -> Automation {
-        guard let file else { return .invalid("it needs a file") }
+    private static func quickAccess(_ file: URL) -> Automation {
         let type = (try? file.resourceValues(forKeys: [.contentTypeKey]))?.contentType
         if type?.conforms(to: .movie) == true {
             return .run { QuickAccessController.shared.show(Capture(kind: .video(file, gifURL: nil), fileURL: file)) }
@@ -201,6 +238,16 @@ enum URLRouter {
         case "debug/render-editor":
             renderEditorDocument(file: fileURL("file"), document: fileURL("doc"), demo: value("demo") == "1", out: fileURL("out"))
         case "debug/settings":
+            if value("clicks") == "1" { SettingsStore.shared.recordingHighlightClicks = true }
+            if let parts = value("clickStyle")?.split(separator: ","), parts.count == 4 {
+                SettingsStore.shared.recordingClickStyle = ClickHighlightStyle(
+                    tint: ClickHighlightStyle.Tint(rawValue: String(parts[0])) ?? .accent,
+                    size: ClickHighlightStyle.Size(rawValue: String(parts[1])) ?? .medium,
+                    shape: ClickHighlightStyle.Shape(rawValue: String(parts[2])) ?? .ring,
+                    animated: parts[3] == "1"
+                )
+            }
+            ClickHighlightPreviewView.debugHold = value("clickHold") == "1"
             if value("camera") == "1" { SettingsStore.shared.recordingCamera = true }
             if value("keys") == "1" { SettingsStore.shared.recordingKeystrokes = true }
             if let template = value("template") { SettingsStore.shared.filenameTemplate = template }
@@ -209,8 +256,25 @@ enum URLRouter {
             }
             if value("pin") == "1" { SettingsStore.shared.afterCapturePin = true }
             if let days = value("retention").flatMap(Int.init) { SettingsStore.shared.historyRetention = HistoryRetention(days: days) }
-            SettingsWindowController.debugScroll = value("scroll").flatMap(Double.init)
             SettingsWindowController.show(tab: value("tab").flatMap(SettingsTab.init(name:)), behindOthers: true)
+            if let raw = value("scroll"), let fraction = raw == "end" ? 1 : Double(raw) {
+                // Long panes run past the window; this shows their lower rows for screenshots ("end" or 0 to 1).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    for window in NSApp.windows where window.isVisible {
+                        var pending = window.contentView.map { [$0] } ?? []
+                        var scrolls: [NSScrollView] = []
+                        while let view = pending.popLast() {
+                            if let scroll = view as? NSScrollView { scrolls.append(scroll) } else { pending += view.subviews }
+                        }
+                        for scroll in scrolls {
+                            guard let document = scroll.documentView else { continue }
+                            let range = max(0, document.bounds.height - scroll.contentView.bounds.height)
+                            scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? range * fraction : range * (1 - fraction)))
+                            scroll.reflectScrolledClipView(scroll.contentView)
+                        }
+                    }
+                }
+            }
         case "debug/warning":
             applyAppearance(value("appearance"))
             let alert = Warnings.makeAlert(
@@ -263,6 +327,7 @@ enum URLRouter {
             runOCR(file: fileURL("file"), out: fileURL("out"))
         case "debug/pin":
             guard let capture = loadCapture(fileURL("file")) else { return }
+            if value("border") == "0" { SettingsStore.shared.pinShowsBorder = false }
             PinController.shared.pin(capture: capture, sendToBack: true)
             PinController.shared.applyDebug(
                 scale: value("scale").flatMap(Double.init), opacity: value("opacity").flatMap(Double.init),
@@ -290,6 +355,8 @@ enum URLRouter {
                 rect: CGRect(x: x, y: y, width: w, height: h), seconds: value("seconds").flatMap(Double.init) ?? 3,
                 gif: value("gif") == "1", out: fileURL("out")
             )
+        case "debug/desktop-cover":
+            DesktopCover.shared.set(true)
         case "debug/click-highlight":
             guard let x = value("x").flatMap(Double.init), let y = value("y").flatMap(Double.init),
                   let w = value("w").flatMap(Double.init), let h = value("h").flatMap(Double.init) else { return }
@@ -300,9 +367,15 @@ enum URLRouter {
                 seconds: value("seconds").flatMap(Int.init) ?? 75, rect: rect(value), paused: value("paused") == "1",
                 armed: value("armed"), microphone: value("mic"), systemAudio: value("audio") == "1"
             )
+            if value("micSilent") == "1" { RecordingController.shared.debugWatchSilence(startedSecondsAgo: 10) }
             if let rect = rect(value) {
-                if value("camera") == "test" { DebugRecording.showBubble(rect: rect, hover: false, frame: false) }
-                if let keys = value("keys") { DebugRecording.showKeystrokes(rect: rect, spec: keys, mode: .allKeys) }
+                if value("camera") == "test" { DebugRecording.showBubble(rect: rect, hover: false, frame: false, fullFrame: value("full") == "1") }
+                if let keys = value("keys") {
+                    DebugRecording.showKeystrokes(
+                        rect: rect, spec: keys, mode: .allKeys, position: value("position").flatMap(KeystrokePosition.init) ?? .bottom,
+                        size: value("size").flatMap(KeystrokeSize.init) ?? .medium, style: value("style").flatMap(KeystrokeStyle.init) ?? .dark
+                    )
+                }
             }
         case "debug/countdown":
             guard let rect = rect(value) else { return }
@@ -349,11 +422,15 @@ enum URLRouter {
             if let shape = value("shape").flatMap(CameraShape.init) { settings.recordingCameraShape = shape }
             if let size = value("size").flatMap(CameraSize.init) { settings.recordingCameraSize = size }
             if let mirror = value("mirror") { settings.recordingCameraMirror = mirror == "1" }
-            DebugRecording.showBubble(rect: rect, hover: value("hover") == "1")
+            DebugRecording.showBubble(rect: rect, hover: value("hover") == "1", fullFrame: value("full") == "1")
         case "debug/keystrokes":
             guard let rect = rect(value) else { return }
             applyAppearance(value("appearance"))
-            DebugRecording.showKeystrokes(rect: rect, spec: value("keys") ?? "cmd+shift+4", mode: value("mode").flatMap(KeystrokeFeed.Mode.init) ?? .allKeys)
+            DebugRecording.showKeystrokes(
+                rect: rect, spec: value("keys") ?? "cmd+shift+4", mode: value("mode").flatMap(KeystrokeFeed.Mode.init) ?? .allKeys,
+                position: value("position").flatMap(KeystrokePosition.init) ?? .bottom,
+                size: value("size").flatMap(KeystrokeSize.init) ?? .medium, style: value("style").flatMap(KeystrokeStyle.init) ?? .dark
+            )
         case "debug/record-frame":
             guard let rect = rect(value) else { return }
             let style: RecordingFrameWindow.Style = switch value("style") {
@@ -361,6 +438,7 @@ enum URLRouter {
             case "paused": .paused
             default: .setup
             }
+            if let dim = value("dim") { SettingsStore.shared.recordingDimWhilePaused = dim == "1" }
             DebugRecording.showFrame(rect: rect, style: style)
         case "debug/synthetic-video":
             let area = value("area")?.split(separator: ",").compactMap { Double($0) }
@@ -373,7 +451,7 @@ enum URLRouter {
             let parameters = VideoEditorDebug.parameters.reduce(into: [String: String]()) { $0[$1] = value($1) }
             VideoEditorDebug.run(parameters: parameters, file: fileURL("file"), export: fileURL("export"))
         case "debug/selftest":
-            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames"].reduce(into: [String: String]()) { $0[$1] = value($1) }
+            let options = ["gif", "seconds", "cancelAt", "quit", "audio", "frames", "dir"].reduce(into: [String: String]()) { $0[$1] = value($1) }
             DebugSelfTest.run(suite: value("suite") ?? "", options: options, out: fileURL("out"))
         case "debug/stitch":
             ScrollCaptureDebug.stitch(directory: fileURL("dir"), output: fileURL("out"))

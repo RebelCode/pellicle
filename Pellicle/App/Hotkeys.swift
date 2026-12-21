@@ -17,6 +17,7 @@ extension KeyboardShortcuts.Name {
     static let captureAreaPin = Self("captureAreaPin")
     static let recordGIF = Self("recordGIF")
     static let pauseRecording = Self("pauseRecording", initial: .init(.p, modifiers: [.option, .shift]))
+    static let toggleCameraFullFrame = Self("toggleCameraFullFrame")
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
     static let restoreQuickAccess = Self("restoreQuickAccess")
@@ -24,6 +25,9 @@ extension KeyboardShortcuts.Name {
     static let scrollCaptureConfirm = Self("scrollCaptureConfirm", initial: .init(.return))
     static let scrollCaptureEnter = Self("scrollCaptureEnter", initial: .init(.keypadEnter))
     static let scrollCaptureCancel = Self("scrollCaptureCancel", initial: .init(.escape))
+    static let toggleQuickAccess = Self("toggleQuickAccess")
+    static let saveAllQuickAccess = Self("saveAllQuickAccess")
+    static let closeAllQuickAccess = Self("closeAllQuickAccess")
 }
 
 enum Hotkeys {
@@ -64,7 +68,11 @@ enum Hotkeys {
         Binding(title: "Record Screen", name: .recordScreen, action: .recordScreen, group: .record),
         Binding(title: "Record GIF", name: .recordGIF, action: .recordGIF, group: .record),
         Binding(title: "Pause or Resume Recording", name: .pauseRecording, action: .togglePauseRecording, group: .record),
+        Binding(title: "Switch Camera to Full Frame or Bubble", name: .toggleCameraFullFrame, action: .toggleCameraFullFrame, group: .record),
         Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),
+        Binding(title: "Show or Hide Thumbnails", name: .toggleQuickAccess, action: .toggleQuickAccess, group: .quickAccess),
+        Binding(title: "Save All Thumbnails", name: .saveAllQuickAccess, action: .saveAllQuickAccess, group: .quickAccess),
+        Binding(title: "Close All Thumbnails", name: .closeAllQuickAccess, action: .closeAllQuickAccess, group: .quickAccess),
         Binding(title: "Show or Hide Pins", name: .togglePins, action: .togglePins, group: .pins),
         Binding(title: "Close All Pins", name: .closeAllPins, action: .closeAllPins, group: .pins),
     ]
@@ -80,6 +88,7 @@ enum Hotkeys {
             }
         }
         setPauseHotkeyActive(false)
+        setCameraHotkeyActive(false)
         KeyboardShortcuts.onKeyDown(for: .scrollCaptureConfirm) { ScrollCaptureController.shared.handle(.confirm) }
         KeyboardShortcuts.onKeyDown(for: .scrollCaptureEnter) { ScrollCaptureController.shared.handle(.confirm) }
         KeyboardShortcuts.onKeyDown(for: .scrollCaptureCancel) { ScrollCaptureController.shared.handle(.cancel) }
@@ -96,6 +105,15 @@ enum Hotkeys {
             KeyboardShortcuts.enable(scrollCaptureKeys)
         } else {
             KeyboardShortcuts.disable(scrollCaptureKeys)
+        }
+    }
+
+    /// Like the pause shortcut, the camera shortcut only holds its keys while the camera is on screen.
+    static func setCameraHotkeyActive(_ active: Bool) {
+        if active {
+            KeyboardShortcuts.enable(.toggleCameraFullFrame)
+        } else {
+            KeyboardShortcuts.disable(.toggleCameraFullFrame)
         }
     }
 

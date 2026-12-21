@@ -55,6 +55,41 @@ final class InfoBadge: NSView {
     }
 }
 
+/// Marks the newest card in a stack: an accent dot in a white ring, the colours of a selection handle.
+final class NewestDot: NSView {
+    static let size: CGFloat = 10
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.size, height: Self.size))
+        wantsLayer = true
+        guard let layer else { return }
+        layer.cornerRadius = Self.size / 2
+        layer.borderWidth = Design.Handle.ringWidth
+        layer.borderColor = NSColor.white.cgColor
+        Design.Handle.shadow.apply(to: layer)
+        setAccessibilityElement(false)
+        updateColour()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColour()
+    }
+
+    private func updateColour() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        }
+    }
+}
+
 /// Covers the card while a recording converts to GIF, with a button that cancels the conversion.
 final class ProgressCover: NSView {
     private let title = NSTextField(labelWithString: "Converting to GIF")

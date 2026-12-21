@@ -47,8 +47,9 @@ enum DebugRecording {
     }
 
     /// The camera bubble on its test pattern, optionally with its hover bar, inside a recording frame.
-    static func showBubble(rect: CGRect, hover: Bool, frame showsFrame: Bool = true) {
+    static func showBubble(rect: CGRect, hover: Bool, frame showsFrame: Bool = true, fullFrame: Bool = false) {
         let bubble = CameraBubbleWindow(globalArea: rect, deviceID: nil)
+        if fullFrame { bubble.setFullFrame(true, animated: false) }
         if showsFrame {
             let frame = RecordingFrameWindow(globalRect: rect)
             frame.apply(.recording, animated: false)
@@ -65,8 +66,9 @@ enum DebugRecording {
     }
 
     /// The keystroke overlay holding what `spec` presses, e.g. "cmd+shift+4" or "text:Hello".
-    static func showKeystrokes(rect: CGRect, spec: String, mode: KeystrokeFeed.Mode) {
-        let overlay = KeystrokeOverlayWindow(globalArea: rect, mode: mode)
+    static func showKeystrokes(rect: CGRect, spec: String, mode: KeystrokeFeed.Mode, position: KeystrokePosition = .bottom,
+                               size: KeystrokeSize = .medium, style: KeystrokeStyle = .dark) {
+        let overlay = KeystrokeOverlayWindow(globalArea: rect, mode: mode, position: position, size: size, style: style)
         let bubble = preview.compactMap { $0 as? CameraBubbleWindow }.first
         overlay.obstacle = { bubble?.frame }
         overlay.start()
@@ -114,7 +116,7 @@ enum DebugRecording {
         let center = Displays.appKitRect(fromGlobal: rect)
         Task {
             for _ in 0..<150 {
-                window.pulse(atScreen: NSPoint(x: center.midX, y: center.midY))
+                window.pulse(atScreen: NSPoint(x: center.midX, y: center.midY), holdFor: 0.15)
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }

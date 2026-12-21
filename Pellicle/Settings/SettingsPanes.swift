@@ -504,13 +504,27 @@ enum SettingsLabel {
 
 struct QuickAccessPane: View {
     @Bindable private var settings = SettingsStore.shared
+    @State private var screens = QuickAccessPane.connectedScreens()
 
     var body: some View {
         Form {
             Section {
-                Picker("Position", selection: $settings.quickAccessCorner) {
-                    Text("Bottom left").tag(QuickAccessCorner.bottomLeft)
-                    Text("Bottom right").tag(QuickAccessCorner.bottomRight)
+                LabeledContent("Position") {
+                    CornerPicker(selection: $settings.quickAccessCorner)
+                }
+                Picker("Show on", selection: $settings.quickAccessDisplay) {
+                    Text("Display with the pointer").tag(QuickAccessDisplay.pointer)
+                    Text("Display of the capture").tag(QuickAccessDisplay.capture)
+                    Text("Main display").tag(QuickAccessDisplay.main)
+                    if screens.count > 1 || isChosenDisplayMissing {
+                        Divider()
+                        ForEach(screens, id: \.id) { screen in
+                            Text(screen.name).tag(QuickAccessDisplay.display(screen.id))
+                        }
+                        if case .display(let id) = settings.quickAccessDisplay, isChosenDisplayMissing {
+                            Text("Disconnected display").tag(QuickAccessDisplay.display(id))
+                        }
+                    }
                 }
                 Picker("Size", selection: $settings.quickAccessSize) {
                     ForEach(QuickAccessSize.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -526,13 +540,119 @@ struct QuickAccessPane: View {
             } header: {
                 Text("Thumbnail")
             } footer: {
-                Text("Swipe a thumbnail toward the screen edge to close it, or away to save it. Hover and press \u{2318}C to copy, \u{2318}S to save or Space to preview.")
+                Text("Swipe a thumbnail toward the screen edge to close it, or away to save it. Hover and press \u{2318}C to copy, \u{2318}S to save, \u{2318}T to copy its text or Space to preview.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            Section("Pinned screenshots") {
+                Toggle(isOn: $settings.pinShowsBorder) {
+                    Text("Show border")
+                    Text("A thin edge that keeps a pin apart from the window behind it.")
+                }
+                .onChange(of: settings.pinShowsBorder) { PinController.shared.refreshBorders() }
+            }
         }
         .paneStyle()
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            screens = Self.connectedScreens()
+        }
+    }
+
+    private var isChosenDisplayMissing: Bool {
+        guard case .display(let id) = settings.quickAccessDisplay else { return false }
+        return !screens.contains { $0.id == id }
+    }
+
+    private struct Screen {
+        let id: String
+        let name: String
+    }
+
+    private static func connectedScreens() -> [Screen] {
+        NSScreen.screens.compactMap { screen in
+            screen.persistentID.map { Screen(id: $0, name: screen.localizedName) }
+        }
+    }
+}
+
+/// A miniature screen with a slot in each corner; the chosen corner holds a small card stack.
+private struct CornerPicker: View {
+    @Binding var selection: QuickAccessCorner
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let size = CGSize(width: 132, height: 84)
+    private static let inset: CGFloat = 7
+    private static let slot = CGSize(width: 30, height: 19)
+    private static let screenShape = RoundedRectangle(cornerRadius: Design.Radius.sm, style: .continuous)
+
+    var body: some View {
+        ZStack {
+            Self.screenShape.fill(screenFill)
+            VStack(spacing: 0) {
+                // A menu bar strip, so top and bottom read at a glance.
+                Rectangle().fill(.primary.opacity(colorScheme == .dark ? 0.16 : 0.1)).frame(height: 6)
+                Spacer(minLength: 0)
+            }
+            .clipShape(Self.screenShape)
+            ForEach(QuickAccessCorner.allCases, id: \.self) { corner in
+                slot(corner)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(for: corner))
+                    .padding(.horizontal, Self.inset)
+                    .padding(.top, Self.inset + 6)
+                    .padding(.bottom, Self.inset)
+            }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .overlay(Self.screenShape.strokeBorder(.primary.opacity(0.14), lineWidth: 0.5))
+        .padding(.vertical, Design.Space.xxs)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Position")
+    }
+
+    private var screenFill: some ShapeStyle {
+        LinearGradient(
+            colors: colorScheme == .dark
+                ? [Color(white: 0.24), Color(white: 0.17)]
+                : [Color(white: 0.93), Color(white: 0.86)],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
+
+    private func alignment(for corner: QuickAccessCorner) -> Alignment {
+        switch corner {
+        case .topLeft: .topLeading
+        case .topRight: .topTrailing
+        case .bottomLeft: .bottomLeading
+        case .bottomRight: .bottomTrailing
+        }
+    }
+
+    private func slot(_ corner: QuickAccessCorner) -> some View {
+        let chosen = selection == corner
+        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        return Button {
+            withAnimation(.snappy(duration: 0.2)) { selection = corner }
+        } label: {
+            ZStack(alignment: corner.isTop ? .top : .bottom) {
+                if chosen {
+                    // The card behind, peeking out on the side away from the corner, as the stack grows.
+                    shape.fill(Color.accentColor.opacity(0.35))
+                        .frame(width: Self.slot.width - 6, height: Self.slot.height)
+                        .offset(y: corner.isTop ? 4 : -4)
+                }
+                shape.fill(chosen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary.opacity(0.001)))
+                    .overlay(shape.strokeBorder(chosen ? Color.white.opacity(0.5) : Color.primary.opacity(0.28), style: StrokeStyle(lineWidth: chosen ? 0.5 : 1, dash: chosen ? [] : [2.5, 2])))
+                    .shadow(color: .black.opacity(chosen ? 0.18 : 0), radius: 1, y: 0.5)
+                    .frame(width: Self.slot.width, height: Self.slot.height)
+            }
+            .frame(width: Self.slot.width, height: Self.slot.height + 4, alignment: corner.isTop ? .top : .bottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(corner.title)
+        .accessibilityLabel(corner.title)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
@@ -551,7 +671,18 @@ struct RecordingPane: View {
                     Text("HEVC").tag(RecordingCodec.hevc)
                 }
                 Picker("Frame rate", selection: $settings.recordingFPS) {
-                    ForEach(withCurrent([30, 60], settings.recordingFPS), id: \.self) { Text("\($0) fps").tag($0) }
+                    ForEach(withCurrent(RecordingFrameRate.choices(maximumDisplayRate: Self.fastestDisplay), settings.recordingFPS), id: \.self) {
+                        Text("\($0) fps").tag($0)
+                    }
+                }
+                Picker("Resolution", selection: $settings.recordingResolution) {
+                    Text("Full (Retina)").tag(RecordingResolution.native)
+                    Text("Standard (1x)").tag(RecordingResolution.oneX)
+                    Divider()
+                    Text("Up to 4K (2160p)").tag(RecordingResolution.p2160)
+                    Text("Up to 1440p").tag(RecordingResolution.p1440)
+                    Text("Up to 1080p").tag(RecordingResolution.p1080)
+                    Text("Up to 720p").tag(RecordingResolution.p720)
                 }
                 Picker("Countdown", selection: $settings.recordingCountdown) {
                     Text("Off").tag(0)
@@ -561,6 +692,7 @@ struct RecordingPane: View {
                     Text("Hide notifications while recording")
                     Text("Keeps banners out of the file. A Focus also hides them on screen.")
                 }
+                Toggle("Dim the screen while paused", isOn: $settings.recordingDimWhilePaused)
             }
             Section("Audio") {
                 Picker("Microphone", selection: microphone) {
@@ -570,15 +702,46 @@ struct RecordingPane: View {
                     ForEach(microphones, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 Toggle("Record system audio", isOn: $settings.recordingSystemAudio)
+                Toggle(isOn: $settings.recordingMonoAudio) {
+                    Text("Record in mono")
+                    Text("Mixes every channel into one, so a mic on one input of an interface plays in both ears.")
+                }
+                Toggle(isOn: $settings.recordingSilenceWarning) {
+                    Text("Warn when the microphone is silent")
+                    Text("The recording bar says so when the mic hears nothing for a few seconds.")
+                }
+                .disabled(!settings.recordingMicrophone)
             }
             Section("On screen") {
                 Toggle("Show cursor", isOn: $settings.recordingShowCursor)
                 Toggle("Highlight clicks", isOn: $settings.recordingHighlightClicks)
+                if settings.recordingHighlightClicks {
+                    ClickHighlightOptions(style: $settings.recordingClickStyle)
+                }
                 Toggle("Show keystrokes", isOn: $settings.recordingKeystrokes)
                 if settings.recordingKeystrokes {
                     Picker("Keys shown", selection: $settings.recordingKeystrokeMode) {
                         Text("Shortcuts only").tag(KeystrokeFeed.Mode.shortcuts)
                         Text("All keys").tag(KeystrokeFeed.Mode.allKeys)
+                    }
+                    Picker("Position", selection: $settings.recordingKeystrokePosition) {
+                        ForEach(KeystrokePosition.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    LabeledContent("Keystroke style") {
+                        HStack(spacing: 10) {
+                            Picker("Style", selection: $settings.recordingKeystrokeStyle) {
+                                Text("Dark").tag(KeystrokeStyle.dark)
+                                Text("Light").tag(KeystrokeStyle.light)
+                            }
+                            Picker("Size", selection: $settings.recordingKeystrokeSize) {
+                                Text("S").accessibilityLabel("Small").tag(KeystrokeSize.small)
+                                Text("M").accessibilityLabel("Medium").tag(KeystrokeSize.medium)
+                                Text("L").accessibilityLabel("Large").tag(KeystrokeSize.large)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
                     }
                     if !keystrokeAccess {
                         AccessRow(title: "Input Monitoring", detail: "Lets Pellicle see which keys you press.", action: "Allow\u{2026}") {
@@ -643,6 +806,7 @@ struct RecordingPane: View {
     }
 
     private static let systemDefault = "default"
+    private static var fastestDisplay: Int { NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60 }
 
     /// "" is no microphone, "default" follows the system, anything else is a device ID.
     private var microphone: Binding<String> {

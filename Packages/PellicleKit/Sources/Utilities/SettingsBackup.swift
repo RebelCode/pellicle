@@ -52,6 +52,8 @@ public enum SettingsBackup {
         case double(ClosedRange<Double>)
         case text(maxLength: Int)
         case choice(Set<String>)
+        /// Text the check accepts, for values with an open-ended form.
+        case matching(@Sendable (String) -> Bool)
         case choices(Set<String>)
         case point(ClosedRange<Double>)
         /// JSON of at most this many bytes whose top level is an array, or an object when `object` is true.
@@ -75,6 +77,8 @@ public enum SettingsBackup {
                 return text.count <= maxLength && !text.contains("\u{0}")
             case .choice(let allowed):
                 return (value as? String).map(allowed.contains) == true
+            case .matching(let accepts):
+                return (value as? String).map(accepts) == true
             case .choices(let allowed):
                 guard let list = value as? [Any], list.count <= allowed.count else { return false }
                 return list.allSatisfy { ($0 as? String).map(allowed.contains) == true }
@@ -202,7 +206,7 @@ extension SettingsBackup.Schema {
             "jpegQuality": .double(0.3...1),
             "askForName": .bool,
             "selfTimerSeconds": .int(1...99),
-            "allInOneMode": .choice(["area", "window", "fullscreen", "scrolling", "text", "video", "gif"]),
+            "allInOneMode": .choice(Set(CaptureMode.allCases.map(\.rawValue))),
             "allInOneTimer": .int(0...99),
             "filenameTemplate": .text(maxLength: 300),
             "filenameUsesUTC": .bool,
@@ -210,10 +214,19 @@ extension SettingsBackup.Schema {
             "convertToSRGB": .bool,
             "suppressedWarnings": .choices(["discardRecording", "restartRecording", "quitWhileRecording", "moveToTrash"]),
             "playSound": .bool, "confirmSelectionOnRelease": .bool, "freezeScreen": .bool,
-            "quickAccessCorner": .choice(["bottomLeft", "bottomRight"]),
+            "quickAccessCorner": .choice(Set(QuickAccessCorner.allCases.map(\.rawValue))),
             "quickAccessAutoClose": .int(0...3600),
-            "quickAccessSize": .choice(["small", "medium", "large"]),
+            "quickAccessSize": .choice(Set(QuickAccessSize.allCases.map(\.rawValue))),
             "showMenuBarIcon": .bool,
+            "quickAccessDisplay": .matching({ $0.utf8.count <= 256 && QuickAccessDisplay(rawValue: $0) != nil }),
+            "pinShowsBorder": .bool,
+            "recordingResolution": .choice(["native", "oneX", "p2160", "p1440", "p1080", "p720"]),
+            "recordingMonoAudio": .bool, "recordingSilenceWarning": .bool, "recordingDimWhilePaused": .bool,
+            "recordingClickStyle": .json(maxBytes: 4 << 10, object: true),
+            "recordingKeystrokePosition": .choice(["topLeft", "top", "topRight", "bottomLeft", "bottom", "bottomRight"]),
+            "recordingKeystrokeSize": .choice(["small", "medium", "large"]),
+            "recordingKeystrokeStyle": .choice(["dark", "light"]),
+            "videoBackdrop": .json(maxBytes: 64 << 10, object: true),
             "recordingCodec": .choice(["h264", "hevc"]),
             "recordingFPS": .int(1...240),
             "recordingShowCursor": .bool, "recordingHighlightClicks": .bool, "recordingSystemAudio": .bool, "recordingMicrophone": .bool,
@@ -239,12 +252,13 @@ extension SettingsBackup.Schema {
             "beautifyAutoApply": .choice(["never", "windows", "all"]),
             "beautifyAutoApplyOutside": .bool,
             "historyLimit": .int(0...100_000),
-            "historyRetentionDays": .intChoice([0, 1, 3, 7, 14, 30]),
+            "historyRetentionDays": .intChoice(Set(HistoryRetention.allCases.map(\.rawValue))),
         ],
         shortcuts: [
             "captureArea", "captureFullscreen", "captureWindow", "capturePreviousArea", "captureText", "recordScreen",
             "captureScrolling", "allInOne", "selfTimer", "captureAreaCopy", "captureAreaSave", "captureAreaAnnotate",
             "captureAreaPin", "recordGIF", "pauseRecording", "togglePins", "closeAllPins", "restoreQuickAccess",
+            "toggleQuickAccess", "saveAllQuickAccess", "closeAllQuickAccess", "toggleCameraFullFrame",
         ]
     )
 }

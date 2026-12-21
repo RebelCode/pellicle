@@ -71,31 +71,7 @@ final class SettingsWindowController: NSWindowController {
             controller.showWindow(nil)
             controller.window?.orderFrontRegardless()
         }
-        #if DEBUG
-        if let fraction = debugScroll {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { controller.scroll(to: fraction) }
-        }
-        #endif
     }
-
-    #if DEBUG
-    /// How far down to scroll the pane after it opens, 0 to 1, for screenshots of its lower sections.
-    static var debugScroll: Double?
-
-    private func scroll(to fraction: Double) {
-        guard let scrollView = Self.firstScrollView(in: window?.contentView), let document = scrollView.documentView else { return }
-        let range = max(document.frame.height - scrollView.contentView.bounds.height, 0)
-        let y = document.isFlipped ? range * fraction : range * (1 - fraction)
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    private static func firstScrollView(in view: NSView?) -> NSScrollView? {
-        guard let view else { return nil }
-        if let scrollView = view as? NSScrollView, scrollView.documentView != nil { return scrollView }
-        return view.subviews.lazy.compactMap { firstScrollView(in: $0) }.first
-    }
-    #endif
 
     private init() {
         tabController.tabStyle = .toolbar
