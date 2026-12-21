@@ -76,6 +76,12 @@ final class AppCoordinator {
             PinController.shared.closeAll()
         case .restoreQuickAccess:
             QuickAccessController.shared.restoreLast()
+        case .toggleQuickAccess:
+            QuickAccessController.shared.toggleHidden()
+        case .saveAllQuickAccess:
+            QuickAccessController.shared.saveAll()
+        case .closeAllQuickAccess:
+            QuickAccessController.shared.closeAll()
         case .editVideo(let url, let createdAt):
             activate(if: userInitiated)
             Task { await VideoEditorWindowController.open(url: url, createdAt: createdAt, focus: userInitiated) }

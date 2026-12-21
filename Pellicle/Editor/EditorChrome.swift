@@ -9,6 +9,7 @@ struct EditorActions {
     var saveAs: () -> Void
     var saveDocument: () -> Void
     var done: () -> Void
+    var pin: () -> Void
     var fileForDragging: () -> URL?
     var print: () -> Void
     var zoom: (ZoomCommand) -> Void
@@ -1226,6 +1227,11 @@ private struct BottomBar: View {
             Divider().frame(height: Design.Bar.dividerHeight)
             ZoomMenu(model: model, zoom: actions.zoom)
         } trailing: {
+            Button(action: actions.pin) {
+                Label("Pin", systemImage: Design.Symbol.pin)
+            }
+            .controlSize(.large)
+            .help("Pin to Screen (\u{2325}\u{2318}P). The pin follows your edits.")
             ExportButtons(
                 copyHelp: "Copy the image (⇧⌘C)",
                 saveHelp: model.documentURL == nil ? "Save to the capture folder (⌘S)" : "Save \u{201C}\(model.name)\u{201D} (⌘S)",

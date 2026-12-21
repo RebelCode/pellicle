@@ -33,11 +33,6 @@ enum CameraSize: String, CaseIterable {
     case large
 }
 
-enum QuickAccessCorner: String, CaseIterable {
-    case bottomLeft
-    case bottomRight
-}
-
 @Observable
 final class SettingsStore {
     static let shared = SettingsStore(defaults: QuietMode.settingsDefaults)
@@ -73,6 +68,10 @@ final class SettingsStore {
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
     var quickAccessSize: QuickAccessSize { didSet { defaults.set(quickAccessSize.rawValue, forKey: "quickAccessSize") } }
+    /// The display the thumbnails open on.
+    var quickAccessDisplay: QuickAccessDisplay { didSet { defaults.set(quickAccessDisplay.rawValue, forKey: "quickAccessDisplay") } }
+    /// Draws the thin edge around pinned screenshots that keeps them apart from what's behind.
+    var pinShowsBorder: Bool { didSet { defaults.set(pinShowsBorder, forKey: "pinShowsBorder") } }
 
 
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
@@ -199,6 +198,8 @@ final class SettingsStore {
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         hasCompletedOnboarding = bool("hasCompletedOnboarding", false)
         quickAccessSize = defaults.string(forKey: "quickAccessSize").flatMap(QuickAccessSize.init) ?? .medium
+        quickAccessDisplay = defaults.string(forKey: "quickAccessDisplay").flatMap(QuickAccessDisplay.init(rawValue:)) ?? .pointer
+        pinShowsBorder = bool("pinShowsBorder", true)
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264

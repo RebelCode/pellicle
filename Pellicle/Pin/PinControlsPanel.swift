@@ -4,6 +4,8 @@ import AppKit
 final class PinControlsPanel: NSPanel {
     enum Control {
         case button(String, String, () -> Void)
+        /// A button you drag from rather than click; the handler starts the drag with the mouse-dragged event.
+        case dragSource(String, String, (NSEvent, NSView) -> Void)
         case divider
     }
 
@@ -28,6 +30,8 @@ final class PinControlsPanel: NSPanel {
             switch control {
             case .button(let symbol, let help, let handler):
                 return PinControlButton(symbol: symbol, help: help, handler: handler)
+            case .dragSource(let symbol, let help, let handler):
+                return PinControlButton(symbol: symbol, help: help, dragHandler: handler)
             case .divider:
                 let line = NSBox()
                 line.boxType = .separator
@@ -87,6 +91,7 @@ private final class PinControlsBackground: NSVisualEffectView {
 
 private final class PinControlButton: NSButton {
     private let handler: () -> Void
+    private var dragHandler: ((NSEvent, NSView) -> Void)?
     private var isHovering = false { didSet { refreshBackground() } }
     private var isPressed = false { didSet { refreshBackground() } }
 
@@ -108,9 +113,18 @@ private final class PinControlButton: NSButton {
         NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: size.height), heightAnchor.constraint(equalToConstant: size.height)])
     }
 
+    convenience init(symbol: String, help: String, dragHandler: @escaping (NSEvent, NSView) -> Void) {
+        self.init(symbol: symbol, help: help) {}
+        self.dragHandler = dragHandler
+    }
+
     required init?(coder: NSCoder) { nil }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        if dragHandler != nil { addCursorRect(bounds, cursor: .openHand) }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -124,8 +138,15 @@ private final class PinControlButton: NSButton {
     override func mouseDown(with event: NSEvent) {
         isPressed = true
         guard let window else { return }
+        let start = convert(event.locationInWindow, from: nil)
         while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
-            let inside = bounds.contains(convert(next.locationInWindow, from: nil))
+            let point = convert(next.locationInWindow, from: nil)
+            let inside = bounds.contains(point)
+            if let dragHandler, next.type == .leftMouseDragged, hypot(point.x - start.x, point.y - start.y) > 3 {
+                isPressed = false
+                dragHandler(next, self)
+                return
+            }
             if next.type == .leftMouseUp {
                 isPressed = false
                 if inside { handler() }

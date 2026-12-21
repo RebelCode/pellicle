@@ -21,6 +21,9 @@ extension KeyboardShortcuts.Name {
     static let togglePins = Self("togglePins")
     static let closeAllPins = Self("closeAllPins")
     static let restoreQuickAccess = Self("restoreQuickAccess")
+    static let toggleQuickAccess = Self("toggleQuickAccess")
+    static let saveAllQuickAccess = Self("saveAllQuickAccess")
+    static let closeAllQuickAccess = Self("closeAllQuickAccess")
 }
 
 enum Hotkeys {
@@ -63,6 +66,9 @@ enum Hotkeys {
         Binding(title: "Pause or Resume Recording", name: .pauseRecording, action: .togglePauseRecording, group: .record),
         Binding(title: "Switch Camera to Full Frame or Bubble", name: .toggleCameraFullFrame, action: .toggleCameraFullFrame, group: .record),
         Binding(title: "Restore Closed Thumbnail", name: .restoreQuickAccess, action: .restoreQuickAccess, group: .quickAccess),
+        Binding(title: "Show or Hide Thumbnails", name: .toggleQuickAccess, action: .toggleQuickAccess, group: .quickAccess),
+        Binding(title: "Save All Thumbnails", name: .saveAllQuickAccess, action: .saveAllQuickAccess, group: .quickAccess),
+        Binding(title: "Close All Thumbnails", name: .closeAllQuickAccess, action: .closeAllQuickAccess, group: .quickAccess),
         Binding(title: "Show or Hide Pins", name: .togglePins, action: .togglePins, group: .pins),
         Binding(title: "Close All Pins", name: .closeAllPins, action: .closeAllPins, group: .pins),
     ]
