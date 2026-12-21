@@ -9,7 +9,9 @@ struct EditorActions {
     var saveAs: () -> Void
     var saveDocument: () -> Void
     var done: () -> Void
+    var pin: () -> Void
     var fileForDragging: () -> URL?
+    var print: () -> Void
     var zoom: (ZoomCommand) -> Void
     var crop: (CropCommand) -> Void
 }
@@ -200,6 +202,9 @@ struct EditorToolsBar: View {
 
 struct EditorTrailingBar: View {
     @Bindable var model: EditorModel
+    /// Opens the Share menu under the given view.
+    let share: (NSView) -> Void
+    @State private var shareAnchor = ShareAnchor()
 
     var body: some View {
         HStack(spacing: Design.Bar.itemSpacing) {
@@ -224,6 +229,12 @@ struct EditorTrailingBar: View {
                 .help("Inspector (⌥⌘I)")
                 .accessibilityLabel("Inspector")
                 .accessibilityAddTraits(model.sidebar == .inspector ? .isSelected : [])
+            GroupDivider()
+            Button { if let view = shareAnchor.view { share(view) } } label: { Image(systemName: Design.Symbol.share) }
+                .buttonStyle(BarButtonStyle())
+                .shareAnchor(shareAnchor)
+                .help("Share")
+                .accessibilityLabel("Share")
         }
         .fixedSize()
     }
@@ -1216,6 +1227,11 @@ private struct BottomBar: View {
             Divider().frame(height: Design.Bar.dividerHeight)
             ZoomMenu(model: model, zoom: actions.zoom)
         } trailing: {
+            Button(action: actions.pin) {
+                Label("Pin", systemImage: Design.Symbol.pin)
+            }
+            .controlSize(.large)
+            .help("Pin to Screen (\u{2325}\u{2318}P). The pin follows your edits.")
             ExportButtons(
                 copyHelp: "Copy the image (⇧⌘C)",
                 saveHelp: model.documentURL == nil ? "Save to the capture folder (⌘S)" : "Save \u{201C}\(model.name)\u{201D} (⌘S)",
@@ -1226,6 +1242,9 @@ private struct BottomBar: View {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Save as Pellicle Document\u{2026}", action: actions.saveDocument)
                     .keyboardShortcut("s", modifiers: [.command, .option])
+                Divider()
+                Button("Print\u{2026}", action: actions.print)
+                    .keyboardShortcut("p", modifiers: .command)
             }
         }
     }

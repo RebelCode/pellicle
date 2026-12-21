@@ -140,6 +140,7 @@ enum Design {
         static let editVideo = "film"
         static let reveal = "folder"
         static let delete = "trash"
+        static let share = "square.and.arrow.up"
     }
 
     /// A drop shadow given as a design-tool spec: offset down by `y`, blurred by `blur`.

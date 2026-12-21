@@ -141,8 +141,9 @@ final class CaptureService {
                        hidingNotifications notifications: SCRunningApplication? = nil) -> SCContentFilter {
         let pid = ProcessInfo.processInfo.processIdentifier
         let exclusion = desktopExclusion(content, hidingNotifications: notifications)
+        let kept = windowIDs.union(DesktopCover.shared.windowIDs).union(exclusion.keptWindows)
         let excludedApps = content.applications.filter { $0.processID == pid || exclusion.apps.contains($0.processID) }
-        let exceptedWindows = content.windows.filter { windowIDs.contains($0.windowID) || exclusion.keptWindows.contains($0.windowID) }
+        let exceptedWindows = content.windows.filter { kept.contains($0.windowID) }
         return SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
     }
 

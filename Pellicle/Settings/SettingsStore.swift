@@ -33,11 +33,6 @@ enum CameraSize: String, CaseIterable {
     case large
 }
 
-enum QuickAccessCorner: String, CaseIterable {
-    case bottomLeft
-    case bottomRight
-}
-
 @Observable
 final class SettingsStore {
     static let shared = SettingsStore(defaults: QuietMode.settingsDefaults)
@@ -79,6 +74,10 @@ final class SettingsStore {
     /// Seconds before the Quick Access Overlay closes itself; 0 means never.
     var quickAccessAutoClose: Int { didSet { defaults.set(quickAccessAutoClose, forKey: "quickAccessAutoClose") } }
     var quickAccessSize: QuickAccessSize { didSet { defaults.set(quickAccessSize.rawValue, forKey: "quickAccessSize") } }
+    /// The display the thumbnails open on.
+    var quickAccessDisplay: QuickAccessDisplay { didSet { defaults.set(quickAccessDisplay.rawValue, forKey: "quickAccessDisplay") } }
+    /// Draws the thin edge around pinned screenshots that keeps them apart from what's behind.
+    var pinShowsBorder: Bool { didSet { defaults.set(pinShowsBorder, forKey: "pinShowsBorder") } }
 
 
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") } }
@@ -102,6 +101,9 @@ final class SettingsStore {
     var recordingFPS: Int { didSet { defaults.set(recordingFPS, forKey: "recordingFPS") } }
     var recordingShowCursor: Bool { didSet { defaults.set(recordingShowCursor, forKey: "recordingShowCursor") } }
     var recordingHighlightClicks: Bool { didSet { defaults.set(recordingHighlightClicks, forKey: "recordingHighlightClicks") } }
+    var recordingClickStyle: ClickHighlightStyle {
+        didSet { defaults.set(try? JSONEncoder().encode(recordingClickStyle), forKey: "recordingClickStyle") }
+    }
     var recordingSystemAudio: Bool { didSet { defaults.set(recordingSystemAudio, forKey: "recordingSystemAudio") } }
     var recordingMicrophone: Bool { didSet { defaults.set(recordingMicrophone, forKey: "recordingMicrophone") } }
     /// Unique ID of the chosen microphone; nil follows the system default.
@@ -195,12 +197,15 @@ final class SettingsStore {
         quickAccessAutoClose = defaults.object(forKey: "quickAccessAutoClose") as? Int ?? 0
         hasCompletedOnboarding = bool("hasCompletedOnboarding", false)
         quickAccessSize = defaults.string(forKey: "quickAccessSize").flatMap(QuickAccessSize.init) ?? .medium
+        quickAccessDisplay = defaults.string(forKey: "quickAccessDisplay").flatMap(QuickAccessDisplay.init(rawValue:)) ?? .pointer
+        pinShowsBorder = bool("pinShowsBorder", true)
         showMenuBarIcon = bool("showMenuBarIcon", true)
         allowURLAutomation = bool("allowURLAutomation", false)
         recordingCodec = defaults.string(forKey: "recordingCodec").flatMap(RecordingCodec.init) ?? .h264
         recordingFPS = defaults.object(forKey: "recordingFPS") as? Int ?? 30
         recordingShowCursor = bool("recordingShowCursor", true)
         recordingHighlightClicks = bool("recordingHighlightClicks", false)
+        recordingClickStyle = defaults.data(forKey: "recordingClickStyle").flatMap { try? JSONDecoder().decode(ClickHighlightStyle.self, from: $0) } ?? .standard
         recordingSystemAudio = bool("recordingSystemAudio", false)
         recordingMicrophone = bool("recordingMicrophone", false)
         recordingMicrophoneID = defaults.string(forKey: "recordingMicrophoneID")

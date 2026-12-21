@@ -45,6 +45,8 @@ enum DebugSelfTest {
             case "integrity": await integrity()
             case "freeze": await freeze()
             case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
+            case "qao-pins": await quickAccessAndPins()
+            case "extras": await extras()
             case "video-backdrop": await videoBackdrop()
             case "recent": await recentMenu()
             case "settings": updateSettings()
@@ -81,12 +83,12 @@ enum DebugSelfTest {
     }
 
     /// A rect in global points near the bottom-right corner of the main display.
-    private static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
+    static func cornerRect(width: CGFloat, height: CGFloat, inset: CGFloat = 12) -> CGRect {
         let main = NSScreen.screens[0].frame
         return CGRect(x: main.width - width - inset, y: main.height - height - inset, width: width, height: height)
     }
 
-    private static var quickAccessPanels: [QuickAccessPanel] {
+    static var quickAccessPanels: [QuickAccessPanel] {
         NSApp.windows.compactMap { $0 as? QuickAccessPanel }.filter(\.isVisible)
     }
 
@@ -679,14 +681,14 @@ enum DebugSelfTest {
         info("cleanup", saves.path)
     }
 
-    private static func buttons(in view: NSView?) -> [NSButton] {
+    static func buttons(in view: NSView?) -> [NSButton] {
         guard let view else { return [] }
         return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
     }
 
     // MARK: Editor helpers
 
-    private static func pattern(width: Int, height: Int) -> CGImage {
+    static func pattern(width: Int, height: Int) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -1216,7 +1218,7 @@ enum DebugSelfTest {
 
     // MARK: Pin
 
-    private static func pinWindows() -> [NSWindow] {
+    static func pinWindows() -> [NSWindow] {
         NSApp.windows.filter { "\(type(of: $0))" == "PinWindow" && $0.isVisible }
     }
 
@@ -2596,6 +2598,181 @@ extension DebugSelfTest {
         if let out, let data = try? ImageEncoder.encode(image, as: .png, scale: 2) {
             try? data.write(to: out.deletingLastPathComponent().appendingPathComponent("pointer.png"), options: .atomic)
         }
+    }
+}
+
+extension DebugSelfTest {
+    /// Quick Access corners, display choice, hide and show, Save All, the newest dot, the card menu, 1x scaling and
+    /// restoring several; pins' border, drag button and following their capture, including a pin from the editor.
+    fileprivate static func quickAccessAndPins() async {
+        let settings = SettingsStore.shared
+        let saves = QuietMode.directory("Saves") ?? FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-qao-pins")
+        try? FileManager.default.createDirectory(at: saves, withIntermediateDirectories: true)
+        settings.saveFolder = saves
+        settings.quickAccessSize = .small
+        settings.quickAccessAutoClose = 0
+        settings.quickAccessDisplay = .pointer
+        let controller = QuickAccessController.shared
+        let padding = QuickAccessPanel.shadowPadding
+        let margin = Design.Space.lg
+        func card(_ panel: QuickAccessPanel) -> NSRect { panel.frame.insetBy(dx: padding, dy: padding) }
+        func shot(_ width: Int, _ height: Int, scale: CGFloat = 2) -> Capture {
+            Capture(kind: .image(pattern(width: width, height: height), scale: scale))
+        }
+        func clear() async {
+            controller.debugPanels.forEach { $0.dismiss(animated: false) }
+            await pause(0.2)
+        }
+        func run(_ panel: QuickAccessPanel, _ title: String) -> Bool {
+            guard let item = panel.debugMenuItem(title), let action = item.action else { return false }
+            return NSApp.sendAction(action, to: item.target, from: item)
+        }
+
+        for corner in QuickAccessCorner.allCases {
+            settings.quickAccessCorner = corner
+            controller.show(shot(640, 400))
+            controller.show(shot(400, 640))
+            await pause(0.8)
+            let panels = controller.debugPanels
+            guard panels.count == 2, let visible = panels[0].screen?.visibleFrame else {
+                check("\(corner.rawValue): two cards", false, "\(panels.count)")
+                await clear()
+                continue
+            }
+            let oldest = card(panels[0])
+            let newest = card(panels[1])
+            let horizontal = corner.isLeft ? abs(oldest.minX - (visible.minX + margin)) < 0.5 : abs(oldest.maxX - (visible.maxX - margin)) < 0.5
+            let vertical = corner.isTop ? abs(oldest.maxY - (visible.maxY - margin)) < 0.5 : abs(oldest.minY - (visible.minY + margin)) < 0.5
+            check("\(corner.rawValue): oldest card in the corner", horizontal && vertical, "card \(NSStringFromRect(oldest)) visible \(NSStringFromRect(visible))")
+            let away = corner.isTop ? newest.maxY < oldest.minY : newest.minY > oldest.maxY
+            check("\(corner.rawValue): newer card stacks away from it", away, "newest \(NSStringFromRect(newest))")
+            check("\(corner.rawValue): both inside the visible frame", visible.contains(oldest) && visible.contains(newest), "")
+            check("\(corner.rawValue): dot on the newest only", panels[1].debugIsNewest && !panels[0].debugIsNewest, "")
+            await clear()
+        }
+        settings.quickAccessCorner = .bottomLeft
+
+        controller.show(shot(640, 400))
+        await pause(0.5)
+        guard let single = controller.debugPanels.first else { return check("single card", false, "none") }
+        check("one card wears no dot", !single.debugIsNewest, "")
+        let singleMenu = single.debugMenuTitles
+        info("card menu", singleMenu.joined(separator: " | "))
+        check("menu has Copy Text and Scale Down to 1x", singleMenu.contains("Copy Text") && singleMenu.contains("Scale Down to 1x"), "")
+        check("one card offers Hide, not Save All", singleMenu.contains("Hide") && !singleMenu.contains("Save All"), "")
+        let originalID = single.capture.id
+        let cardSize = single.cardSize
+        check("scale down runs", run(single, "Scale Down to 1x"), "")
+        let scaled = single.capture
+        check("scaled to one pixel per point", scaled.scale == 1 && scaled.image?.width == 320 && scaled.image?.height == 200,
+              "scale \(scaled.scale) \(scaled.image?.width ?? 0)x\(scaled.image?.height ?? 0)")
+        check("scaled card keeps its size", single.cardSize == cardSize, "\(single.cardSize)")
+        check("scaled image is a capture of its own", scaled.id != originalID && scaled.fileURL == nil, "")
+        check("a 1x card has no Scale Down", !single.debugMenuTitles.contains("Scale Down to 1x"), "")
+        controller.show(shot(400, 300, scale: 1))
+        await pause(0.5)
+        let stackedMenu = controller.debugPanels.last?.debugMenuTitles ?? []
+        check("two cards offer Save All and Hide All", stackedMenu.contains("Save All") && stackedMenu.contains("Hide All"), stackedMenu.joined(separator: " | "))
+
+        controller.toggleHidden()
+        await pause(0.3)
+        check("hide takes every card off screen", controller.isHidden && controller.debugPanels.allSatisfy { !$0.isVisible && $0.isConcealed },
+              "hidden \(controller.isHidden) visible \(controller.debugPanels.filter(\.isVisible).count)")
+        check("hidden cards stay in the stack", controller.count == 2, "\(controller.count)")
+        controller.show(shot(500, 320))
+        await pause(0.7)
+        check("a new capture brings them back", !controller.isHidden && controller.debugPanels.allSatisfy { $0.isVisible && !$0.isConcealed } && controller.count == 3,
+              "visible \(controller.debugPanels.filter(\.isVisible).count) of \(controller.count)")
+
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? [])
+        let toSave = controller.debugPanels
+        controller.saveAll()
+        let urls = toSave.compactMap { $0.capture.fileURL }
+        check("save all writes every card", urls.count == 3 && urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, urls.map(\.lastPathComponent).joined(separator: ", "))
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: saves.path)) ?? [])
+        check("three new files in the folder", after.subtracting(before).count == 3, "\(after.subtracting(before).count)")
+        let closed = await waitFor(3) { controller.count == 0 ? true : nil } ?? false
+        check("save all closes the cards", closed, "\(controller.count) left")
+        await clear()
+
+        let restored = (0..<7).map { shot(320 + $0 * 20, 240) }
+        let shown = controller.show(newestFirst: restored)
+        await pause(1.4)
+        check("restoring seven shows the newest five", shown == 5 && controller.count == 5, "shown \(shown) count \(controller.count)")
+        check("newest restored lands on top", controller.debugPanels.last?.capture.id == restored[0].id && controller.debugPanels.first?.capture.id == restored[4].id, "")
+        await clear()
+
+        settings.quickAccessDisplay = .main
+        controller.show(shot(400, 300))
+        await pause(0.5)
+        check("main display preference", controller.debugPanels.first?.screen == NSScreen.screens.first, controller.debugPanels.first?.screen?.localizedName ?? "nil")
+        await clear()
+        if let last = NSScreen.screens.last, let id = last.persistentID {
+            settings.quickAccessDisplay = .display(id)
+            controller.show(shot(400, 300))
+            await pause(0.5)
+            check("chosen display preference", controller.debugPanels.first?.screen == last, last.localizedName)
+            await clear()
+        }
+        settings.quickAccessDisplay = .pointer
+
+        await pinChecks()
+    }
+
+    private static func pinChecks() async {
+        let settings = SettingsStore.shared
+        let pins = PinController.shared
+        let pinned = Capture(kind: .image(pattern(width: 400, height: 300), scale: 2))
+        pins.pin(capture: pinned, sendToBack: true)
+        await pause(0.3)
+        guard let window = pins.debugWindows.last, let layer = window.contentView?.layer else { return check("pin window", false, "none") }
+        check("pin border on by default", layer.borderWidth > 0, "\(layer.borderWidth)")
+        settings.pinShowsBorder = false
+        pins.refreshBorders()
+        check("border turns off", layer.borderWidth == 0, "\(layer.borderWidth)")
+        settings.pinShowsBorder = true
+        pins.refreshBorders()
+        check("border turns back on", layer.borderWidth > 0, "\(layer.borderWidth)")
+        let menuEvent = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let border = window.contentView?.menu(for: menuEvent)?.items.first { $0.title == "Show Border" }
+        check("pin menu toggles the border", border?.state == .on, "")
+
+        pins.applyDebug(scale: nil, opacity: nil, locked: false, hover: true, label: false)
+        await pause(0.4)
+        func tips(_ view: NSView) -> [String] { [view.toolTip].compactMap { $0 } + view.subviews.flatMap(tips) }
+        let bar = window.childWindows?.flatMap { $0.contentView.map(tips) ?? [] } ?? []
+        info("pin bar", bar.joined(separator: " | "))
+        check("pin bar has the drag button", bar.contains { $0.hasPrefix("Drag to Another App") }, "")
+
+        let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+        pins.updatePins(for: pinned.id, image: pattern(width: 200, height: 360), scale: 2)
+        check("pin takes the edited image's size", window.frame.size == NSSize(width: 100, height: 180), NSStringFromSize(window.frame.size))
+        check("pin keeps its top-left corner", NSPoint(x: window.frame.minX, y: window.frame.maxY) == topLeft, NSStringFromRect(window.frame))
+        pins.updatePins(for: UUID(), image: pattern(width: 40, height: 40), scale: 2)
+        check("other captures leave it alone", window.frame.size == NSSize(width: 100, height: 180), "")
+
+        let source = Capture(kind: .image(pattern(width: 600, height: 400), scale: 2))
+        guard let editor = EditorWindowController.open(capture: source, focus: false) else { return check("editor", false, "") }
+        editor.pinImage()
+        await pause(0.3)
+        func editorPins() -> [NSPanel] { pins.debugWindows.filter { pins.debugCapture(of: $0)?.id == source.id } }
+        check("editor pins its image", editorPins().count == 1 && editorPins().first?.frame.size == NSSize(width: 300, height: 200),
+              editorPins().map { NSStringFromSize($0.frame.size) }.joined(separator: ", "))
+        editor.model.document.crop = CGRect(x: 0, y: 0, width: 150, height: 100)
+        let followed = await waitFor(2) { editorPins().first?.frame.size == NSSize(width: 150, height: 100) ? true : nil } ?? false
+        check("pin follows a crop in the editor", followed, editorPins().map { NSStringFromSize($0.frame.size) }.joined(separator: ", "))
+        editor.pinImage()
+        await pause(0.2)
+        check("pinning again updates the same pin", editorPins().count == 1, "\(editorPins().count)")
+        editor.model.document.crop = CGRect(x: 0, y: 0, width: 200, height: 120)
+        _ = await waitFor(2) { editorPins().first?.frame.size == NSSize(width: 200, height: 120) ? true : nil }
+        editor.window?.close()
+        await pause(0.3)
+        check("closing without saving puts back the last pinned image", editorPins().first?.frame.size == NSSize(width: 150, height: 100),
+              editorPins().map { NSStringFromSize($0.frame.size) }.joined(separator: ", "))
+        pins.closeAll()
+        await pause(0.4)
     }
 }
 #endif
