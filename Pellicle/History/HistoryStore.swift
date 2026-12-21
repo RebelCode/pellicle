@@ -17,6 +17,7 @@ final class HistoryStore {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var isIndexing = false
     @ObservationIgnored private var fileWork: Task<Void, Never>?
+    @ObservationIgnored private var pruneTimer: Timer?
     @ObservationIgnored let directory: URL
 
     init() {
@@ -37,6 +38,10 @@ final class HistoryStore {
     /// Reads the records off the main thread; isLoaded turns true when they are in.
     func load() {
         _ = loading()
+        guard pruneTimer == nil else { return }
+        pruneTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in
+            MainActor.assumeIsolated { HistoryStore.shared.prune() }
+        }
     }
 
     private func loading() -> Task<Void, Never> {
@@ -54,7 +59,21 @@ final class HistoryStore {
         return task
     }
 
-    func add(_ capture: Capture) {
+    /// Adds a file opened in Pellicle, once: opening it again unchanged finds the entry made the first time.
+    /// Returns the capture with that entry's id, so annotations made in the editor are stored with it.
+    func addOpened(_ capture: Capture, from url: URL) async -> Capture {
+        guard SettingsStore.shared.historyLimit > 0 else { return capture }
+        await loading().value
+        let path = url.standardizedFileURL.path
+        let modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if let existing = HistoryPolicy.record(openedFrom: path, modifiedAt: modifiedAt, in: records) {
+            return Capture(id: existing.id, kind: capture.kind, fileURL: capture.fileURL, sourceRect: capture.sourceRect, createdAt: existing.createdAt)
+        }
+        add(capture, openedFrom: (path, modifiedAt))
+        return capture
+    }
+
+    func add(_ capture: Capture, openedFrom source: (path: String, modifiedAt: Date?)? = nil) {
         guard SettingsStore.shared.historyLimit > 0 else { return }
         load()
         let source: Source
@@ -73,9 +92,16 @@ final class HistoryStore {
         let directory = directory
         let id = capture.id
         let createdAt = capture.createdAt
+        let opened = source
         Task {
             do {
-                let record = try await Task.detached { try await Self.write(source, id: id, createdAt: createdAt, to: directory) }.value
+                var record = try await Task.detached { try await Self.write(source, id: id, createdAt: createdAt, to: directory) }.value
+                if let opened {
+                    record.sourcePath = opened.path
+                    record.sourceModifiedAt = opened.modifiedAt
+                    let written = record
+                    try await Task.detached { try Self.writeRecord(written, to: directory) }.value
+                }
                 await loading().value
                 guard !records.contains(where: { $0.id == record.id }) else { return }
                 records.insert(record, at: records.firstIndex { $0.createdAt < record.createdAt } ?? records.endIndex)
@@ -284,9 +310,11 @@ final class HistoryStore {
         [record.fileName, record.thumbnailName, "\(record.id.uuidString).json", "\(record.id.uuidString)-document.json"]
     }
 
-    private func prune() {
-        let limit = SettingsStore.shared.historyLimit
-        let doomed = Set(HistoryPolicy.idsToPrune(records, limit: limit))
+    /// Drops what the count and age settings no longer keep; runs on load, on every new capture, when either
+    /// setting changes and every hour, so an old capture goes even when nothing new comes in.
+    func prune() {
+        let settings = SettingsStore.shared
+        let doomed = Set(HistoryPolicy.idsToPrune(records, limit: settings.historyLimit, maxAge: settings.historyRetention.maxAge))
         guard !doomed.isEmpty else { return }
         records.filter { doomed.contains($0.id) }.forEach(removeFiles(of:))
         records.removeAll { doomed.contains($0.id) }

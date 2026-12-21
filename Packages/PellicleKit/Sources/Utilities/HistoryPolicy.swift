@@ -19,10 +19,15 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
     public var text: String?
     /// When the annotations saved with a screenshot last changed; nil when it has none.
     public var editedAt: Date?
+    /// The file this entry was opened from, for a file opened in Pellicle rather than captured; nil for captures.
+    public var sourcePath: String?
+    /// That file's modification date when it was opened, so opening it again unchanged finds this entry.
+    public var sourceModifiedAt: Date?
 
     public init(
         id: UUID, createdAt: Date, kind: Kind, pixelWidth: Int, pixelHeight: Int, scale: Double,
-        duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil, editedAt: Date? = nil
+        duration: Double? = nil, fileName: String, thumbnailName: String, text: String? = nil, editedAt: Date? = nil,
+        sourcePath: String? = nil, sourceModifiedAt: Date? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -35,6 +40,8 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
         self.thumbnailName = thumbnailName
         self.text = text
         self.editedAt = editedAt
+        self.sourcePath = sourcePath
+        self.sourceModifiedAt = sourceModifiedAt
     }
 
     /// True when the file names are the ones History writes, "<id>.<ext>" and "<id>-thumb.png", so a
@@ -52,12 +59,62 @@ public struct HistoryRecord: Codable, Identifiable, Sendable, Equatable {
     public var pointHeight: Int { Int((Double(pixelHeight) / max(scale, 1)).rounded()) }
 }
 
+/// How long History keeps a capture, as a Settings choice.
+public enum HistoryRetention: Int, CaseIterable, Sendable {
+    case forever = 0
+    case oneDay = 1
+    case threeDays = 3
+    case oneWeek = 7
+    case twoWeeks = 14
+    case oneMonth = 30
+
+    public var maxAge: TimeInterval? {
+        self == .forever ? nil : TimeInterval(rawValue) * 24 * 3600
+    }
+
+    public var title: String {
+        switch self {
+        case .forever: "Never"
+        case .oneDay: "After 1 day"
+        case .threeDays: "After 3 days"
+        case .oneWeek: "After 1 week"
+        case .twoWeeks: "After 2 weeks"
+        case .oneMonth: "After 1 month"
+        }
+    }
+
+    /// The choice for a stored number of days; anything unexpected keeps captures for good.
+    public init(days: Int) {
+        self = Self(rawValue: days) ?? .forever
+    }
+}
+
 public enum HistoryPolicy {
     /// Ids of the oldest records beyond the limit. A limit of 0 or less means history is off and prunes nothing.
     public static func idsToPrune(_ records: [HistoryRecord], limit: Int) -> [UUID] {
         guard limit > 0, records.count > limit else { return [] }
         let newestFirst = records.sorted { $0.createdAt > $1.createdAt }
         return newestFirst.dropFirst(limit).map(\.id)
+    }
+
+    /// Ids of the records beyond the count limit and of those older than maxAge. A limit of 0 or less keeps any
+    /// number; a maxAge of nil or 0 or less keeps them for good.
+    public static func idsToPrune(_ records: [HistoryRecord], limit: Int, maxAge: TimeInterval?, now: Date = Date()) -> [UUID] {
+        var doomed = idsToPrune(records, limit: limit)
+        if let maxAge, maxAge > 0 {
+            let cutoff = now.addingTimeInterval(-maxAge)
+            let known = Set(doomed)
+            doomed += records.filter { $0.createdAt < cutoff && !known.contains($0.id) }.map(\.id)
+        }
+        return doomed
+    }
+
+    /// The entry made the last time this file was opened, when the file hasn't changed since.
+    public static func record(openedFrom path: String, modifiedAt: Date?, in records: [HistoryRecord]) -> HistoryRecord? {
+        records.filter { $0.sourcePath == path }.max { $0.createdAt < $1.createdAt }.flatMap { record in
+            guard let modifiedAt, let opened = record.sourceModifiedAt else { return nil }
+            return abs(opened.timeIntervalSince(modifiedAt)) < 1 ? record : nil
+        }
     }
 
     /// The next screenshot whose text hasn't been read, or nil when every one has or text search is off.

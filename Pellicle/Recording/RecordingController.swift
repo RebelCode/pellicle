@@ -174,6 +174,27 @@ final class RecordingController {
         }
     }
 
+    /// Discard from the controls asks first. The recording pauses while it asks, so the question stays out of the file.
+    func confirmDiscard() {
+        confirm(.discardRecording, message: "Discard this recording?", detail: "What you’ve recorded so far is deleted.", action: "Discard") { $0.discard() }
+    }
+
+    /// Restart from the controls asks first, since it throws away what was recorded.
+    func confirmRestart() {
+        confirm(.restartRecording, message: "Start the recording again?", detail: "What you’ve recorded so far is deleted and the countdown starts over.", action: "Restart") { $0.restart() }
+    }
+
+    private func confirm(_ warning: Warning, message: String, detail: String, action: String, then perform: (RecordingController) -> Void) {
+        guard isCapturing, !Warnings.isSuppressed(warning) else { return perform(self) }
+        let pausedHere = state == .recording
+        if pausedHere { pause() }
+        if Warnings.confirm(warning, message: message, detail: detail, action: action) {
+            perform(self)
+        } else if pausedHere, state == .paused {
+            resume()
+        }
+    }
+
     /// Stops and deletes the recording without delivering anything.
     func discard() {
         guard state == .countdown || isCapturing, let session else { return }
@@ -483,8 +504,8 @@ final class RecordingController {
         let controls = RecordingControlsPanel(area: area, microphone: microphone?.name, systemAudio: configuration.capturesAudio)
         controls.onPause = { [weak self] in self?.pause() }
         controls.onResume = { [weak self] in self?.resume() }
-        controls.onRestart = { [weak self] in self?.restart() }
-        controls.onDiscard = { [weak self] in self?.discard() }
+        controls.onRestart = { [weak self] in self?.confirmRestart() }
+        controls.onDiscard = { [weak self] in self?.confirmDiscard() }
         controls.onStop = { [weak self] in self?.stop() }
         controls.present()
         self.controls = controls
@@ -544,7 +565,7 @@ final class RecordingController {
 
     private func newRecordingURL() throws -> URL {
         try FileManager.default.createDirectory(at: Self.recordingsDirectory, withIntermediateDirectories: true)
-        let name = FilenameTemplate(settings.filenameTemplate).expand(date: Date())
+        let name = settings.expandedFilename(date: Date())
         let unique = FilenameTemplate.uniqueFileName(base: name, fileExtension: "mp4") {
             FileManager.default.fileExists(atPath: Self.recordingsDirectory.appendingPathComponent($0).path)
         }

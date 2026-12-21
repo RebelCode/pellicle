@@ -513,6 +513,10 @@ final class QuickAccessView: NSView, NSDraggingSource {
 
     private func moveToTrash() {
         guard let url = trashableURL else { return }
+        guard Warnings.confirm(
+            .moveToTrash, message: "Move “\(url.lastPathComponent)” to the Trash?",
+            detail: "You can put it back from the Trash in the Finder.", action: "Move to Trash"
+        ) else { return }
         NSWorkspace.shared.recycle([url]) { [weak self] _, error in
             Task { @MainActor in
                 if error != nil {

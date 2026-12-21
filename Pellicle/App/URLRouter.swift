@@ -193,7 +193,7 @@ enum URLRouter {
             applyAppearance(value("appearance"))
             let image = loadCapture(fileURL("file"))?.image
             let out = fileURL("out")
-            let defaultName = value("name") ?? FilenameTemplate(SettingsStore.shared.filenameTemplate).expand()
+            let defaultName = value("name") ?? SettingsStore.shared.expandedFilename()
             let fileExtension = value("ext") ?? "png"
             Task {
                 let name = await NamePromptPanel.ask(defaultName: defaultName, fileExtension: fileExtension, thumbnail: image, on: NSScreen.screens[0])

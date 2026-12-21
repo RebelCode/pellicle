@@ -39,7 +39,8 @@ nonisolated enum TextRecognizer {
 final class TextCaptureController {
     static let shared = TextCaptureController()
 
-    func recognize(image: CGImage) async {
+    /// keepLineBreaks false copies the text as one run, paragraphs apart; nil and true copy it line for line.
+    func recognize(image: CGImage, keepLineBreaks: Bool? = nil) async {
         let outcome: TextRecognizer.Outcome
         do {
             outcome = try await Task.detached { try TextRecognizer.run(on: image) }.value
@@ -50,7 +51,7 @@ final class TextCaptureController {
         }
         switch outcome {
         case .text(let text):
-            copy(text)
+            copy(keepLineBreaks == false ? ReadingOrder.withoutLineBreaks(text) : text)
             HUD.show("Copied text", symbol: "text.viewfinder")
         case .code(let payload):
             copy(payload)

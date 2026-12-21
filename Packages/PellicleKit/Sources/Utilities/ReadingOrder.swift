@@ -20,6 +20,24 @@ public struct RecognizedLine: Sendable, Equatable {
 }
 
 public enum ReadingOrder {
+    /// The text as one run: the lines of a paragraph joined with spaces, a word broken with a hyphen at a line end
+    /// joined back up, and paragraphs kept apart by a blank line.
+    public static func withoutLineBreaks(_ text: String) -> String {
+        let paragraphs = text.components(separatedBy: "\n\n").map { paragraph -> String in
+            var joined = ""
+            for line in paragraph.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) where !line.isEmpty {
+                if joined.hasSuffix("-"), let first = line.first, first.isLowercase, joined.dropLast().last?.isLetter == true {
+                    joined.removeLast()
+                    joined += line
+                } else {
+                    joined += joined.isEmpty ? line : " " + line
+                }
+            }
+            return joined
+        }
+        return paragraphs.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     /// Joins recognised lines top to bottom, left to right. Boxes on the same row are joined with a space,
     /// and a gap of more than one and a half line heights becomes a blank line.
     public static func text(from lines: [RecognizedLine]) -> String {

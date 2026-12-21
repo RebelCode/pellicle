@@ -30,6 +30,18 @@ public struct BeautifyPresetLibrary: Codable, Sendable, Equatable {
         )
     }
 
+    /// The library with every picture background pointing into `directory` under the same file name, for presets
+    /// brought over from a backup made where that folder sat somewhere else.
+    public func relocatingPictures(to directory: URL) -> BeautifyPresetLibrary {
+        let moved = presets.map { preset -> BeautifyPreset in
+            guard case .image(let url) = preset.style.background else { return preset }
+            var preset = preset
+            preset.style.background = .image(directory.appendingPathComponent(url.lastPathComponent))
+            return preset
+        }
+        return BeautifyPresetLibrary(presets: moved, defaultID: defaultID)
+    }
+
     public var defaultPreset: BeautifyPreset? {
         presets.first { $0.id == defaultID }
     }

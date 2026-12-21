@@ -21,8 +21,8 @@ final class CaptureService {
     private let settings = SettingsStore.shared
 
     /// Captures a rect given in global points (top-left origin of the main display).
-    /// The rect is clipped to the display that holds most of it.
-    func captureRect(_ rect: CGRect) async throws -> Capture {
+    /// The rect is clipped to the display that holds most of it. cursor puts the pointer in the shot.
+    func captureRect(_ rect: CGRect, cursor: Bool? = nil) async throws -> Capture {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let rounded = CGRect(x: rect.minX.rounded(), y: rect.minY.rounded(), width: rect.width.rounded(), height: rect.height.rounded())
         guard let display = content.displays.max(by: { overlap($0.frame, rounded) < overlap($1.frame, rounded) }),
@@ -33,17 +33,17 @@ final class CaptureService {
         let filter = displayFilter(display, content: content)
         let scale = outputScale(for: filter)
         let local = clipped.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-        let image = try await captureImage(filter: filter, sourceRect: local, size: clipped.size, scale: scale)
+        let image = try await captureImage(filter: filter, sourceRect: local, size: clipped.size, scale: scale, cursor: cursor ?? false)
         return Capture(kind: .image(image, scale: scale), sourceRect: clipped)
     }
 
-    func captureDisplay(_ screen: NSScreen) async throws -> Capture {
+    func captureDisplay(_ screen: NSScreen, cursor: Bool? = nil) async throws -> Capture {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { throw CaptureError.noDisplay }
         let filter = displayFilter(display, content: content)
         let scale = outputScale(for: filter)
         let bounds = CGRect(origin: .zero, size: display.frame.size)
-        let image = try await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: scale)
+        let image = try await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: scale, cursor: cursor ?? false)
         return Capture(kind: .image(image, scale: scale), sourceRect: display.frame)
     }
 
@@ -95,12 +95,12 @@ final class CaptureService {
         return Capture(kind: .image(image, scale: 1), sourceRect: rect)
     }
 
-    private func captureImage(filter: SCContentFilter, sourceRect: CGRect, size: CGSize, scale: CGFloat) async throws -> CGImage {
+    private func captureImage(filter: SCContentFilter, sourceRect: CGRect, size: CGSize, scale: CGFloat, cursor: Bool = false) async throws -> CGImage {
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = sourceRect
         configuration.width = Int((size.width * scale).rounded())
         configuration.height = Int((size.height * scale).rounded())
-        configuration.showsCursor = false
+        configuration.showsCursor = cursor
         configuration.captureResolution = .best
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }

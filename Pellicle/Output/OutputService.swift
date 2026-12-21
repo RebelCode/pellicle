@@ -30,8 +30,9 @@ final class OutputService {
         capture.mediaURL?.pathExtension ?? settings.imageFormat.fileExtension
     }
 
+    /// The template filled in for this capture, with the counter as it stands; saving to the folder moves it on.
     func baseName(for capture: Capture) -> String {
-        FilenameTemplate(settings.filenameTemplate).expand(date: capture.createdAt)
+        settings.expandedFilename(date: capture.createdAt)
     }
 
     /// Writes the capture to url, or to the save folder under `name` or the filename template when url is nil.
@@ -45,12 +46,14 @@ final class OutputService {
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try ImageEncoder.encode(image, as: format, quality: settings.imageQuality, scale: scale)
             try data.write(to: destination, options: .atomic)
+            if url == nil { settings.advanceFilenameCounter() }
             return destination
         case .video:
             let video = capture.mediaURL!
             let destination = url ?? uniqueURL(in: settings.saveFolder, base: name ?? baseName(for: capture), fileExtension: video.pathExtension)
             try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fileManager.copyItem(at: video, to: destination)
+            if url == nil { settings.advanceFilenameCounter() }
             return destination
         }
     }
