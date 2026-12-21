@@ -37,7 +37,7 @@ final class HistoryWindowController: NSWindowController {
         hosting.sizingOptions = []
         window.contentViewController = hosting
         window.setContentSize(NSSize(width: 940, height: 640))
-        if !QuietMode.isOn {
+        if !QuietMode.isolated {
             window.setFrameAutosaveName("PellicleHistory")
         }
         window.center()

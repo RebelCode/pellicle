@@ -30,7 +30,7 @@ final class Updater: NSObject {
 
     static var isAllowed: Bool {
         #if DEBUG
-        if QuietMode.isOn { return false }
+        if QuietMode.isolated { return false }
         if UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["pellicleURL"] != nil { return false }
         #endif
         return true

@@ -45,6 +45,7 @@ enum DebugSelfTest {
             case "modes": await modes()
             case "integrity": await integrity()
             case "freeze": await freeze()
+            case "freeze-live": await freezeLive(directory: options["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
             case "motion": await motion()
             case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
             case "canvas": await canvas()
@@ -2178,7 +2179,8 @@ enum DebugSelfTest {
         }
         await pause(0.6)
         check("the overlay covers the display", panel.frame == screen.frame, "\(panel.frame)")
-        guard let snapshot = overlay.snapshots[screen.displayID], overlay.isFrozen else {
+        check("the overlay opens and closes without a window animation", panel.animationBehavior == .none, "\(panel.animationBehavior.rawValue)")
+        guard let snapshot = overlay.shownImage(of: screen.displayID), overlay.isFrozen else {
             overlay.cancel()
             _ = await task.value
             return check("the overlay shows a frozen frame", false, "no snapshot")
@@ -2214,7 +2216,7 @@ enum DebugSelfTest {
     }
 
     /// The overlay's floating chrome and the crosshair through the mouse, in global top-left points, which draw over the frame.
-    private static func chromeRects(_ view: NSView, mouse: CGPoint) -> [CGRect] {
+    static func chromeRects(_ view: NSView, mouse: CGPoint) -> [CGRect] {
         let height = view.bounds.height
         let floating = view.subviews.filter { !$0.isHidden && $0.frame != view.bounds }.map { subview in
             CGRect(x: subview.frame.minX, y: height - subview.frame.maxY, width: subview.frame.width, height: subview.frame.height).insetBy(dx: -12, dy: -12)
@@ -2345,6 +2347,13 @@ enum DebugSelfTest {
         guard let record = await waitFor(5, { store.record(for: capture.id) }) else { return check("history record", false, "never appeared") }
         let documentURL = store.documentURL(for: record.id)
         let plainThumbnail = try? Data(contentsOf: store.thumbnailURL(for: record))
+        let plainShare = store.fileForDragging(record)
+        let expectedName = OutputService.shared.baseName(createdAt: record.createdAt)
+        let storedBytes = (try? Data(contentsOf: store.fileURL(for: record)))?.count
+        check("an unedited capture is shared under its filename, not its History id", plainShare.deletingPathExtension().lastPathComponent == expectedName,
+              "\(plainShare.lastPathComponent) vs \(expectedName)")
+        check("the shared file holds the stored image", (try? Data(contentsOf: plainShare))?.count == storedBytes && storedBytes != nil, "\(storedBytes ?? -1) bytes")
+        check("sharing it again finds the same file", store.fileForDragging(record) == plainShare, "")
 
         func reopen() -> EditorWindowController? {
             guard let latest = store.record(for: record.id), let capture = store.capture(for: latest) else { return nil }

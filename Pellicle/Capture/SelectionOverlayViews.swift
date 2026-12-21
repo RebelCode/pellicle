@@ -14,6 +14,8 @@ final class OverlayPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
+        // The window server's open and close animations zoom and fade the whole frozen screen in and out.
+        animationBehavior = .none
         acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         setFrame(screen.frame, display: false)
@@ -120,7 +122,7 @@ final class OverlayView: NSView {
         let wholeScreen = purpose == .fullscreen && mouseHere ? bounds : nil
 
         canvas.render(
-            frozen: overlay.isFrozen ? overlay.snapshots[screen.displayID] : nil,
+            frozen: overlay.isFrozen ? overlay.shownImage(of: screen.displayID) : nil,
             selection: selection,
             window: selection == nil ? wholeScreen ?? window.map { local($0.frame) } : nil,
             windowRadius: wholeScreen != nil || window.map({ $0.frame == screen.frame }) == true ? 0 : Design.Radius.window,
@@ -228,7 +230,7 @@ final class OverlayView: NSView {
     }
 
     private func layoutLoupe(at point: NSPoint, visible: Bool) {
-        guard visible, let snapshot = overlay.snapshots[screen.displayID] else {
+        guard visible, let snapshot = overlay.shownImage(of: screen.displayID) else {
             loupe.isHidden = true
             return
         }

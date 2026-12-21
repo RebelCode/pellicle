@@ -161,7 +161,7 @@ final class AreaSelectionOverlay {
         current = overlay
         let freezes = overlay.isAllInOne || overlay.purpose.canFreeze
         if freezes && SettingsStore.shared.freezeScreen && Permissions.hasScreenRecording {
-            overlay.snapshots = await CaptureService.shared.snapshots(of: NSScreen.screens)
+            (overlay.snapshots, overlay.screenImages) = await CaptureService.shared.frozenImages(of: NSScreen.screens)
             overlay.hasFrozenFrame = !overlay.snapshots.isEmpty
             if overlay.hasFrozenFrame { await overlay.captureTransientWindows() }
         }
@@ -207,6 +207,8 @@ final class AreaSelectionOverlay {
     private(set) var selection: NSRect?
     private(set) var hoveredWindow: WindowPicker.Item?
     private(set) var snapshots: [CGDirectDisplayID: CGImage] = [:]
+    /// The displays as they looked when the overlay opened, own windows included, drawn while the screen is frozen.
+    private var screenImages: [CGDirectDisplayID: CGImage] = [:]
     /// The display the All-In-One mode picker sits on.
     private(set) var homeScreen: NSScreen?
     private var hasFrozenFrame = false
@@ -526,10 +528,15 @@ final class AreaSelectionOverlay {
         update()
     }
 
+    /// What the overlay shows of a display and the loupe magnifies: the screen as it looked when frozen, else a capture of it.
+    func shownImage(of displayID: CGDirectDisplayID) -> CGImage? {
+        screenImages[displayID] ?? snapshots[displayID]
+    }
+
     /// The sRGB colour of the pixel under `point`, read from the frame the loupe magnifies.
     func color(at point: NSPoint) -> SampledColor? {
         let screen = screen(containing: point)
-        guard let snapshot = snapshots[screen.displayID] else { return nil }
+        guard let snapshot = shownImage(of: screen.displayID) else { return nil }
         let scale = CGFloat(snapshot.width) / screen.frame.width
         let x = Int(((point.x - screen.frame.minX) * scale).rounded(.down))
         let y = Int(((screen.frame.maxY - point.y) * scale).rounded(.down))

@@ -94,7 +94,7 @@ final class CaptureService {
         return capture
     }
 
-    /// Native-resolution images of each display, for the selection loupe and for freezing the screen.
+    /// Native-resolution images of each display, for the selection loupe.
     func snapshots(of screens: [NSScreen]) async -> [CGDirectDisplayID: CGImage] {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return [:] }
         var images: [CGDirectDisplayID: CGImage] = [:]
@@ -107,7 +107,23 @@ final class CaptureService {
         return images
     }
 
-    /// Cuts `rect` (global points) out of a display image from `snapshots(of:)`, at the scale a live capture would use.
+    /// The screen to freeze, each display taken twice from one look at the screen: as a capture takes it, to cut
+    /// captures from, and exactly as it looks, Pellicle's own windows included, to show while it's frozen.
+    func frozenImages(of screens: [NSScreen]) async -> (captures: [CGDirectDisplayID: CGImage], shown: [CGDirectDisplayID: CGImage]) {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return ([:], [:]) }
+        var captures: [CGDirectDisplayID: CGImage] = [:], shown: [CGDirectDisplayID: CGImage] = [:]
+        for screen in screens {
+            guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { continue }
+            let filter = displayFilter(display, content: content)
+            let bounds = CGRect(origin: .zero, size: display.frame.size)
+            let scale = CGFloat(filter.pointPixelScale)
+            shown[screen.displayID] = try? await captureImage(filter: SCContentFilter(display: display, excludingWindows: []), sourceRect: bounds, size: bounds.size, scale: scale)
+            captures[screen.displayID] = try? await captureImage(filter: filter, sourceRect: bounds, size: bounds.size, scale: scale)
+        }
+        return (captures, shown)
+    }
+
+    /// Cuts `rect` (global points) out of a display image from `snapshots(of:)` or `frozenImages(of:)`, at the scale a live capture would use.
     func capture(_ rect: CGRect, from snapshot: CGImage, of screen: NSScreen) -> Capture? {
         let display = Displays.globalRect(fromAppKit: screen.frame)
         let pixelScale = CGFloat(snapshot.width) / display.width

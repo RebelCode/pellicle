@@ -272,14 +272,30 @@ final class HistoryStore {
         return Capture(id: record.id, kind: .image(rendered, scale: document.scale), createdAt: record.createdAt)
     }
 
-    /// A file to drag out of History: the stored file, or a render of its annotations in the cache folder.
+    /// A file to drag out of History: the stored file or a render of its annotations, under the capture's own
+    /// filename in the cache folder, so Share, Mail and Finder see a name rather than the record's id.
     func fileForDragging(_ record: HistoryRecord) -> URL {
-        guard let editedAt = record.editedAt, let capture = flattenedCapture(for: record) else { return fileURL(for: record) }
+        guard let editedAt = record.editedAt, let capture = flattenedCapture(for: record) else { return namedCopy(of: record) }
         let folder = OutputService.shared.cacheDirectory
             .appendingPathComponent("History-\(record.id.uuidString)-\(Int(editedAt.timeIntervalSince1970))", isDirectory: true)
         let url = folder.appendingPathComponent(OutputService.shared.baseName(for: capture)).appendingPathExtension("png")
         if FileManager.default.fileExists(atPath: url.path) { return url }
         return (try? OutputService.shared.save(capture, to: url)) ?? fileURL(for: record)
+    }
+
+    private func namedCopy(of record: HistoryRecord) -> URL {
+        let stored = fileURL(for: record)
+        let folder = OutputService.shared.cacheDirectory.appendingPathComponent("History-\(record.id.uuidString)", isDirectory: true)
+        let url = folder.appendingPathComponent(OutputService.shared.baseName(createdAt: record.createdAt)).appendingPathExtension(stored.pathExtension)
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: url.path) { return url }
+        do {
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+            if (try? fileManager.linkItem(at: stored, to: url)) == nil { try fileManager.copyItem(at: stored, to: url) }
+            return url
+        } catch {
+            return stored
+        }
     }
 
     /// Keeps a screenshot's annotations next to it, or drops them when document is nil, and redraws its

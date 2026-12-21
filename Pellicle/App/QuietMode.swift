@@ -16,13 +16,41 @@ enum QuietMode {
         #endif
     }()
 
+    /// `-pellicleIsolated YES` keeps the state, hotkeys and menu bar icon of a quiet launch but leaves windows
+    /// and key handling as they are, so keyboard focus, window levels and system panels behave as in a real run.
+    /// Only app activation is withheld, so a check on a busy Mac never pulls focus.
+    nonisolated static let isIsolatedOnly: Bool = {
+        #if DEBUG
+        let value = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["pellicleIsolated"]
+        return ["yes", "1", "true"].contains("\(value ?? "")".lowercased())
+        #else
+        return false
+        #endif
+    }()
+
+    nonisolated static var isolated: Bool { isOn || isIsolatedOnly }
+
     /// Per-process folder in the temporary directory, standing in for Application Support, Caches and preferences.
     nonisolated static let container: URL? = {
-        guard isOn else { return nil }
+        guard isolated else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pellicle-quiet-\(getpid())", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }()
+
+    /// `-pellicleLiveOverlay YES` lets the area overlay go up for real, at its own level, for checks that read it off
+    /// the display. It still never takes key or the mouse, and the app still never activates.
+    nonisolated static let liveOverlay: Bool = {
+        #if DEBUG
+        let value = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["pellicleLiveOverlay"]
+        return isOn && ["yes", "1", "true"].contains("\(value ?? "")".lowercased())
+        #else
+        return false
+        #endif
+    }()
+
+    /// Windows a live check puts on screen for real, alongside the overlay.
+    static let liveWindow = NSUserInterfaceItemIdentifier("pellicle.live-check")
 
     nonisolated static func directory(_ name: String) -> URL? {
         container?.appendingPathComponent(name, isDirectory: true)
@@ -40,15 +68,19 @@ enum QuietMode {
 
     static func install() {
         #if DEBUG
-        guard isOn else { return }
+        guard isolated else { return }
+        swap(NSApplication.self, "activate", "quiet_activate")
+        swap(NSApplication.self, "activateIgnoringOtherApps:", "quiet_activateIgnoringOtherApps:")
+        swap(NSRunningApplication.self, "activateWithOptions:", "quiet_activateWithOptions:")
+        guard isOn else {
+            Logger.pellicle.info("Isolated mode on, state in \(container?.path ?? "", privacy: .public)")
+            return
+        }
         swap(NSWindow.self, "orderFront:", "quiet_orderFront:")
         swap(NSWindow.self, "orderFrontRegardless", "quiet_orderFrontRegardless")
         swap(NSWindow.self, "makeKeyAndOrderFront:", "quiet_makeKeyAndOrderFront:")
         swap(NSWindow.self, "makeKeyWindow", "quiet_makeKeyWindow")
         swap(NSWindow.self, "setLevel:", "quiet_setLevel:")
-        swap(NSApplication.self, "activate", "quiet_activate")
-        swap(NSApplication.self, "activateIgnoringOtherApps:", "quiet_activateIgnoringOtherApps:")
-        swap(NSRunningApplication.self, "activateWithOptions:", "quiet_activateWithOptions:")
         Logger.pellicle.info("Quiet mode on, state in \(container?.path ?? "", privacy: .public)")
         #endif
     }
@@ -65,6 +97,11 @@ enum QuietMode {
     /// everything else goes to the back of the normal level, where screencapture -l still sees it.
     fileprivate static func sendBack(_ window: NSWindow) {
         window.isRestorable = false
+        if liveOverlay, window is OverlayPanel || window.identifier == liveWindow {
+            window.ignoresMouseEvents = true
+            window.quiet_orderFrontRegardless()
+            return
+        }
         window.level = .normal
         if let parent = window.parent {
             window.order(.above, relativeTo: parent.windowNumber)
@@ -89,10 +126,13 @@ enum QuietMode {
 // itself sets the level for real.
 fileprivate extension NSWindow {
     @objc func quiet_orderFront(_ sender: Any?) { QuietMode.sendBack(self) }
-    @objc func quiet_orderFrontRegardless() { QuietMode.sendBack(self) }
+    @objc dynamic func quiet_orderFrontRegardless() { QuietMode.sendBack(self) }
     @objc func quiet_makeKeyAndOrderFront(_ sender: Any?) { QuietMode.sendBack(self) }
     @objc func quiet_makeKeyWindow() {}
-    @objc dynamic func quiet_setLevel(_ level: Int) { quiet_setLevel(NSWindow.Level.normal.rawValue) }
+    @objc dynamic func quiet_setLevel(_ level: Int) {
+        let live = QuietMode.liveOverlay && (self is OverlayPanel || identifier == QuietMode.liveWindow)
+        quiet_setLevel(live ? level : NSWindow.Level.normal.rawValue)
+    }
 }
 
 fileprivate extension NSApplication {

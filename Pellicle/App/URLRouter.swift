@@ -227,6 +227,18 @@ enum URLRouter {
 
     private static func handleDebug(_ route: String, value: (String) -> String?, fileURL: (String) -> URL?, activate: Bool) {
         let coordinator = AppCoordinator.shared
+        if value("key") == "1" {
+            // What hovering a card or clicking a pin does to give it the keyboard, for runs with no pointer.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if route == "debug/pin" {
+                    PinController.shared.debugWindows.last?.makeKey()
+                } else if route == "debug/open-editor" {
+                    NSApp.windows.first { $0.windowController is EditorWindowController }?.makeKey()
+                } else {
+                    QuickAccessController.shared.debugPanels.last?.takeKeyboard()
+                }
+            }
+        }
         switch route {
         case "capture-rect":
             captureRect(
@@ -377,6 +389,11 @@ enum URLRouter {
                 Logger.pellicle.error("record-rect: Screen Recording permission missing")
                 return
             }
+            let settings = SettingsStore.shared
+            if let camera = value("camera") { settings.recordingCamera = camera == "1" }
+            if let keys = value("keys") { settings.recordingKeystrokes = keys == "1" }
+            if let mode = value("keyMode").flatMap(KeystrokeFeed.Mode.init) { settings.recordingKeystrokeMode = mode }
+            if let countdown = value("countdown").flatMap(Int.init) { settings.recordingCountdown = countdown }
             RecordingController.shared.debugRecord(
                 rect: CGRect(x: x, y: y, width: w, height: h), seconds: value("seconds").flatMap(Double.init) ?? 3,
                 gif: value("gif") == "1", out: fileURL("out")
