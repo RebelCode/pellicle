@@ -162,17 +162,20 @@ enum DebugRecording {
     /// with a quiet 440 Hz tone when audio is on. `scene` draws a desktop with a window and a moving pointer instead;
     /// without `pointer` the scene leaves the pointer out, as a recording that logs its cursor does.
     static func makeSyntheticVideo(seconds: Double, to url: URL, fps: Int = 30, size: CGSize = CGSize(width: 480, height: 300), audio: Bool = false,
-                                   scene: Bool = false, pointer: Bool = true) async throws {
+                                   scene: Bool = false, pointer: Bool = true, fragmented: Bool = false, bitRate: Int? = nil) async throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        if fragmented { writer.movieFragmentInterval = StreamRecorder.fragmentInterval }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
-        ])
+        ].merging(bitRate.map { [AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: $0]] } ?? [:]) { $1 })
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: Int(size.width), kCVPixelBufferHeightKey as String: Int(size.height),
         ])
+        // Fragments are written as a live recording writes them, so the movie is laid out the way a real one is.
+        input.expectsMediaDataInRealTime = fragmented
         writer.add(input)
         let sampleRate = 48_000
         var tone: (input: AVAssetWriterInput, format: CMAudioFormatDescription)?
@@ -180,6 +183,7 @@ enum DebugRecording {
             let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
             ])
+            audioInput.expectsMediaDataInRealTime = fragmented
             writer.add(audioInput)
             tone = (audioInput, try toneFormat(sampleRate: sampleRate))
         }
@@ -199,7 +203,7 @@ enum DebugRecording {
                 guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
                     throw RecordingError.emptyFile
                 }
-                draw(frame: videoIndex, of: frames, into: buffer, size: size, scene: scene, pointer: pointer)
+                draw(frame: videoIndex, of: frames, into: buffer, size: size, scene: scene, pointer: pointer, busy: bitRate != nil)
                 adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(videoIndex), timescale: CMTimeScale(fps)))
                 videoIndex += 1
                 if videoIndex == frames { input.markAsFinished() }
@@ -254,7 +258,8 @@ enum DebugRecording {
         return sample
     }
 
-    private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize, scene: Bool, pointer: Bool) {
+    /// `busy` scatters changing tiles over the picture, so the encoder has as much to do as on a busy screen.
+    private static func draw(frame: Int, of total: Int, into buffer: CVPixelBuffer, size: CGSize, scene: Bool, pointer: Bool, busy: Bool = false) {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(
@@ -269,6 +274,17 @@ enum DebugRecording {
         }
         context.setFillColor(NSColor(hue: progress * 0.6, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor)
         context.fill(CGRect(origin: .zero, size: size))
+        if busy {
+            var seed = UInt64(frame &+ 1) &* 0x9E37_79B9_7F4A_7C15
+            func next() -> CGFloat {
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+                return CGFloat(seed % 10_000) / 10_000
+            }
+            for _ in 0..<1_500 {
+                context.setFillColor(CGColor(red: next(), green: next(), blue: next(), alpha: 1))
+                context.fill(CGRect(x: next() * size.width, y: next() * size.height, width: 6 + next() * 40, height: 6 + next() * 24))
+            }
+        }
         context.setFillColor(NSColor.white.cgColor)
         let unit = size.height / 300
         let x = 30 * unit + (size.width - 120 * unit) * progress

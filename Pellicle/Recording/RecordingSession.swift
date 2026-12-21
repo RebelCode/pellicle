@@ -19,8 +19,8 @@ enum RecordingError: LocalizedError {
     }
 }
 
-/// One SCStream feeding a StreamRecorder. The file is written in its own folder under Unfinished Recordings,
-/// with a manifest beside it, and moves to `url` once it's complete. A crash leaves the folder for
+/// One SCStream feeding a StreamRecorder. The file is written in fragments in its own folder under Unfinished
+/// Recordings, with a manifest beside it, and once it's complete is copied to `url` as a standard MP4. A crash leaves the folder for
 /// RecordingRecovery to find at the next launch.
 final class RecordingSession: NSObject, SCStreamDelegate {
     let url: URL
@@ -87,6 +87,13 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         finalTimeline = await recorder.timeline()
         defer { try? FileManager.default.removeItem(at: workFolder) }
         guard let written = await recorder.finish(at: end) else { return nil }
+        do {
+            try await MovieRemux.standardize(written, to: url)
+            return url
+        } catch {
+            // The fragmented file still plays everywhere AVFoundation does, so it's kept rather than lost.
+            Logger.pellicle.error("Remuxing the recording failed, keeping it fragmented: \(error.localizedDescription, privacy: .public)")
+        }
         do {
             try? FileManager.default.removeItem(at: url)
             try FileManager.default.moveItem(at: written, to: url)
