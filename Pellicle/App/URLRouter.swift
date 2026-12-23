@@ -393,6 +393,12 @@ enum URLRouter {
                 return
             }
             let settings = SettingsStore.shared
+            if let name = value("mic"), let microphone = Microphones.all.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
+                settings.recordingMicrophone = true
+                settings.recordingMicrophoneID = microphone.id
+            }
+            if let audio = value("audio") { settings.recordingSystemAudio = audio == "1" }
+            if let mono = value("mono") { settings.recordingMonoAudio = mono == "1" }
             if let camera = value("camera") { settings.recordingCamera = camera == "1" }
             if let keys = value("keys") { settings.recordingKeystrokes = keys == "1" }
             if let mode = value("keyMode").flatMap(KeystrokeFeed.Mode.init) { settings.recordingKeystrokeMode = mode }
