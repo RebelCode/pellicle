@@ -63,6 +63,61 @@ extension DebugSelfTest {
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }
 
+    /// Records the whole main display with system audio and a real microphone, both mixed to mono, and checks that no
+    /// sound goes missing: every track must run as long as the picture. `mic` is part of a microphone's name.
+    static func recordAudio(microphone name: String?, seconds: Double, pause pauses: Bool) async {
+        let controller = RecordingController.shared
+        let settings = SettingsStore.shared
+        guard let microphone = name.flatMap({ name in Microphones.all.first { $0.name.localizedCaseInsensitiveContains(name) } }) else {
+            check("microphone given", false, "pass mic=<part of its name>, one of \(Microphones.all.map(\.name))")
+            return
+        }
+        settings.recordingCountdown = 0
+        settings.recordingFPS = 30
+        settings.recordingResolution = .native
+        settings.recordingSystemAudio = true
+        settings.recordingMonoAudio = true
+        settings.recordingMicrophone = true
+        settings.recordingMicrophoneID = microphone.id
+        controller.debugRecord(rect: Displays.globalRect(fromAppKit: NSScreen.screens[0].frame), seconds: 600, gif: false, out: nil)
+        guard await waitUntilRecording(), let recorder = controller.debugRecorder else {
+            check("recording started", false, controller.debugLastStartError ?? "state \(controller.state)")
+            return
+        }
+        info("microphone", controller.debugLastOptions?.microphone == true ? "\(microphone.name), \(controller.debugLastOptions?.microphoneChannels ?? 0) channels" : "not recorded")
+        await pause(seconds / 2)
+        if pauses {
+            controller.pause()
+            await pause(1.3)
+            controller.resume()
+        }
+        await pause(seconds / 2)
+        let counts = recorder.debugAudioCounts()
+        controller.stop()
+        guard let video = await recordedVideo(within: 60) else {
+            check("recording delivered", false, "no card")
+            return
+        }
+        for (track, count) in [("system audio", counts.system), ("microphone", counts.microphone)] {
+            let outcomes = count?.outcomes ?? [:]
+            check("\(track): nothing dropped while recording", outcomes[.written, default: 0] > 100 && outcomes[.overlapping, default: 0] <= (pauses ? 1 : 0)
+                  && outcomes[.notReady] == nil && outcomes[.failed] == nil,
+                  outcomes.map { "\($0.key.rawValue) \($0.value)" }.sorted().joined(separator: ", ")
+                  + String(format: ", stamps %.3f to %.3f ms from the previous end", (count?.earliest ?? 0) * 1_000, (count?.latest ?? 0) * 1_000))
+        }
+        let asset = AVURLAsset(url: video)
+        let picture = (try? await asset.loadTracks(withMediaType: .video).first?.load(.timeRange).duration.seconds) ?? 0
+        let tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        check("two audio tracks", tracks.count == 2, "\(tracks.count)")
+        for (index, track) in tracks.enumerated() {
+            let range = try? await track.load(.timeRange)
+            let length = range?.duration.seconds ?? 0
+            check("audio track \(index + 1) runs as long as the picture", picture > seconds - 1 && abs(picture - length) < 0.15,
+                  String(format: "video %.3fs, audio %.3fs from %.3fs", picture, length, range?.start.seconds ?? 0))
+        }
+        info("video", video.path)
+    }
+
     static func recordMicWarning() async {
         let controller = RecordingController.shared
         let rect = cornerRect(width: 520, height: 300, inset: 80)

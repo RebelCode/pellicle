@@ -22,6 +22,10 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         var microphoneChannels = 1
     }
 
+    enum AudioOutcome: String {
+        case written, outsideRecording, overlapping, notReady, failed
+    }
+
     static let fragmentInterval = CMTime(value: 1, timescale: 1)
 
     let queue = DispatchQueue(label: "com.rebelcode.pellicle.recorder", qos: .userInitiated)
@@ -45,6 +49,16 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
     #if DEBUG
     private(set) var debugWrittenFrames = 0
     private(set) var debugDroppedInPause = 0
+    /// Per audio track: how many buffers ended each way, and how far their stamps sat from the end of the one before.
+    struct AudioCounts {
+        var outcomes: [AudioOutcome: Int] = [:]
+        var earliest = 0.0
+        var latest = 0.0
+    }
+    private var debugAudio: [ObjectIdentifier: AudioCounts] = [:]
+    func debugAudioCounts() -> (system: AudioCounts?, microphone: AudioCounts?) {
+        queue.sync { (systemAudio.flatMap { debugAudio[ObjectIdentifier($0)] }, microphone.flatMap { debugAudio[ObjectIdentifier($0)] }) }
+    }
     /// Writers left open by debugAbandon, kept alive so nothing closes their files.
     nonisolated(unsafe) private static var abandoned: [AVAssetWriter] = []
 
@@ -249,17 +263,31 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         }
     }
 
+    private func appendAudio(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) {
+        let outcome = writeAudio(sampleBuffer, to: input)
+        #if DEBUG
+        debugAudio[ObjectIdentifier(input), default: AudioCounts()].outcomes[outcome, default: 0] += 1
+        #endif
+    }
+
     /// Audio only starts once the first frame has started the timeline, and a buffer that would
     /// overlap the one before it (which happens right after a resume) is skipped.
-    private func appendAudio(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) {
-        guard !holding, lastVideoTime != nil, let mapped = timeline.map(sampleBuffer.presentationTimeStamp) else { return }
-        guard let sampleBuffer = options.mono ? monoBuffer(sampleBuffer) : sampleBuffer else { return }
+    private func writeAudio(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) -> AudioOutcome {
+        guard !holding, lastVideoTime != nil, let mapped = timeline.map(sampleBuffer.presentationTimeStamp) else { return .outsideRecording }
+        guard let sampleBuffer = options.mono ? monoBuffer(sampleBuffer) : sampleBuffer else { return .failed }
         let key = ObjectIdentifier(input)
-        if let end = audioEnds[key], mapped < end { return }
-        guard input.isReadyForMoreMediaData, let retimed = Self.retimed(sampleBuffer, by: mapped - sampleBuffer.presentationTimeStamp) else { return }
-        if input.append(retimed) {
-            audioEnds[key] = mapped + sampleBuffer.duration
+        #if DEBUG
+        if let end = audioEnds[key] {
+            let gap = (mapped - end).seconds
+            debugAudio[key, default: AudioCounts()].earliest = min(debugAudio[key]?.earliest ?? 0, gap)
+            debugAudio[key, default: AudioCounts()].latest = max(debugAudio[key]?.latest ?? 0, gap)
         }
+        #endif
+        if let end = audioEnds[key], mapped < end { return .overlapping }
+        guard input.isReadyForMoreMediaData else { return .notReady }
+        guard let retimed = Self.retimed(sampleBuffer, by: mapped - sampleBuffer.presentationTimeStamp), input.append(retimed) else { return .failed }
+        audioEnds[key] = mapped + sampleBuffer.duration
+        return .written
     }
 
     private static func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {

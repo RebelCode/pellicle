@@ -50,6 +50,7 @@ enum DebugSelfTest {
             case "capture": await captureExtras(fixture: options["fixture"].flatMap { pid_t($0) }, out: out)
             case "canvas": await canvas()
             case "record-options": await recordOptions()
+            case "record-audio": await recordAudio(microphone: options["mic"], seconds: Double(options["seconds"] ?? "") ?? 10, pause: options["pause"] == "1")
             case "record-mic-warning": await recordMicWarning()
             case "record-camera-full": await recordCameraFullFrame()
             case "record-recover": await recordRecover()
