@@ -395,25 +395,13 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         let time = sampleBuffer.presentationTimeStamp
         guard (time - lastLevelReport).seconds >= 0.05 || time < lastLevelReport else { return }
         lastLevelReport = time
-        let level = Self.peak(of: sampleBuffer)
+        // A level that can't be read holds off the silence warning rather than setting it off.
+        let level = Self.peak(of: sampleBuffer) ?? SilenceDetector.threshold
         Task { @MainActor in onLevel(level) }
     }
 
-    private static func peak(of sampleBuffer: CMSampleBuffer) -> Float {
-        guard let format = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return 0 }
-        var peak: Float = 0
-        try? sampleBuffer.withAudioBufferList { list, _ in
-            for buffer in list {
-                guard let data = buffer.mData else { continue }
-                if format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32 {
-                    let samples = data.assumingMemoryBound(to: Float.self)
-                    for index in 0..<Int(buffer.mDataByteSize) / 4 { peak = max(peak, abs(samples[index])) }
-                } else if format.mBitsPerChannel == 16 {
-                    let samples = data.assumingMemoryBound(to: Int16.self)
-                    for index in 0..<Int(buffer.mDataByteSize) / 2 { peak = max(peak, abs(Float(samples[index]) / Float(Int16.max))) }
-                }
-            }
-        }
-        return min(1, peak)
+    private static func peak(of sampleBuffer: CMSampleBuffer) -> Float? {
+        guard let format = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return nil }
+        return try? sampleBuffer.withAudioBufferList { list, _ in AudioPeak.peak(of: list, format: format) }
     }
 }
