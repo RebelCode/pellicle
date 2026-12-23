@@ -43,7 +43,7 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
     private var holding = false
     private var lastVideoTime: CMTime?
     private var lastFrame: CMSampleBuffer?
-    private var audioEnds: [ObjectIdentifier: CMTime] = [:]
+    private var audioEnds: [ObjectIdentifier: AudioTrackEnd] = [:]
     private var lastLevelReport = CMTime.zero
     private var monoFormats: [Float64: CMAudioFormatDescription] = [:]
     #if DEBUG
@@ -270,24 +270,54 @@ nonisolated final class StreamRecorder: NSObject, SCStreamOutput, @unchecked Sen
         #endif
     }
 
-    /// Audio only starts once the first frame has started the timeline, and a buffer that would
-    /// overlap the one before it (which happens right after a resume) is skipped.
+    /// Audio only starts once the first frame has started the timeline. AudioTrackEnd keeps the track unbroken from there.
     private func writeAudio(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) -> AudioOutcome {
         guard !holding, lastVideoTime != nil, let mapped = timeline.map(sampleBuffer.presentationTimeStamp) else { return .outsideRecording }
         guard let sampleBuffer = options.mono ? monoBuffer(sampleBuffer) : sampleBuffer else { return .failed }
         let key = ObjectIdentifier(input)
         #if DEBUG
-        if let end = audioEnds[key] {
+        if let end = audioEnds[key]?.time {
             let gap = (mapped - end).seconds
             debugAudio[key, default: AudioCounts()].earliest = min(debugAudio[key]?.earliest ?? 0, gap)
             debugAudio[key, default: AudioCounts()].latest = max(debugAudio[key]?.latest ?? 0, gap)
         }
         #endif
-        if let end = audioEnds[key], mapped < end { return .overlapping }
+        guard let placement = audioEnds[key, default: AudioTrackEnd()].place(mapped, duration: sampleBuffer.duration) else { return .overlapping }
+        if placement.silence > .zero, !writeSilence(placement.silence, before: placement.time, like: sampleBuffer, to: input) { return .notReady }
         guard input.isReadyForMoreMediaData else { return .notReady }
-        guard let retimed = Self.retimed(sampleBuffer, by: mapped - sampleBuffer.presentationTimeStamp), input.append(retimed) else { return .failed }
-        audioEnds[key] = mapped + sampleBuffer.duration
+        guard let retimed = Self.retimed(sampleBuffer, by: placement.time - sampleBuffer.presentationTimeStamp), input.append(retimed) else { return .failed }
+        audioEnds[key, default: AudioTrackEnd()].advance(to: placement.time + sampleBuffer.duration)
         return .written
+    }
+
+    /// Fills a hole up to `end` a second at a time. When the writer can't take it all, the next buffer picks up the rest.
+    private func writeSilence(_ length: CMTime, before end: CMTime, like sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput) -> Bool {
+        guard let rate = sampleBuffer.formatDescription?.audioStreamBasicDescription?.mSampleRate else { return false }
+        var start = end - length
+        while start < end {
+            let samples = Int((min((end - start).seconds, 1) * rate).rounded())
+            guard samples > 0 else { break }
+            guard input.isReadyForMoreMediaData, let silence = Self.silence(samples: samples, at: start, like: sampleBuffer), input.append(silence) else { return false }
+            start = start + silence.duration
+            audioEnds[ObjectIdentifier(input), default: AudioTrackEnd()].advance(to: start)
+        }
+        return true
+    }
+
+    private static func silence(samples: Int, at time: CMTime, like sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let description = sampleBuffer.formatDescription, let format = description.audioStreamBasicDescription else { return nil }
+        let planes = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 ? Int(format.mChannelsPerFrame) : 1
+        let length = samples * Int(format.mBytesPerFrame) * planes
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length, blockAllocator: nil, customBlockSource: nil,
+                                                 offsetToData: 0, dataLength: length, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+              let block, CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: length) == noErr else { return nil }
+        var result: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: nil, dataBuffer: block, formatDescription: description, sampleCount: samples,
+            presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &result
+        )
+        return result
     }
 
     private static func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {

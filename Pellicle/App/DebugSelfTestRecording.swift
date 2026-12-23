@@ -63,9 +63,9 @@ extension DebugSelfTest {
         check("no stray recording windows", strayRecordingWindows().isEmpty, "\(strayRecordingWindows())")
     }
 
-    /// Records the whole main display with system audio and a real microphone, both mixed to mono, and checks that no
-    /// sound goes missing: every track must run as long as the picture. `mic` is part of a microphone's name.
-    static func recordAudio(microphone name: String?, seconds: Double, pause pauses: Bool) async {
+    /// Records the whole main display with system audio and a real microphone and checks that no sound goes missing: every
+    /// track must run as long as the picture, across any number of pauses. `name` is part of a microphone's name.
+    static func recordAudio(microphone name: String?, seconds: Double, pauses: Int, mono: Bool) async {
         let controller = RecordingController.shared
         let settings = SettingsStore.shared
         guard let microphone = name.flatMap({ name in Microphones.all.first { $0.name.localizedCaseInsensitiveContains(name) } }) else {
@@ -76,7 +76,7 @@ extension DebugSelfTest {
         settings.recordingFPS = 30
         settings.recordingResolution = .native
         settings.recordingSystemAudio = true
-        settings.recordingMonoAudio = true
+        settings.recordingMonoAudio = mono
         settings.recordingMicrophone = true
         settings.recordingMicrophoneID = microphone.id
         controller.debugRecord(rect: Displays.globalRect(fromAppKit: NSScreen.screens[0].frame), seconds: 600, gif: false, out: nil)
@@ -85,13 +85,14 @@ extension DebugSelfTest {
             return
         }
         info("microphone", controller.debugLastOptions?.microphone == true ? "\(microphone.name), \(controller.debugLastOptions?.microphoneChannels ?? 0) channels" : "not recorded")
-        await pause(seconds / 2)
-        if pauses {
-            controller.pause()
-            await pause(1.3)
-            controller.resume()
+        for index in 0...pauses {
+            if index > 0 {
+                controller.pause()
+                await pause(0.3)
+                controller.resume()
+            }
+            await pause(seconds / Double(pauses + 1))
         }
-        await pause(seconds / 2)
         let counts = recorder.debugAudioCounts()
         controller.stop()
         guard let video = await recordedVideo(within: 60) else {
@@ -100,7 +101,7 @@ extension DebugSelfTest {
         }
         for (track, count) in [("system audio", counts.system), ("microphone", counts.microphone)] {
             let outcomes = count?.outcomes ?? [:]
-            check("\(track): nothing dropped while recording", outcomes[.written, default: 0] > 100 && outcomes[.overlapping, default: 0] <= (pauses ? 1 : 0)
+            check("\(track): nothing dropped while recording", outcomes[.written, default: 0] > 100 && outcomes[.overlapping, default: 0] <= pauses
                   && outcomes[.notReady] == nil && outcomes[.failed] == nil,
                   outcomes.map { "\($0.key.rawValue) \($0.value)" }.sorted().joined(separator: ", ")
                   + String(format: ", stamps %.3f to %.3f ms from the previous end", (count?.earliest ?? 0) * 1_000, (count?.latest ?? 0) * 1_000))
